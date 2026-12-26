@@ -1001,27 +1001,27 @@ const sourceCards = computed<SourceCard[]>(() => [
   {
     kind: 'builtin-tool',
     title: t('tools.source.builtin'),
-    count: countByKind('builtin-tool'),
+    count: countCapabilitiesByKind(capabilities.value, 'builtin-tool'),
   },
   {
     kind: 'mcp-tool',
     title: t('tools.source.mcp'),
-    count: countByKind('mcp-tool'),
+    count: countCapabilitiesByKind(capabilities.value, 'mcp-tool'),
   },
   {
     kind: 'plugin-tool',
     title: t('tools.source.plugin'),
-    count: countByKind('plugin-tool'),
+    count: countCapabilitiesByKind(capabilities.value, 'plugin-tool'),
   },
   {
     kind: 'skill',
     title: t('tools.source.skill'),
-    count: countByKind('skill'),
+    count: countCapabilitiesByKind(capabilities.value, 'skill'),
   },
   {
     kind: 'command',
     title: t('tools.source.command'),
-    count: countByKind('command'),
+    count: countCapabilitiesByKind(capabilities.value, 'command'),
   },
 ])
 
@@ -1043,16 +1043,17 @@ const pluginHealthTagType = computed<TagType>(() => {
   return 'info'
 })
 
-const filteredCapabilities = computed(() => capabilities.value.filter((item) => {
-  if (activeHealthKey.value === 'ready' && !isDirectExecutableCapability(item)) return false
-  if (activeHealthKey.value === 'trace' && !item.observability?.trace) return false
-  if (filterKind.value && item.kind !== filterKind.value) return false
-  if (filterRisk.value && item.riskLevel !== filterRisk.value) return false
-  if (filterApproval.value === 'required' && !item.requiresApproval) return false
-  if (filterApproval.value === 'free' && item.requiresApproval) return false
-  const query = normalizedSearch.value
-  return !query || searchableText(item).includes(query)
-}))
+const filteredCapabilities = computed(() => filterCapabilityDescriptors(
+  capabilities.value,
+  {
+    health: activeHealthKey.value === 'ready' || activeHealthKey.value === 'trace' ? activeHealthKey.value : '',
+    kind: filterKind.value,
+    risk: filterRisk.value,
+    approval: filterApproval.value,
+    query: normalizedSearch.value,
+  },
+  displayCapabilityDescription,
+))
 
 const selectedCapability = computed(() => {
   const selected = filteredCapabilities.value.find(item => item.id === selectedCapabilityId.value)
@@ -1127,35 +1128,6 @@ const activeFilterLabel = computed(() => {
   const preset = healthItems.value.find(item => item.key === activeHealthKey.value)?.label
   return `${preset || kind} · ${risk} · ${approval}`
 })
-
-function searchableText(item: CapabilityDescriptor) {
-  return [
-    item.id,
-    item.name,
-    displayCapabilityDescription(item),
-    item.type,
-    item.kind,
-    item.source,
-    item.owner,
-    item.riskLevel,
-    ...(item.tags || []),
-    ...(item.contributionCategories || []),
-    ...(item.scopes || []),
-    ...(item.memoryHooks || []),
-  ].filter(Boolean).join(' ').toLowerCase()
-}
-
-function countByKind(kind: CapabilityKindFilter) {
-  if (!kind) return capabilities.value.length
-  return capabilities.value.filter(item => item.kind === kind).length
-}
-
-function isDirectExecutableCapability(item: CapabilityDescriptor) {
-  return !item.requiresApproval && (
-    ['safe', 'low'].includes(item.riskLevel)
-    || ['mcp-tool', 'plugin-tool'].includes(item.kind)
-  )
-}
 
 function isMcpErrored(server: MCPRow) {
   return Boolean(server.enabled && !server.connected && (server.last_error || server.inventory_error || server.message))
