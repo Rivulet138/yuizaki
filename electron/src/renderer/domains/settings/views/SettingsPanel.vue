@@ -743,6 +743,7 @@ import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
 import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
 import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
+import { buildSettingsSavePresentation } from '../settingsSavePresentation'
 import { buildLlmModelSelectOptions, buildLlmRuntimePresentation, getLlmModelStatusLabel } from '../llmRuntimePresentation'
 import { buildResourceDownloadOptions, getCancellableResourceIds, getRequiredResourceIds, type ResourceDownloadOption } from '../resourceProjections'
 
@@ -1614,39 +1615,21 @@ const saveError = computed(() => [...saveQueue.failureScopes.value.values()].rev
 const saveSending = computed(() => updateRequest.loading || saveInFlight.value)
 const saveBusy = computed(() => saveSending.value || Boolean(pendingSavePatch.value))
 
-const saveStatusType = computed<AlertType>(() => {
-  if (saveBusy.value) return 'warning'
-  if (failedSavePatch.value) return 'error'
-  if (saveError.value) return 'error'
-  if (runtimeFailedSections.value.length || runtimeStatusRequest.error) return 'error'
-  if (lastRuntimePending.value.length) return 'warning'
-  if (lastSavedAt.value) return 'success'
-  return 'info'
-})
-
-const saveStatusLabel = computed(() => {
-  if (saveSending.value) return t('settings.status.saving')
-  if (pendingSavePatch.value) return t('settings.status.pending')
-  if (settingsReadbackFailed.value) return t('settings.status.readbackFailed')
-  if (failedSavePatch.value) return t('settings.status.saveFailed')
-  if (saveError.value) return t('settings.status.saveFailed')
-  if (lastSavedAt.value) return t('settings.status.saved')
-  return ''
-})
-
-const saveStatusDetail = computed(() => {
-  if (saveSending.value) return t(pendingSavePatch.value ? 'settings.status.savingQueued' : 'settings.status.savingShort')
-  if (pendingSavePatch.value) return t('settings.status.pendingDetail')
-  if (settingsReadbackFailed.value) return t('settings.messages.readbackFailed')
-  if (failedSavePatch.value) return t('settings.status.retrySaveDetail')
-  if (saveError.value) return saveError.value
-  if (runtimeStatusRequest.error) return t('settings.status.runtimeUnknown')
-  if (runtimeFailedSections.value.length) return t('settings.status.runtimeFailed', { items: runtimeFailedSections.value.join(' / ') })
-  if (lastRuntimePending.value.length) return t('settings.status.runtimePending', { items: lastRuntimePending.value.join(' / ') })
-  if (lastApplied.value.length) return t('settings.status.serviceApplied', { items: lastApplied.value.join(' / ') })
-  if (lastSavedAt.value) return t('settings.status.recent', { time: lastSavedAt.value })
-  return ''
-})
+const savePresentation = computed(() => buildSettingsSavePresentation({
+  sending: saveSending.value,
+  pending: Boolean(pendingSavePatch.value),
+  readbackFailed: settingsReadbackFailed.value,
+  failedPatch: Boolean(failedSavePatch.value),
+  saveError: saveError.value,
+  runtimeStatusError: Boolean(runtimeStatusRequest.error),
+  runtimeFailedSections: runtimeFailedSections.value,
+  runtimePendingSections: lastRuntimePending.value,
+  appliedSections: lastApplied.value,
+  lastSavedAt: lastSavedAt.value,
+}, t))
+const saveStatusType = computed<AlertType>(() => savePresentation.value.type)
+const saveStatusLabel = computed(() => savePresentation.value.label)
+const saveStatusDetail = computed(() => savePresentation.value.detail)
 
 const resourceView = computed(() => normalizeResourceStatus(resourceStatus.value))
 const activeDownloadProgress = computed(() => resourceView.value?.activeDownloads ?? [])
