@@ -21,9 +21,8 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Response
-from starlette.concurrency import run_in_threadpool
 
-from .backend import MemoryBackend, MemorySearchIncompleteError
+from .backend import MemoryBackend
 from .expiry import is_memory_expired, normalize_memory_expiry
 from .metadata import (
   append_memory_version,
@@ -70,6 +69,7 @@ from .index_routes import register_memory_index_routes
 from .import_routes import register_memory_import_route
 from .maintenance_routes import register_memory_maintenance_routes
 from .query_routes import register_memory_query_routes
+from .pipeline_routes import create_memory_pipeline_router
 from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
 from .schema import MemorySearchFilters
@@ -1088,65 +1088,5 @@ def create_memory_router(
   register_memory_index_routes(router, state, _run_store_call, _persist_rebuild_job)
   register_memory_query_routes(router, state, resolve_request_workspace_id=_resolve_request_workspace_id)
 
-
-  return router
-
-def create_memory_pipeline_router(query_handler, get_active_workspace_id: Callable[[], str] | None = None) -> APIRouter:
-  router = APIRouter(tags=["memory"])
-
-  def _active_workspace_id() -> str | None:
-    if get_active_workspace_id is None:
-      return None
-    return _normalize_optional_workspace_id(get_active_workspace_id()) or 'default'
-
-  def _resolve_query_workspace_id(workspace_id: str | None, scope: str | None) -> str | None:
-    requested = _normalize_optional_workspace_id(workspace_id)
-    active = _active_workspace_id()
-    if active and requested and requested != active:
-      raise HTTPException(
-        status_code=403,
-        detail={
-          "error": "workspace_mismatch",
-          "message": "Memory workspace does not match the active workspace",
-          "active_workspace_id": active,
-          "requested_workspace_id": requested,
-        },
-      )
-    resolved_scope = scope or 'workspace'
-    if active and not requested and resolved_scope in {'workspace', 'session'}:
-      return active
-    return requested
-
-  @router.get("/api/memory/pipeline/query", deprecated=True)
-  async def memory_pipeline_query(
-    query: str,
-    response: Response,
-    session_id: str | None = None,
-    workspace_id: str | None = None,
-    scope: str | None = None,
-    layers: str | None = None,
-    top_k: int = 5,
-  ):
-    """Compatibility adapter; migrate callers to ``POST /memory/query``."""
-    _mark_deprecated(response)
-    session_id = _normalize_optional_session_id(session_id)
-    try:
-      resolved_scope = _validate_scope(scope) or 'workspace'
-      _require_session_id(resolved_scope, session_id)
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    resolved_workspace_id = _resolve_query_workspace_id(workspace_id, resolved_scope)
-    try:
-      return await run_in_threadpool(
-        query_handler,
-        query=query,
-        session_id=session_id,
-        workspace_id=resolved_workspace_id,
-        scope=resolved_scope,
-        layers=layers,
-        top_k=top_k,
-      )
-    except MemorySearchIncompleteError as exc:
-      raise HTTPException(status_code=503, detail=exc.to_detail()) from exc
 
   return router
