@@ -375,111 +375,18 @@
                     :closable="false"
                   />
 
-                  <div class="subsection-title">{{ t('settings.tts.sectionCharacter') }}</div>
-                  <div class="form-grid">
-                    <el-form-item :label="t('settings.tts.provider')">
-                      <el-select v-model="form.tts.provider" class="full-width" @change="saveTtsField('provider', $event, { flush: true })">
-                        <el-option :label="t('settings.tts.provider.genie')" value="genie-tts" />
-                        <el-option :label="t('settings.tts.provider.openai')" value="openai-compatible" />
-                      </el-select>
-                    </el-form-item>
-                    <template v-if="form.tts.provider === 'openai-compatible'">
-                      <el-form-item :label="t('settings.tts.baseUrl')">
-                        <el-input v-model="form.tts.base_url" @input="saveTtsField('base_url', $event)" @change="flushTtsSave" />
-                      </el-form-item>
-                      <el-form-item :label="t('settings.tts.apiKey')">
-                        <el-input v-model="form.tts.api_key" :disabled="isSensitiveDeleting('tts.api_key')" type="password" show-password autocomplete="off" @input="saveTtsField('api_key', $event)" @change="flushTtsSave">
-                          <template #append>
-                            <el-button v-if="form.tts.api_key || ttsApiKeyStored" text type="danger" :loading="isSensitiveDeleting('tts.api_key')" :disabled="isSensitiveDeleting('tts.api_key')" @click="clearTtsApiKey">{{ t('settings.apiKeyClear') }}</el-button>
-                          </template>
-                        </el-input>
-                      </el-form-item>
-                      <el-form-item :label="t('settings.tts.model')">
-                        <el-input v-model="form.tts.model" @input="saveTtsField('model', $event)" @change="flushTtsSave" />
-                      </el-form-item>
-                      <el-form-item :label="t('settings.tts.voice')">
-                        <el-input v-model="form.tts.voice" @input="saveTtsField('voice', $event)" @change="flushTtsSave" />
-                      </el-form-item>
-                      <el-form-item :label="t('settings.tts.timeout')">
-                        <el-input-number v-model="form.tts.timeout" :min="1" :max="300" @change="saveTtsField('timeout', $event, { flush: true })" />
-                      </el-form-item>
-                    </template>
-                  </div>
-                  <div class="form-grid">
-                    <el-form-item :label="t('settings.tts.character')">
-                      <el-select
-                        v-model="form.tts.genie_character"
-                        class="full-width"
-                        filterable
-                        allow-create
-                        default-first-option
-                        @change="selectGenieCharacter"
-                      >
-                        <el-option
-                          v-for="character in genieCharacters"
-                          :key="character.id"
-                          :label="genieCharacterOptionLabel(character)"
-                          :value="character.id"
-                        />
-                      </el-select>
-                      <el-alert
-                        v-if="selectedGenieCharacter && !selectedGenieCharacter.ready"
-                        class="tts-character-resource-alert"
-                        :title="selectedGenieCharacter.details.join(', ')"
-                        type="warning"
-                        :closable="false"
-                        show-icon
-                      />
-                    </el-form-item>
-                    <el-form-item :label="t('settings.tts.modelDir')">
-                      <el-input v-model="form.tts.genie_model_dir" @input="saveTtsField('genie_model_dir', $event)" @change="flushTtsSave" />
-                    </el-form-item>
-                    <el-form-item :label="t('settings.tts.lang')">
-                      <el-select v-model="form.tts.lang" class="full-width" @change="saveTtsField('lang', $event, { flush: true })">
-                        <el-option :label="t('settings.tts.lang.zh')" value="zh" />
-                        <el-option :label="t('settings.tts.lang.ja')" value="ja" />
-                        <el-option :label="t('settings.tts.lang.en')" value="en" />
-                        <el-option :label="t('common.auto')" value="auto" />
-                      </el-select>
-                    </el-form-item>
-                  </div>
-
-                  <div class="subsection-title">{{ t('settings.tts.sectionReference') }}</div>
-                  <div class="form-grid">
-                    <el-form-item :label="t('settings.tts.referenceAudio')">
-                      <el-input v-model="form.tts.ref_audio" :placeholder="t('settings.tts.referenceAudioPlaceholder')" @input="saveTtsField('ref_audio', $event)" @change="flushTtsSave" />
-                    </el-form-item>
-                    <el-form-item :label="t('settings.tts.referenceText')">
-                      <el-input v-model="form.tts.ref_text" type="textarea" :rows="2" :placeholder="t('settings.tts.referenceTextPlaceholder')" @input="saveTtsField('ref_text', $event)" @change="flushTtsSave" />
-                    </el-form-item>
-                  </div>
-
-                  <div class="subsection-title">{{ t('settings.tts.sectionInference') }}</div>
-                  <div class="form-grid three">
-                    <el-form-item :label="t('settings.tts.device')">
-                      <el-select v-model="form.tts.device" class="full-width" @change="saveTtsField('device', $event, { flush: true })">
-                        <el-option label="CPU" value="cpu" />
-                        <el-option label="CUDA" value="cuda" />
-                      </el-select>
-                    </el-form-item>
-                    <el-form-item :label="t('settings.tts.quality')">
-                      <el-select v-model="form.tts.quality" class="full-width" @change="saveTtsField('quality', $event, { flush: true })">
-                        <el-option :label="t('settings.tts.quality.qualityFirst')" :value="TTS_CONTRACT_VALUES.qualityFirst" />
-                        <el-option :label="t('settings.tts.quality.speedFirst')" :value="TTS_CONTRACT_VALUES.speedFirst" />
-                      </el-select>
-                    </el-form-item>
-                    <el-form-item :label="t('settings.tts.split')">
-                      <el-select v-model="form.tts.split" class="full-width" @change="saveTtsField('split', $event, { flush: true })">
-                        <el-option :label="t('settings.tts.split.smart')" :value="TTS_CONTRACT_VALUES.splitSmart" />
-                        <el-option :label="t('settings.tts.split.disabled')" :value="TTS_CONTRACT_VALUES.splitDisabled" />
-                      </el-select>
-                    </el-form-item>
-                    <el-form-item :label="t('settings.tts.mode')">
-                      <el-select v-model="form.tts.mode" class="full-width" @change="saveTtsField('mode', $event, { flush: true })">
-                        <el-option :label="t('settings.tts.mode.serial')" :value="TTS_CONTRACT_VALUES.modeSerial" />
-                      </el-select>
-                    </el-form-item>
-                  </div>
+                  <SettingsTtsForm
+                    :model-value="form.tts"
+                    :api-key-stored="ttsApiKeyStored"
+                    :api-key-deleting="isSensitiveDeleting('tts.api_key')"
+                    :characters="genieCharacters"
+                    :selected-character="selectedGenieCharacter"
+                    :character-option-label="genieCharacterOptionLabel"
+                    @update-field="saveTtsField"
+                    @flush-save="flushTtsSave"
+                    @clear-api-key="clearTtsApiKey"
+                    @select-genie-character="selectGenieCharacter"
+                  />
                 </div>
               </el-form>
             </el-card>
@@ -700,6 +607,7 @@ import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
 import { openOnboarding } from '@/domains/onboarding/onboardingEvents'
 import SettingsAsrSection, { type AsrSettings } from '../components/SettingsAsrSection.vue'
+import SettingsTtsForm from '../components/SettingsTtsForm.vue'
 import SettingsAccessSection from '../components/SettingsAccessSection.vue'
 import SettingsLlmVisionSection from '../components/SettingsLlmVisionSection.vue'
 import SettingsMemorySection, { type MemorySettings } from '../components/SettingsMemorySection.vue'
