@@ -743,6 +743,7 @@ import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
 import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
 import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
+import { buildResourceDownloadOptions, getCancellableResourceIds, getRequiredResourceIds, type ResourceDownloadOption } from '../resourceProjections'
 
 type SaveTimeout = ReturnType<typeof window.setTimeout>
 type SettingSectionId = 'access' | 'llm' | 'voice' | 'asr' | 'memory' | 'summary' | 'svc' | 'resources' | 'system' | 'runtime-guide'
@@ -1667,47 +1668,11 @@ const saveStatusDetail = computed(() => {
 
 const resourceView = computed(() => normalizeResourceStatus(resourceStatus.value))
 const activeDownloadProgress = computed(() => resourceView.value?.activeDownloads ?? [])
-const cancellableResourceIds = computed<ManagedModelResourceId[]>(() => [...new Set([
-  ...activeResourceIds.value,
-  ...activeDownloadProgress.value.map((progress) => progress.resourceId),
-])])
-type ResourceDownloadOption = {
-  id: ManagedModelResourceId
-  label: string
-  ready: boolean
-  version: string
-  requiredOnFirstRun: boolean
-  license: string
-  downloadBytes: number
-  resumable: ResumableResourceDownload | null
-}
-const resourceDownloadOptions = computed<ResourceDownloadOption[]>(() => {
-  const status = resourceView.value
-  if (!status) return []
-  const options: Array<Omit<ResourceDownloadOption, 'resumable'>> = [
-    { ...status.sherpaOnline.metadata, id: 'sherpa_online', label: t('settingsPanel.resourceSherpaOnline'), ready: status.sherpaOnline.ready },
-    { ...status.sherpa.metadata, id: 'sherpa', label: t('settingsPanel.resourceSherpa'), ready: status.sherpa.ready },
-    { ...status.tts.metadata, id: 'tts', label: 'Genie TTS', ready: status.tts.ready },
-    { ...status.embedding.metadata, id: 'embedding', label: t('settingsPanel.resourceEmbedding'), ready: status.embedding.ready },
-    { ...status.soulx.metadata, id: 'soulx', label: t('settingsPanel.resourceSoulx'), ready: status.soulx.ready },
-  ]
-  return options.map((item) => ({
-    ...item,
-    resumable: status.resumableDownloads.find((download) => download.resourceId === item.id) ?? null,
-  }))
-})
+const cancellableResourceIds = computed<ManagedModelResourceId[]>(() => getCancellableResourceIds(activeResourceIds.value, activeDownloadProgress.value))
+const resourceDownloadOptions = computed<ResourceDownloadOption[]>(() => buildResourceDownloadOptions(resourceView.value, t))
 
 const selectRequiredResources = (status: ModelResourceStatusPayload | null): void => {
-  if (!status || selectedResourceIds.value.length > 0) return
-  const options = [
-    { id: 'sherpa_online' as const, status: status.sherpaOnline },
-    { id: 'sherpa' as const, status: status.sherpa },
-    { id: 'tts' as const, status: status.tts },
-    { id: 'embedding' as const, status: status.embedding },
-  ]
-  selectedResourceIds.value = options
-    .filter((item) => item.status.metadata.requiredOnFirstRun && !item.status.ready)
-    .map((item) => item.id)
+  selectedResourceIds.value = getRequiredResourceIds(status, selectedResourceIds.value)
 }
 
 
