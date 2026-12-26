@@ -47,6 +47,7 @@ import {
 	resolveWheel,
 } from "./pet-interaction-controller";
 import { PointerMoveCoalescer } from "./pet-pointer-coalescer";
+import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
 import {
 	PetPerformanceController,
 	type PetFpsTier,
@@ -155,17 +156,6 @@ const MODEL_LOAD_RETRY_BASE_MS = 250;
 // A provider or asset loader that never settles must still reach the existing
 // visible retry/terminal path so the pet window cannot look permanently hung.
 const MODEL_LOAD_TIMEOUT_MS = 20_000;
-const PET_EVENT_DISPATCH_INTERVAL_MS: Record<DesktopPetEventName, number> = {
-	onPetClicked: 180,
-	onPetDragged: 600,
-	onPetIdle: 5000,
-	onEmotionChanged: 700,
-	onSpeechStart: 0,
-	onSpeechEnd: 0,
-	onToolStart: 0,
-	onToolEnd: 0,
-	requestPetAction: 0,
-};
 const PET_BEHAVIOR_STATES = new Set<Live2DBehaviorState>([
 	"idle",
 	"thinking",
@@ -257,7 +247,10 @@ class PetRenderer {
 	private longPressOrigin: { x: number; y: number } | null = null;
 	private longPressMenuOpen = false;
 	private focusedInteraction = false;
-	private readonly petEventDispatchAt = new Map<DesktopPetEventName, number>();
+	private readonly petEventDispatcher = new PetPluginEventDispatcher(
+		() => window.live2dApi?.pet?.dispatchEvent,
+		(error) => logPetRendererDebug("[PetRenderer] pet event dispatch failed", error),
+	);
 
 	private performanceController: PetPerformanceController | null = null;
 	private currentFpsTier: PetFpsTier = "active";
@@ -2582,20 +2575,7 @@ class PetRenderer {
 	}
 
 	private dispatchPetEventToPlugins(detail: DesktopPetEventRecord): void {
-		const dispatcher = window.live2dApi?.pet?.dispatchEvent;
-		if (!dispatcher) {
-			return;
-		}
-		const now = Date.now();
-		const intervalMs = PET_EVENT_DISPATCH_INTERVAL_MS[detail.event] ?? 0;
-		const lastDispatchedAt = this.petEventDispatchAt.get(detail.event) ?? 0;
-		if (now - lastDispatchedAt < intervalMs) {
-			return;
-		}
-		this.petEventDispatchAt.set(detail.event, now);
-		void dispatcher(detail).catch((error: unknown) => {
-			logPetRendererDebug("[PetRenderer] pet event dispatch failed", error);
-		});
+		this.petEventDispatcher.dispatch(detail);
 	}
 
 	private clearLongPressTimer(): void {
