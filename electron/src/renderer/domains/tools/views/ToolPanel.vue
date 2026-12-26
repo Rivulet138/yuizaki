@@ -604,8 +604,9 @@ import { curatedSkillRecommendations } from '../skillRecommendations'
 import { isSkillSelected as isSkillSelectedFromSet, pruneSelectedSkillIds as pruneSelectedSkillIdsFromSet, toggleSkillIds, toggleSkillSelection as toggleSkillSelectionFromSet } from '../skillSelection'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
-import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot } from '../../../../shared/agent'
+import type { AgentTraceSnapshot, MCPSnapshot } from '../../../../shared/agent'
 import { toolActionStatusLabel } from '../toolActionProjection'
+import { buildMcpRows, isMcpErrored, type MCPRow } from '../mcpProjections'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillCatalogItem } from '../importedSkillFormat'
 import { mergeImportedSkillItems, normalizeImportedSkillList, readImportedSkillsFromStorage, readStorageFlag, toPersistableImportedSkills, writeImportedSkillsToStorage, writeStorageFlag } from '../importedSkillStorage'
@@ -654,14 +655,6 @@ interface HealthItem {
   value: number
   detail: string
   tone: MetricTone
-}
-
-type MCPRow = MCPServerConfigSnapshot & MCPServerStatusSnapshot & {
-  name: string
-  connected: boolean
-  tools_count: number
-  resources_count: number
-  prompts_count: number
 }
 
 const uiCapabilities = useUiCapabilities()
@@ -907,26 +900,7 @@ const pluginIssueCount = computed(() => (
 ))
 const allSkillItems = computed<ImportedSkillCatalogItem[]>(() => mergeSkillCatalogItems(curatedSkillRecommendations, importedSkillItems.value))
 const builtInSkillCount = computed(() => countBuiltInSkillItems(allSkillItems.value))
-const mcpRows = computed<MCPRow[]>(() => {
-  const snapshot = mcpSnapshot.value
-  if (!snapshot) return []
-  return Object.entries(snapshot.servers || {})
-    .map(([name, server]) => {
-      const status = snapshot.status?.[name] || {}
-      return {
-        ...server,
-        ...status,
-        name,
-        transport: status.transport || server.transport,
-        enabled: server.enabled,
-        connected: Boolean(status.connected),
-        tools_count: status.tools_count ?? 0,
-        resources_count: status.resources_count ?? 0,
-        prompts_count: status.prompts_count ?? 0,
-      }
-    })
-    .sort((left, right) => Number(right.enabled) - Number(left.enabled) || left.name.localeCompare(right.name, 'zh-CN'))
-})
+const mcpRows = computed<MCPRow[]>(() => buildMcpRows(mcpSnapshot.value))
 const mcpErrorCount = computed(() => mcpLoadError.value ? 1 : mcpRows.value.filter(isMcpErrored).length)
 const streamCapabilities = computed<StreamCapabilityDescriptor[]>(() => streamSnapshot.value?.capabilities ?? [])
 const streamDraftByEventId = computed(() => {
@@ -1104,10 +1078,6 @@ const activeFilterLabel = computed(() => {
   const preset = healthItems.value.find(item => item.key === activeHealthKey.value)?.label
   return `${preset || kind} · ${risk} · ${approval}`
 })
-
-function isMcpErrored(server: MCPRow) {
-  return Boolean(server.enabled && !server.connected && (server.last_error || server.inventory_error || server.message))
-}
 
 function applyHealthAction(action: HealthActionKey) {
   activeHealthKey.value = action
