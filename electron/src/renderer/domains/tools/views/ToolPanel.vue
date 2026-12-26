@@ -359,71 +359,19 @@
           <el-empty v-else :description="t('tools.emptyCapabilities')" />
         </div>
 
-        <aside class="detail-pane">
-          <template v-if="selectedCapability">
-            <div class="detail-heading">
-              <el-tag :type="kindTagType(selectedCapability.kind)" effect="light">{{ kindLabel(selectedCapability.kind) }}</el-tag>
-              <h3>{{ selectedCapability.name }}</h3>
-              <p>{{ displayCapabilityDescription(selectedCapability) }}</p>
-            </div>
-
-            <div class="risk-card" :class="`risk-${selectedCapability.riskLevel}`">
-              <div>
-                <span>{{ t('tools.riskAndPermission') }}</span>
-                <strong>{{ riskLabel(selectedCapability.riskLevel) }}</strong>
-              </div>
-              <small>{{ riskHint(selectedCapability) }}</small>
-            </div>
-
-            <div class="detail-grid">
-              <div>
-                <span>{{ t('tools.fieldType') }}</span>
-                <strong>{{ kindLabel(selectedCapability.kind) }}</strong>
-              </div>
-              <div>
-                <span>{{ t('tools.fieldOwner') }}</span>
-                <strong>{{ ownerLabel(selectedCapability.owner) }}</strong>
-              </div>
-              <div>
-                <span>{{ t('tools.fieldTimeout') }}</span>
-                <strong>{{ formatTimeout(selectedCapability.timeoutMs) }}</strong>
-              </div>
-            </div>
-
-            <details class="capability-identity-details">
-              <summary>{{ t('tools.showInternalId') }}</summary>
-              <code>{{ selectedCapability.id }}</code>
-            </details>
-
-            <div class="detail-section">
-              <span class="section-label">{{ t('tools.scopes') }}</span>
-              <div class="token-list">
-                <el-tag v-for="scope in selectedCapability.scopes || []" :key="scope" size="small" effect="plain">{{ scope }}</el-tag>
-                <span v-if="!(selectedCapability.scopes || []).length" class="muted-text">{{ t('tools.noScopes') }}</span>
-              </div>
-            </div>
-
-            <div class="detail-section">
-              <span class="section-label">{{ t('tools.tags') }}</span>
-              <div class="token-list">
-                <el-tag v-for="tag in capabilityTags(selectedCapability)" :key="tag" size="small" type="info" effect="plain">{{ tag }}</el-tag>
-                <span v-if="!capabilityTags(selectedCapability).length" class="muted-text">{{ t('tools.noTags') }}</span>
-              </div>
-            </div>
-
-            <div class="detail-section">
-              <span class="section-label">{{ t('tools.inputSchema') }}</span>
-              <div class="schema-summary">
-                <strong>{{ schemaSummary(selectedCapability.inputSchema) }}</strong>
-                <details>
-                  <summary>{{ t('tools.viewJsonSchema') }}</summary>
-                  <pre>{{ schemaPreview(selectedCapability.inputSchema) }}</pre>
-                </details>
-              </div>
-            </div>
-          </template>
-          <el-empty v-else :description="t('tools.emptySelection')" />
-        </aside>
+        <ToolCapabilityDetail
+          :capability="selectedCapability"
+          :kind-tag-type="kindTagType"
+          :kind-label="kindLabel"
+          :display-capability-description="displayCapabilityDescription"
+          :risk-label="riskLabel"
+          :risk-hint="riskHint"
+          :owner-label="ownerLabel"
+          :format-timeout="formatTimeout"
+          :capability-tags="capabilityTags"
+          :schema-summary="schemaSummary"
+          :schema-preview="schemaPreview"
+        />
       </section>
 
       <ToolSkillsPanel
@@ -493,6 +441,7 @@ import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import ToolHistoryPanel from './ToolHistoryPanel.vue'
 import ToolSkillsPanel from './ToolSkillsPanel.vue'
 import ToolHealthSummary from './ToolHealthSummary.vue'
+import ToolCapabilityDetail from './ToolCapabilityDetail.vue'
 import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
