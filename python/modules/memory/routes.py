@@ -69,10 +69,10 @@ from .payloads import (
 from .index_routes import register_memory_index_routes
 from .import_routes import register_memory_import_route
 from .maintenance_routes import register_memory_maintenance_routes
+from .query_routes import register_memory_query_routes
 from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
-from .pipeline import RetrievalPipeline
-from .schema import MemorySearchFilters, RetrievalRequest
+from .schema import MemorySearchFilters
 from .vector_store import Document, MemoryType, is_memory_recallable
 
 logger = logging.getLogger(__name__)
@@ -1086,56 +1086,8 @@ def create_memory_router(
     }
 
   register_memory_index_routes(router, state, _run_store_call, _persist_rebuild_job)
+  register_memory_query_routes(router, state, resolve_request_workspace_id=_resolve_request_workspace_id)
 
-  async def _execute_rag_query(payload: MemoryRagQueryPayload) -> dict[str, Any]:
-    query = str(payload.query or "")
-    top_k = int(payload.top_k or 5)
-    memory_types = payload.memory_types
-    recency_weight = float(payload.recency_weight)
-    resolved_scope = payload.scope or 'workspace'
-    session_id = _normalize_optional_session_id(payload.session_id)
-    try:
-      _require_session_id(resolved_scope, session_id)
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    resolved_workspace_id = _resolve_request_workspace_id(
-      payload.workspace_id,
-      scope=resolved_scope,
-      default_for_workspace_scope=True,
-    )
-    request = RetrievalRequest(
-      query=query,
-      scope=resolved_scope,
-      session_id=session_id,
-      workspace_id=resolved_workspace_id,
-      top_k=top_k,
-      layers=payload.layers or ['profile', 'working', 'episodic', 'relationship', 'reflective', 'semantic'],
-      memory_types=memory_types,
-      memory_role=payload.memory_role,
-      recency_weight=recency_weight,
-      relation_expansion=payload.expand_relations,
-      relation_limit=payload.relation_limit,
-      relation_depth=payload.relation_depth,
-      context_budget_tokens=payload.context_budget_tokens,
-    )
-    pipeline = state.pipeline or RetrievalPipeline(state.store)
-    try:
-      result = await run_in_threadpool(pipeline.recall, request)
-    except MemorySearchIncompleteError as exc:
-      raise HTTPException(status_code=503, detail=exc.to_detail()) from exc
-    result["query"] = query
-    return result
-
-  @router.post("/query")
-  async def rag_query(payload: MemoryRagQueryPayload) -> dict[str, Any]:
-    """Canonical memory retrieval endpoint."""
-    return await _execute_rag_query(payload)
-
-  @router.post("/rag/query", deprecated=True)
-  async def legacy_rag_query(payload: MemoryRagQueryPayload, response: Response) -> dict[str, Any]:
-    """Compatibility alias for clients migrating to ``/memory/query``."""
-    _mark_deprecated(response)
-    return await _execute_rag_query(payload)
 
   return router
 
