@@ -129,18 +129,7 @@ import { FolderOpened, Loading, MoreFilled, Plus, Search, Star, StarFilled } fro
 import { computed, nextTick, ref } from 'vue'
 import { systemClient } from '@/api/client'
 import { t } from '@/i18n'
-
-interface SessionRailRecord {
-  id: string
-  workspace_id: string
-  title: string
-  summary?: string | null
-  pinned: boolean
-  archived?: boolean
-  created_at?: string | null
-  updated_at?: string | null
-  message_count: number
-}
+import { normalizeWorkspaceId, projectSessionRail, workspaceName, type SessionRailRecord } from '../sessionRailProjection'
 
 const props = withDefaults(defineProps<{
   sessions: SessionRailRecord[]
@@ -204,79 +193,22 @@ const commitRename = (session: SessionRailRecord) => {
   emit('rename-session', session.id, title)
 }
 
-const normalizeWorkspaceId = (workspaceId?: string | null) => (workspaceId || 'default').trim() || 'default'
-const isDefaultWorkspace = (workspaceId?: string | null) => normalizeWorkspaceId(workspaceId) === 'default'
 const normalizedActiveWorkspaceId = computed(() => normalizeWorkspaceId(props.activeWorkspaceId))
-const workspaceName = (workspaceId?: string | null) => {
-  const id = normalizeWorkspaceId(workspaceId)
-  if (id === 'default') return t('chatPanel.rail.defaultWorkspace')
-  return props.workspaceNames?.[id] || id
-}
+const getWorkspaceName = (workspaceId?: string | null) => workspaceName(workspaceId, props.workspaceNames, t)
 const workspaceLabel = (workspaceId?: string | null) => {
   const id = normalizeWorkspaceId(workspaceId)
-  if (id === normalizedActiveWorkspaceId.value) return ''
-  return workspaceName(id)
+  return id === normalizedActiveWorkspaceId.value ? '' : getWorkspaceName(id)
 }
-
-const filteredSessions = computed(() => {
-  const q = searchQuery.value.toLowerCase().trim()
-  const sessions = props.sessions.filter((session) => Boolean(session.archived) === showArchived.value)
-  if (!q) return sessions
-  return sessions.filter((session) =>
-    session.title?.toLowerCase().includes(q) ||
-    session.summary?.toLowerCase().includes(q) ||
-    workspaceName(session.workspace_id).toLowerCase().includes(q)
-  )
-})
-const sessionTimestamp = (session: SessionRailRecord) => {
-  const value = session.updated_at || session.created_at
-  if (!value) return 0
-  const time = new Date(value).getTime()
-  return Number.isNaN(time) ? 0 : time
-}
-
-const sortSessions = (sessions: SessionRailRecord[]) => [...sessions].sort((left, right) => {
-  if (left.pinned !== right.pinned) return left.pinned ? -1 : 1
-  return sessionTimestamp(right) - sessionTimestamp(left)
-})
-
-const createSection = (key: string, title: string, sessions: SessionRailRecord[]) => ({
-  key,
-  title,
-  sessions: sortSessions(sessions),
-})
-
-const sessionSections = computed(() => {
-  const currentWorkspace = filteredSessions.value.filter((session) =>
-    normalizeWorkspaceId(session.workspace_id) === normalizedActiveWorkspaceId.value,
-  )
-  const general = filteredSessions.value.filter((session) =>
-    isDefaultWorkspace(session.workspace_id) &&
-    normalizedActiveWorkspaceId.value !== 'default',
-  )
-  const otherProjectGroups = new Map<string, SessionRailRecord[]>()
-  filteredSessions.value.forEach((session) => {
-    const workspaceId = normalizeWorkspaceId(session.workspace_id)
-    if (isDefaultWorkspace(workspaceId) || workspaceId === normalizedActiveWorkspaceId.value) return
-    const group = otherProjectGroups.get(workspaceId) || []
-    group.push(session)
-    otherProjectGroups.set(workspaceId, group)
-  })
-  const otherProjectSections = Array.from(otherProjectGroups.entries())
-    .sort(([leftId, leftSessions], [rightId, rightSessions]) => {
-      const latestDelta = Math.max(...rightSessions.map(sessionTimestamp)) - Math.max(...leftSessions.map(sessionTimestamp))
-      if (latestDelta !== 0) return latestDelta
-      return workspaceName(leftId).localeCompare(workspaceName(rightId), 'zh-CN')
-    })
-    .map(([workspaceId, sessions]) => createSection(`project:${workspaceId}`, t('chatPanel.rail.projectSection', { name: workspaceName(workspaceId) }), sessions))
-  return [
-    createSection('current', normalizedActiveWorkspaceId.value === 'default'
-      ? t('chatPanel.rail.defaultWorkspace')
-      : t('chatPanel.rail.projectSection', { name: workspaceName(normalizedActiveWorkspaceId.value) }), currentWorkspace),
-    createSection('general', t('chatPanel.rail.defaultWorkspace'), general),
-    ...otherProjectSections,
-  ].filter((section) => section.sessions.length > 0)
-})
+const sessionProjection = computed(() => projectSessionRail({
+  sessions: props.sessions,
+  query: searchQuery.value,
+  showArchived: showArchived.value,
+  activeWorkspaceId: props.activeWorkspaceId,
+  workspaceNames: props.workspaceNames,
+  translate: t,
+}))
+const filteredSessions = computed(() => sessionProjection.value.filteredSessions)
+const sessionSections = computed(() => sessionProjection.value.sections)
 
 const formatMessageCount = (count: number) => t('chatPanel.rail.messageCount', { count: Math.max(0, count) })
 
@@ -293,7 +225,7 @@ const formatSessionTime = (value?: string | null) => {
 
 const sessionTooltip = (session: SessionRailRecord) => t('chatPanel.rail.tooltip', {
   title: session.title || t('chatPanel.rail.untitled'),
-  workspace: workspaceName(session.workspace_id),
+  workspace: getWorkspaceName(session.workspace_id),
   count: t('chatPanel.rail.messageCount', { count: session.message_count }),
 })
 
