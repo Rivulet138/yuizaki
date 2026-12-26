@@ -400,7 +400,7 @@ import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
-import type { PlannerTrace, RuntimeLoopRecord, ScheduleTask, SchedulerRunRecord, StepConditionRecord, StepExecutionRecord } from '@/../shared/agent'
+import type { RuntimeLoopRecord } from '@/../shared/agent'
 import { isCompanionEventEnvelope, type CompanionEventEnvelope } from '@/../shared/companion-event'
 import {
   canCancelCompanionJob,
@@ -414,81 +414,32 @@ import {
   projectCompanionJob,
 } from '@/app/runtime/companionJobProjection'
 import { createRedactedDiagnosticBundle, serializeRedactedDiagnosticBundle } from '@/app/runtime/companionDiagnosticExport'
+import {
+  fallbackTraceRequestId,
+  formatArgs,
+  formatDateTime,
+  formatStepCondition,
+  formatTime,
+  groupSearchText,
+  inferGroupStatus,
+  normalizeStatus,
+  statusLabel,
+  statusTagType,
+  stepDisplayFromExecution,
+  traceEntryFromPlanner,
+  traceEntryFromRuntimeLoop,
+  traceEntryFromScheduler,
+  traceEntryFromStep,
+  traceGroupCount,
+  type StatusFilter,
+  type TagType,
+  type TraceEntry,
+  type TraceFilter,
+  type TraceGroup,
+} from '../agentTraceProjection'
 
-type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
-type TraceFilter = 'all' | 'planner' | 'steps' | 'scheduler' | 'runtime_loop'
-type StatusFilter = 'all' | 'ok' | 'error' | 'partial'
 type MetricTone = 'blue' | 'emerald' | 'amber' | 'rose'
 type TraceViewId = 'status' | 'jobs' | 'schedules' | 'traces'
-interface TraceEntry {
-  traceType: TraceFilter
-  timestamp: string
-  kind?: string
-  status?: string
-  goal?: string
-  task_name?: string
-  mode?: string
-  stage?: string
-  summary?: string
-  intent?: string
-  urgency?: string
-  autonomy_mode?: string
-  top_route_reason?: string
-  agent_id?: string
-  agent_role?: string
-  owner_agent_id?: string
-  owner_agent_role?: string
-  route_reason?: string
-  run_id?: string
-  job_id?: string
-  conversation_id?: string
-  operation_id?: string
-  turn_id?: string
-  step_index?: number
-}
-
-interface StepDisplay {
-  step_id: string
-  kind: string
-  status: string
-  title: string
-  description: string
-  depends_on: string[]
-  condition?: StepConditionRecord | null
-  tool?: string | null
-  args?: Record<string, unknown> | null
-  success?: boolean | null
-  error?: string | null
-  reply_preview?: string | null
-  owner_agent_id?: string | null
-  owner_agent_role?: string | null
-  route_reason?: string | null
-  capability_id?: string | null
-  capability_type?: string | null
-  capability_kind?: string | null
-}
-
-interface TraceGroup {
-  requestId: string
-  planner: number
-  steps: number
-  scheduler: number
-  runtimeLoop: number
-  entries: TraceEntry[]
-  stepChain: StepDisplay[]
-  runtimeLoopEntries: TraceEntry[]
-  schedulerEntries: TraceEntry[]
-  status: string
-  summary: string
-  firstTimestamp: string
-  lastTimestamp: string
-  ownerRoles: string[]
-  conversationId?: string
-  operationId?: string
-  turnId?: string
-  runId?: string
-}
-
 const {
   schedules,
   agentTrace,
@@ -1116,207 +1067,6 @@ const scheduleMutationError = computed(() => (
   || runScheduleNowRequest.error
   || cancelScheduleRequest.error
 ))
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function stringField(record: Record<string, unknown> | null | undefined, key: string) {
-  const value = record?.[key]
-  return typeof value === 'string' && value.trim() ? value : undefined
-}
-
-function fallbackTraceRequestId(type: TraceFilter, index: number, timestamp?: string, label?: string | null) {
-  const suffix = label?.trim() || timestamp || String(index + 1)
-  return t('trace.fallbackRequestId', { type, index: index + 1, label: suffix })
-}
-
-function traceEntryFromPlanner(item: PlannerTrace): TraceEntry {
-  return {
-    traceType: 'planner', timestamp: item.timestamp || '', goal: item.goal, mode: item.mode,
-    conversation_id: item.conversation_id || undefined,
-    operation_id: item.operation_id || undefined,
-    turn_id: item.turn_id || undefined,
-    run_id: item.run_id || undefined,
-    step_index: item.step_index ?? undefined,
-  }
-}
-
-function traceGroupCount(group: TraceGroup, filter: TraceFilter) {
-  if (filter === 'all') return group.entries.length
-  if (filter === 'runtime_loop') return group.runtimeLoop
-  return group[filter]
-}
-
-function traceEntryFromStep(item: StepExecutionRecord): TraceEntry {
-  return {
-    traceType: 'steps',
-    timestamp: item.timestamp || '',
-    kind: item.kind,
-    status: item.status,
-    goal: item.title || undefined,
-    task_name: item.tool || undefined,
-    owner_agent_id: item.owner_agent_id || undefined,
-    owner_agent_role: item.owner_agent_role || undefined,
-    route_reason: item.route_reason || undefined,
-  }
-}
-
-function traceEntryFromScheduler(item: SchedulerRunRecord): TraceEntry {
-  return {
-    traceType: 'scheduler',
-    timestamp: item.timestamp || '',
-    task_name: item.task_name,
-    mode: item.mode,
-    status: item.status,
-    summary: item.summary || undefined,
-    run_id: item.run_id || undefined,
-    job_id: item.job_id || undefined,
-    owner_agent_id: item.owner_agent_id || undefined,
-    owner_agent_role: item.owner_agent_role || undefined,
-    route_reason: item.route_reason || undefined,
-    conversation_id: item.conversation_id || undefined,
-    operation_id: item.operation_id || undefined,
-    turn_id: item.turn_id || undefined,
-    step_index: item.step_index ?? undefined,
-  }
-}
-
-function traceEntryFromRuntimeLoop(item: RuntimeLoopRecord): TraceEntry {
-  const data = isRecord(item.data) ? item.data : null
-  return {
-    traceType: 'runtime_loop',
-    timestamp: item.timestamp || '',
-    stage: item.stage,
-    status: item.status,
-    summary: item.summary,
-    intent: stringField(data, 'intent'),
-    urgency: stringField(data, 'urgency'),
-    autonomy_mode: stringField(data, 'autonomy_mode'),
-    top_route_reason: stringField(data, 'top_route_reason'),
-    agent_id: item.agent_id || undefined,
-    agent_role: item.agent_role || undefined,
-    conversation_id: item.conversation_id || undefined,
-    operation_id: item.operation_id || undefined,
-    turn_id: item.turn_id || undefined,
-    run_id: item.run_id || undefined,
-    step_index: item.step_index ?? undefined,
-  }
-}
-
-function stepDisplayFromExecution(item: StepExecutionRecord): StepDisplay {
-  return {
-    step_id: item.step_id || 'step',
-    kind: item.kind,
-    status: item.status,
-    title: item.title || item.step_id || t('trace.untitledStep'),
-    description: item.prompt || '',
-    depends_on: item.depends_on || [],
-    condition: item.condition,
-    tool: item.tool,
-    args: item.args,
-    success: item.success,
-    error: item.error,
-    reply_preview: item.reply_preview,
-    owner_agent_id: item.owner_agent_id,
-    owner_agent_role: item.owner_agent_role,
-    route_reason: item.route_reason,
-    capability_id: item.capability_id,
-    capability_type: item.capability_type,
-    capability_kind: item.capability_kind,
-  }
-}
-
-function inferGroupStatus(group: TraceGroup) {
-  const statuses = group.entries.map(entry => entry.status || '').filter(Boolean)
-  if (statuses.some(status => normalizeStatus(status) === 'error')) return 'error'
-  if (statuses.some(status => normalizeStatus(status) === 'partial')) return 'partial'
-  if (statuses.some(status => normalizeStatus(status) === 'ok')) return 'ok'
-  return 'pending'
-}
-
-function normalizeStatus(status?: string | null): StatusFilter | 'pending' {
-  const raw = String(status || '').toLowerCase()
-  if (raw.includes('error') || raw.includes('fail')) return 'error'
-  if (raw.includes('skip') || raw.includes('partial') || raw.includes('empty')) return 'partial'
-  if (raw === 'ok' || raw.includes('success') || raw.includes('complete')) return 'ok'
-  return 'pending'
-}
-
-function statusTagType(status?: string | null): TagType {
-  const normalized = normalizeStatus(status)
-  if (normalized === 'ok') return 'success'
-  if (normalized === 'error') return 'danger'
-  if (normalized === 'partial') return 'warning'
-  return 'info'
-}
-
-function statusLabel(status?: string | null) {
-  const normalized = normalizeStatus(status)
-  if (normalized === 'ok') return t('trace.status.ok')
-  if (normalized === 'error') return t('trace.status.failed')
-  if (normalized === 'partial') return t('trace.status.partial')
-  return status ? String(status) : t('trace.status.pending')
-}
-
-function groupSearchText(group: TraceGroup) {
-  return [
-    group.requestId,
-    group.summary,
-    group.status,
-    ...group.ownerRoles,
-    ...group.entries.flatMap(entry => [entry.traceType, entry.kind, entry.status, entry.goal, entry.task_name, entry.stage, entry.summary, entry.agent_id, entry.agent_role, entry.owner_agent_id, entry.owner_agent_role, entry.route_reason]),
-    ...group.stepChain.flatMap(step => [step.step_id, step.title, step.description, step.tool, step.owner_agent_id, step.owner_agent_role, step.route_reason, step.capability_id, step.capability_kind]),
-  ].filter(Boolean).join(' ').toLowerCase()
-}
-
-function formatTime(timestamp?: string) {
-  if (!timestamp) return '-'
-  const parts = timestamp.split('T')
-  if (parts.length > 1) return parts[1].replace('Z', '').slice(0, 8)
-  return timestamp
-}
-
-function formatDateTime(timestamp?: ScheduleTask['next_run_at']) {
-  if (!timestamp) return '-'
-  const date = new Date(timestamp * 1000)
-  if (Number.isNaN(date.getTime())) return '-'
-  return date.toLocaleString()
-}
-
-function formatArgs(args?: Record<string, unknown> | null) {
-  if (!args) return '{}'
-  try {
-    return JSON.stringify(args)
-  } catch {
-    return '{...}'
-  }
-}
-
-const formatStepCondition = (step: Pick<StepDisplay, 'condition'>) => {
-  const condition = step.condition
-  if (!condition) return ''
-  return formatConditionRecord(condition)
-}
-
-const formatConditionRecord = (condition: StepConditionRecord): string => {
-  const source = condition.source_step_id || 'dependency'
-  const statusIn = Array.isArray(condition.status_in) ? condition.status_in.map(String) : []
-  const statusNotIn = Array.isArray(condition.status_not_in) ? condition.status_not_in.map(String) : []
-  const contentContains = Array.isArray(condition.content_contains) ? condition.content_contains.map(String) : []
-  const errorContains = Array.isArray(condition.error_contains) ? condition.error_contains.map(String) : []
-  const parts: string[] = []
-  if (condition.source_step_id) parts.push(source)
-  if (statusIn.length) parts.push(`status in [${statusIn.join(', ')}]`)
-  if (statusNotIn.length) parts.push(`status not in [${statusNotIn.join(', ')}]`)
-  if (contentContains.length) parts.push(`content has [${contentContains.join(', ')}]`)
-  if (errorContains.length) parts.push(`error has [${errorContains.join(', ')}]`)
-  if (condition.all_of?.length) parts.push(`all(${condition.all_of.map(formatConditionRecord).join('; ')})`)
-  if (condition.any_of?.length) parts.push(`any(${condition.any_of.map(formatConditionRecord).join('; ')})`)
-  if (condition.none_of?.length) parts.push(`none(${condition.none_of.map(formatConditionRecord).join('; ')})`)
-  const prefix = condition.mode === 'skip_if' ? 'skip if' : 'continue if'
-  return `${prefix} ${parts.length ? parts.join(' && ') : source}`
-}
 
 const submitOnceSchedule = async () => {
   if (!scheduleForm.prompt.trim()) return
