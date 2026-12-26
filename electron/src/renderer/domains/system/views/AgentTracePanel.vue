@@ -147,7 +147,7 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { t } from '@/i18n'
@@ -161,15 +161,13 @@ import { runtimeStageOrder, stageLabel, useAgentTraceRuntimeProjection } from '.
 import { useAgentTraceFilters } from '../composables/useAgentTraceFilters'
 import { useScheduleManagement } from '../composables/useScheduleManagement'
 import { useCompanionJobActions } from '../composables/useCompanionJobActions'
+import { useCompanionJobCancellation } from '../composables/useCompanionJobCancellation'
 import {
   companionJobDuration, companionJobEvidence, companionJobOutcome, companionJobProgress,
   companionJobResultSummary, companionJobStatusLabel, companionJobTagType, companionJobTitle,
   failureEvidenceLines, scheduleModeLabel, scheduleStatusLabel, traceTypeLabel,
 } from '../agentTracePresentation'
-import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { useSystemDomain } from '../composables/useSystemDomain'
-import { isCompanionEventEnvelope, type CompanionEventEnvelope } from '@/../shared/companion-event'
-import { canCancelCompanionJob, isTerminalCompanionJob, isToolCompanionJob } from '@/app/runtime/companionJobProjection'
 import { createRedactedDiagnosticBundle, serializeRedactedDiagnosticBundle } from '@/app/runtime/companionDiagnosticExport'
 import {
   formatArgs,
@@ -195,9 +193,6 @@ const {
   createOnceScheduleRequest,
   createIntervalScheduleRequest,
   loadSchedules,
-  cancelSchedule,
-  resolveCompanionOpportunity,
-  cancelHeartbeatGoal,
   loadAgentTrace,
   loadCompanionRuntime,
   loadExperienceMetrics,
@@ -216,82 +211,9 @@ const traceViews = computed<Array<{ id: TraceViewId; label: string }>>(() => [
   { id: 'traces', label: t('trace.nav.traces') },
 ])
 const activeTraceView = ref<TraceViewId>('jobs')
-const cancellingJobIds = ref(new Set<string>())
-type CancellationPhase = 'waitingAck' | 'waitingTerminal' | 'unknown' | 'offline' | 'rejected' | 'notActive' | 'cancelled' | 'completed' | 'failed' | 'unknownEffect'
-const toolCancellations = ref<Record<string, { job: CompanionEventEnvelope; phase: CancellationPhase }>>({})
-const toolCancellationLabel = (jobId: string) => {
-  const phase = toolCancellations.value[jobId]?.phase
-  return phase ? t(`trace.cancel.${phase}`) : null
-}
-const cancellationTimers = new Map<string, ReturnType<typeof setTimeout>>()
-let cancellationPollTimer: ReturnType<typeof setTimeout> | null = null
-let cancellationPolling = false
-let traceDisposed = false
-
-const finishCancellation = (jobId: string, phase: CancellationPhase) => {
-  const pending = toolCancellations.value[jobId]
-  if (!pending) return
-  pending.phase = phase
-  const timer = cancellationTimers.get(jobId)
-  if (timer) clearTimeout(timer)
-  cancellationTimers.delete(jobId)
-  removePending(cancellingJobIds, jobId)
-}
-
-const observeCancellationTerminal = (event: CompanionEventEnvelope) => {
-  const pending = toolCancellations.value[event.jobId]
-  if (!pending || !isTerminalCompanionJob(event.status)) return
-  const original = pending.job
-  if (event.requestId !== original.requestId || event.sessionId !== original.sessionId
-    || event.workspaceId !== original.workspaceId || event.turnId !== original.turnId
-    || event.runId !== original.runId || event.revision <= original.revision) return
-  const phase = event.status === 'cancelled' || event.status === 'interrupted' ? 'cancelled'
-    : event.status === 'completed' ? 'completed' : event.status === 'unknown_effect' ? 'unknownEffect' : 'failed'
-  finishCancellation(event.jobId, phase)
-}
-
-const pollCancellationTerminals = async () => {
-  cancellationPollTimer = null
-  if (traceDisposed || cancellationPolling || !cancellationTimers.size) return
-  cancellationPolling = true
-  try {
-    await loadCompanionRuntime()
-    if (!traceDisposed) companionJobs.value.forEach(observeCancellationTerminal)
-  } finally {
-    cancellationPolling = false
-    if (!traceDisposed && cancellationTimers.size) cancellationPollTimer = setTimeout(pollCancellationTerminals, 1000)
-  }
-}
-
-const handleCancellationAck = (data: unknown) => {
-  if (!data || typeof data !== 'object') return
-  const ack = data as Record<string, unknown>
-  for (const [jobId, pending] of Object.entries(toolCancellations.value)) {
-    if (pending.phase !== 'waitingAck' || ack.request_id !== pending.job.requestId || ack.session_id !== pending.job.sessionId) continue
-    if (ack.hit_active_tool === true || ack.hit_active_generation === true) pending.phase = 'waitingTerminal'
-    else finishCancellation(jobId, 'notActive')
-  }
-}
-const handleCancellationDisconnect = () => {
-  for (const jobId of cancellationTimers.keys()) finishCancellation(jobId, 'unknown')
-}
-const handleCancellationJob = (event: Event) => {
-  const detail = (event as CustomEvent<unknown>).detail
-  if (isCompanionEventEnvelope(detail)) observeCancellationTerminal(detail)
-}
 
 const retryingJobIds = ref(new Set<string>())
 const recheckingJobIds = ref(new Set<string>())
-
-const addPending = (setRef: { value: Set<string> }, key: string) => {
-  setRef.value = new Set(setRef.value).add(key)
-}
-
-const removePending = (setRef: { value: Set<string> }, key: string) => {
-  const next = new Set(setRef.value)
-  next.delete(key)
-  setRef.value = next
-}
 
 const {
   resumeCompanionJob, retryCompanionJob, recheckCompanionJob, confirmUnknownEffectRetry,
@@ -303,6 +225,7 @@ const {
 })
 
 const { runtimeLoops, lastLoopStage, loopStagesDone, companionJobs, activeCompanionJobs } = useAgentTraceRuntimeProjection(agentTrace, companionRuntime)
+const { cancelCompanionJob, cancellingJobIds, toolCancellationLabel, canCancelCompanionJob } = useCompanionJobCancellation({ domain: systemDomain, jobs: companionJobs })
 
 const downloadDiagnosticBundle = () => {
   if (!selectedTrace.value) return
@@ -326,41 +249,6 @@ const downloadDiagnosticBundle = () => {
   ElMessage.success(t('trace.message.diagnosticExported'))
 }
 
-const cancelCompanionJob = async (job: CompanionEventEnvelope) => {
-  if (!canCancelCompanionJob(job)) return
-  addPending(cancellingJobIds, job.jobId)
-  try {
-    if (isToolCompanionJob(job)) {
-      if (!job.requestId || !job.sessionId) {
-        toolCancellations.value[job.jobId] = { job, phase: 'rejected' }
-        return
-      }
-      toolCancellations.value[job.jobId] = { job: { ...job }, phase: 'waitingAck' }
-      const result = getSocketClient().sendInterrupt(job.sessionId, job.requestId, 'manual')
-      if (result.status !== 'accepted') {
-        finishCancellation(job.jobId, result.status)
-        ElMessage.warning(t(`trace.cancel.${result.status}`))
-        return
-      }
-      cancellationTimers.set(job.jobId, setTimeout(() => finishCancellation(job.jobId, 'unknown'), 15000))
-      if (!cancellationPollTimer && !cancellationPolling) {
-        cancellationPollTimer = setTimeout(pollCancellationTerminals, 1000)
-      }
-      return
-    }
-    const result = job.source === 'heartbeat'
-      ? (job.data?.goalId
-        ? await cancelHeartbeatGoal(String(job.data.goalId), 'user_cancelled_from_job_panel')
-        : await resolveCompanionOpportunity(job.jobId, { request_id: job.requestId, outcome: 'cancelled', reason: 'user_cancelled_from_job_panel' }))
-      : await cancelSchedule(job.runId || job.jobId)
-    if (result?.ok) {
-      ElMessage.success(t('trace.message.jobStopped'))
-      await loadCompanionRuntime()
-    }
-  } finally {
-    if (!cancellationTimers.has(job.jobId)) removePending(cancellingJobIds, job.jobId)
-  }
-}
 const { unlinkedTraceCount, traceGroups } = useAgentTraceGroups(agentTrace)
 
 const { traceSearch, traceFilter, statusFilter, selectedTraceId, filteredTraceGroups, selectedTrace, activeTraceFilterLabel } = useAgentTraceFilters(traceGroups)
@@ -433,29 +321,13 @@ const refreshAll = async () => {
     loadCompanionRuntime(),
   ])
 }
-watch(companionJobs, (jobs) => jobs.forEach(observeCancellationTerminal))
-
 onMounted(() => {
-  const socket = getSocketClient()
-  socket.on(SocketEvents.INTERRUPT_ACK, handleCancellationAck)
-  socket.on(SocketEvents.DISCONNECT, handleCancellationDisconnect)
-  window.addEventListener('companion:job', handleCancellationJob)
   void loadSchedules()
   void loadAgentTrace()
   void loadExperienceMetrics()
   void loadCompanionRuntime()
 })
 
-onBeforeUnmount(() => {
-  traceDisposed = true
-  const socket = getSocketClient()
-  socket.off(SocketEvents.INTERRUPT_ACK, handleCancellationAck)
-  socket.off(SocketEvents.DISCONNECT, handleCancellationDisconnect)
-  window.removeEventListener('companion:job', handleCancellationJob)
-  for (const timer of cancellationTimers.values()) clearTimeout(timer)
-  cancellationTimers.clear()
-  if (cancellationPollTimer) clearTimeout(cancellationPollTimer)
-})
 </script>
 
 <style scoped src="./AgentTracePanel.css"></style>
