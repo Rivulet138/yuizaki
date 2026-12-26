@@ -60,6 +60,7 @@ from modules.svc.converter import SVCClient
 from modules.system.experience_metrics import ExperienceMetricsStore
 from socket_server_avatar import SocketAvatarCommandBuilder
 from socket_server_security import _parse_socket_allowed_origins
+from socket_server_schedule import build_schedule_context
 from socket_server_voice import schedule_voice_turn_preparation
 from socket_server_desktop_actions import (
     desktop_action_status, disable_desktop_actions, discover_desktop_actions, enable_desktop_actions,
@@ -923,30 +924,7 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin,
         )
 
     def _build_schedule_context(self, task: ScheduledTask) -> AgentRequestContext:
-        ctx = AgentRequestContext(
-            sid="scheduler",
-            session_id=f"schedule:{task.id}",
-            messages=[
-                {
-                    "role": "system",
-                    "content": "这是一个由调度器触发的任务，不是用户即时输入。",
-                },
-                {
-                    "role": "user",
-                    "content": task.prompt,
-                },
-            ],
-            llm_client=self.llm_client,
-            generation_mgr=self.generation_mgr,
-            tool_registry=self.tool_registry,
-            tool_executor=self.tool_executor,
-            step_executor=self.step_executor,
-            scheduler=self.scheduler,
-            trace_store=self.trace_store,
-            plugin_manager=self.plugin_manager,
-        )
-        self._bind_ctx_runtime(ctx)
-        return ctx
+        return build_schedule_context(self, task)
 
     async def _forward_tts_message(self, target_sid: str, session_id: str, msg: JsonDict) -> None:
         await forward_tts_message(self, target_sid, session_id, msg)
