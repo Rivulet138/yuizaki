@@ -426,102 +426,31 @@
         </aside>
       </section>
 
-      <section v-show="activeToolView === 'skills'" class="skill-catalog panel-card">
-        <div class="section-heading">
-          <div>
-            <h3>{{ t('tools.skills.title') }}</h3>
-          </div>
-          <div class="section-actions">
-            <input
-              ref="skillImportInput"
-              class="file-input"
-              type="file"
-              accept=".json,.md,.markdown,application/json,text/markdown,text/plain"
-              multiple
-              @change="handleSkillFileImport"
-            />
-            <div class="skill-summary">
-              <el-tag type="success" effect="light">{{ t('tools.skills.builtInCount', { count: builtInSkillCount }) }}</el-tag>
-              <el-tag v-if="importedSkillItems.length" type="info" effect="light">{{ t('tools.skills.importedCount', { count: importedSkillItems.length }) }}</el-tag>
-              <el-tag v-if="importedSkillItems.length" :type="skillStorageTagType" effect="light">{{ skillStorageLabel }}</el-tag>
-              <el-tag type="primary" effect="light">{{ t('tools.skills.categoryCount', { count: skillCategoryOptions.length }) }}</el-tag>
-            </div>
-            <el-button plain :icon="Upload" :loading="loadingImportedSkills || savingImportedSkills" @click="openSkillImport">{{ t('tools.skills.import') }}</el-button>
-          </div>
-        </div>
-
-        <div class="toolbar skill-toolbar">
-          <el-input v-model="skillSearchText" clearable :placeholder="t('tools.skills.searchPlaceholder')">
-            <template #prefix>
-              <el-icon><Search /></el-icon>
-            </template>
-          </el-input>
-          <el-select v-model="skillCategoryFilter" :placeholder="t('tools.skills.categoryPlaceholder')" class="toolbar-select">
-            <el-option :label="t('tools.skills.allCategories')" value="all" />
-            <el-option v-for="category in skillCategoryOptions" :key="category" :label="skillCategoryLabel(category)" :value="category" />
-          </el-select>
-        </div>
-
-        <div v-if="importedSkillItems.length" class="skill-bulkbar">
-          <div class="skill-bulkbar-main">
-            <el-checkbox
-              :model-value="allFilteredImportedSelected"
-              :indeterminate="filteredImportedIndeterminate"
-              :disabled="!hasActiveSkillFilter || !filteredImportedSkillItems.length || savingImportedSkills"
-              @change="(value) => toggleFilteredSkillSelection(Boolean(value))"
-            >
-              {{ t('tools.skills.filterResult') }}
-            </el-checkbox>
-            <span>{{ t('tools.skills.selectedSummary', { selected: selectedSkillCount, total: importedSkillItems.length }) }}</span>
-            <span v-if="hasActiveSkillFilter">{{ t('tools.skills.matchSummary', { count: filteredImportedSkillItems.length }) }}</span>
-          </div>
-          <div class="skill-bulkbar-actions">
-            <el-button size="small" plain :icon="Check" :disabled="!hasActiveSkillFilter || !filteredImportedSkillItems.length || savingImportedSkills" @click="selectFilteredImportedSkills">
-              {{ t('tools.skills.selectFiltered') }}
-            </el-button>
-            <el-button size="small" plain :icon="Close" :disabled="!selectedSkillCount || savingImportedSkills" @click="clearSkillSelection">
-              {{ t('tools.skills.clearSelection') }}
-            </el-button>
-            <el-button size="small" plain type="danger" :icon="Delete" :disabled="!selectedSkillCount || savingImportedSkills" :loading="savingImportedSkills" @click="deleteSelectedSkills">
-              {{ t('tools.skills.deleteSelected') }}
-            </el-button>
-            <el-button size="small" plain type="danger" :icon="Delete" :disabled="!canDeleteFilteredSkills || savingImportedSkills" :loading="savingImportedSkills" @click="deleteFilteredImportedSkills">
-              {{ t('tools.skills.deleteFiltered') }}
-            </el-button>
-          </div>
-        </div>
-
-        <div v-if="filteredSkillItems.length" class="skill-grid">
-          <article v-for="skill in filteredSkillItems" :key="skill.id" class="skill-card" :class="{ selected: skill.imported && isSkillSelected(skill.id) }">
-            <div class="skill-card-head">
-              <div>
-                <strong>{{ skill.name }}</strong>
-                <span>{{ skillCategoryLabel(skill.category) }}</span>
-              </div>
-              <el-checkbox
-                v-if="skill.imported"
-                class="skill-select"
-                :model-value="isSkillSelected(skill.id)"
-                :disabled="savingImportedSkills"
-                @click.stop
-                @change="(value) => toggleSkillSelection(skill.id, Boolean(value))"
-              />
-            </div>
-            <p>{{ skill.description }}</p>
-            <div class="skill-meta">
-              <el-tag v-if="!skill.imported" size="small" type="success" effect="plain">{{ t('tools.kind.builtin') }}</el-tag>
-              <el-tag v-else size="small" type="warning" effect="plain">{{ t('tools.skills.badgeImported') }}</el-tag>
-              <el-tag v-if="skill.imported && skill.runtimeBinding === 'catalog_only'" size="small" type="info" effect="plain">{{ t('tools.skills.badgeCatalogOnly') }}</el-tag>
-              <el-tag v-if="skill.fit === 'high'" size="small" type="primary" effect="plain">{{ t('tools.skills.badgeHighFit') }}</el-tag>
-              <el-tag v-else-if="skill.fit === 'medium'" size="small" type="info" effect="plain">{{ t('tools.skills.badgeMediumFit') }}</el-tag>
-            </div>
-            <div v-if="skill.imported" class="skill-actions">
-              <el-button size="small" plain type="danger" :icon="Delete" :loading="savingImportedSkills" @click="removeImportedSkill(skill.id)">{{ t('tools.skills.delete') }}</el-button>
-            </div>
-          </article>
-        </div>
-        <el-empty v-else :description="t('tools.skills.emptyFiltered')" />
-      </section>
+      <ToolSkillsPanel
+        v-show="activeToolView === 'skills'"
+        v-model:search-text="skillSearchText"
+        v-model:category-filter="skillCategoryFilter"
+        :all-skill-items="allSkillItems"
+        :filtered-skill-items="filteredSkillItems"
+        :imported-skill-count="importedSkillItems.length"
+        :selected-skill-ids="selectedSkillIds"
+        :has-active-skill-filter="hasActiveSkillFilter"
+        :can-delete-filtered-skills="canDeleteFilteredSkills"
+        :loading-imported-skills="loadingImportedSkills"
+        :saving-imported-skills="savingImportedSkills"
+        :imported-skill-backend-ready="importedSkillBackendReady"
+        :imported-skill-storage-error="importedSkillStorageError"
+        @import-input="skillImportInput = $event"
+        @import-files="handleSkillFileImport"
+        @open-import="openSkillImport"
+        @toggle-selection="toggleSkillSelection"
+        @toggle-filtered="toggleFilteredSkillSelection"
+        @select-filtered="selectFilteredImportedSkills"
+        @clear-selection="clearSkillSelection"
+        @delete-selected="deleteSelectedSkills"
+        @delete-filtered="deleteFilteredImportedSkills"
+        @remove="removeImportedSkill"
+      />
 
       <ToolHistoryPanel
         v-show="activeToolView === 'history'"
@@ -559,9 +488,10 @@ import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
 import { useUiCapabilities } from '@/app/composables/useUiCapabilities'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Check, Close, Delete, Refresh, Search, Upload } from '@element-plus/icons-vue'
+import { Refresh, Search } from '@element-plus/icons-vue'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import ToolHistoryPanel from './ToolHistoryPanel.vue'
+import ToolSkillsPanel from './ToolSkillsPanel.vue'
 import ToolHealthSummary from './ToolHealthSummary.vue'
 import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
@@ -583,9 +513,8 @@ import { createStreamPresentation, streamStateLabel, streamStatusTagType } from 
 import { getStreamSubscriptionStatusLabel, indexStreamDrafts, isStreamPreviewExecutionReady } from '../streamProjections'
 import { filterCapabilityDescriptors, isDirectExecutableCapability } from '../toolCapabilityFilters'
 import { buildCapabilitySourceCards, buildToolHealthItems, type CapabilitySourceCard, type ToolHealthItem } from '../toolPanelOverviewProjection'
-import { canDeleteFilteredImportedSkills, countBuiltInSkillItems, filterImportedSkillItems, filterSkillCatalogItems, getImportedSkillSelectionProjection, getSkillCategoryOptions, skillStorageLabel as projectSkillStorageLabel, skillStorageTagType as projectSkillStorageTagType } from '../skillCatalogProjection'
+import { canDeleteFilteredImportedSkills, filterImportedSkillItems, filterSkillCatalogItems } from '../skillCatalogProjection'
 
-import { skillCategoryLabel as projectSkillCategoryLabel } from '../skillCatalogProjection'
 
 const { streamActionLabel, streamDraftDeliveryLabel, formatStreamEventTime, formatStreamActionStatus, streamEventKindLabel, streamRiskLabel, streamEventId } = createStreamPresentation(t)
 
@@ -803,7 +732,6 @@ const pluginIssueCount = computed(() => (
   pluginStates.value.filter(item => ['blocked', 'error', 'degraded'].includes(item.status)).length
 ))
 const allSkillItems = computed<ImportedSkillCatalogItem[]>(() => mergeSkillCatalogItems(curatedSkillRecommendations, importedSkillItems.value))
-const builtInSkillCount = computed(() => countBuiltInSkillItems(allSkillItems.value))
 const mcpRows = computed<MCPRow[]>(() => {
   const snapshot = mcpSnapshot.value
   if (!snapshot) return []
@@ -845,7 +773,6 @@ const streamSubscriptionStatusLabel = computed(() => getStreamSubscriptionStatus
   t,
 ))
 
-const skillCategoryOptions = computed(() => getSkillCategoryOptions(allSkillItems.value, t))
 
 const healthItems = computed<ToolHealthItem[]>(() => buildToolHealthItems({
   ready: readyCapabilityCount.value,
@@ -900,24 +827,7 @@ const filteredSkillItems = computed(() => filterSkillCatalogItems(allSkillItems.
 const hasActiveSkillFilter = computed(() => Boolean(normalizedSkillSearch.value) || skillCategoryFilter.value !== 'all')
 const filteredImportedSkillItems = computed(() => filterImportedSkillItems(filteredSkillItems.value))
 const filteredImportedSkillIds = computed(() => filteredImportedSkillItems.value.map(skill => skill.id))
-const selectedSkillCount = computed(() => selectedSkillIds.value.size)
-const importedSkillSelection = computed(() => getImportedSkillSelectionProjection(filteredSkillItems.value, selectedSkillIds.value))
-const allFilteredImportedSelected = computed(() => importedSkillSelection.value.allImportedSelected)
-const filteredImportedIndeterminate = computed(() => importedSkillSelection.value.importedIndeterminate)
 const canDeleteFilteredSkills = computed(() => canDeleteFilteredImportedSkills(hasActiveSkillFilter.value, filteredSkillItems.value))
-const skillStorageLabel = computed(() => projectSkillStorageLabel({
-  saving: savingImportedSkills.value,
-  loading: loadingImportedSkills.value,
-  backendReady: importedSkillBackendReady.value,
-  storageError: importedSkillStorageError.value,
-}, t))
-const skillStorageTagType = computed<TagType>(() => projectSkillStorageTagType({
-  saving: savingImportedSkills.value,
-  loading: loadingImportedSkills.value,
-  backendReady: importedSkillBackendReady.value,
-  storageError: importedSkillStorageError.value,
-}))
-
 const traceToolLogs = computed<ToolLogItem[]>(() => {
   const snapshot = agentTrace.value
   if (!snapshot) return []
@@ -993,9 +903,7 @@ function applyHealthAction(action: HealthActionKey) {
   }
 }
 
-const skillCategoryLabel = (category: string) => projectSkillCategoryLabel(category, t)
-
-const { openSkillImport, handleSkillFileImport, removeImportedSkill, loadImportedSkills, isSkillSelected, toggleSkillSelection, toggleFilteredSkillSelection, selectFilteredImportedSkills, clearSkillSelection, deleteSelectedSkills, deleteFilteredImportedSkills, pruneSelectedSkillIds } = useImportedSkills({
+const { openSkillImport, handleSkillFileImport, removeImportedSkill, loadImportedSkills, toggleSkillSelection, toggleFilteredSkillSelection, selectFilteredImportedSkills, clearSkillSelection, deleteSelectedSkills, deleteFilteredImportedSkills, pruneSelectedSkillIds } = useImportedSkills({
   skillImportInput, importedSkillItems, selectedSkillIds, loadingImportedSkills, savingImportedSkills,
   importedSkillStorageError, importedSkillBackendReady, hasActiveSkillFilter, filteredImportedSkillIds,
   canDeleteFilteredSkills, beginListRead, listSucceeded, listFailed,
