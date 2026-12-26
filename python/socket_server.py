@@ -61,6 +61,7 @@ from modules.system.experience_metrics import ExperienceMetricsStore
 from socket_server_avatar import SocketAvatarCommandBuilder
 from socket_server_security import _parse_socket_allowed_origins
 from socket_server_voice import _translate_tts_text_to_japanese, schedule_voice_turn_preparation
+from socket_server_tts import GenerationTTSMessageAdapter, TranslatedGeneration
 from socket_server_payloads import (
     _agent_result_payload, _as_int, _as_text, _event_payload, _generation_identity,
     _optional_int, _proactive_session_id,
@@ -1029,24 +1030,13 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
             await self._emit_empty_llm_response(target_sid, gen_session_id, gen)
             return
 
-        class _TTSWSAdapter:
-            def __init__(self, server: SocketIOAsyncServer, client_sid: str):
-                self._sio: SocketIOAsyncServer = server
-                self._sid: str = client_sid
-
-            async def send_json(self, msg: JsonDict) -> None:
-                # Stamp legacy provider messages with the active generation envelope.
-                if not outer_server._generation_is_current(gen):
-                    return
-                msg.setdefault("version", gen.envelope_version)
-                msg.setdefault("generation_id", gen.generation_id)
-                msg.setdefault("turn_id", gen.turn_id)
-                msg.setdefault("request_id", gen.request_id)
-                msg.setdefault("interruption_epoch", gen.interruption_epoch)
-                await outer_server._forward_tts_message(self._sid, gen_session_id, msg)
-
-        outer_server = self
-        ws_adapter = _TTSWSAdapter(self.sio, target_sid)
+        ws_adapter = GenerationTTSMessageAdapter(
+            generation=gen,
+            generation_session_id=gen_session_id,
+            target_sid=target_sid,
+            is_generation_current=self._generation_is_current,
+            forward_message=self._forward_tts_message,
+        )
 
         async def _run() -> None:
             try:
@@ -1058,17 +1048,9 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
                 if not self._generation_is_current(gen):
                     return
 
-                class _TranslatedGeneration:
-                    def __init__(self, source: object, full_text: str):
-                        self._source = source
-                        self.full_text = full_text
-
-                    def __getattr__(self, name: str) -> object:
-                        return getattr(self._source, name)
-
                 await tts_client.synthesize(
                     ws_adapter,
-                    _TranslatedGeneration(gen, translated_text),
+                    TranslatedGeneration(gen, translated_text),
                 )
             except asyncio.CancelledError:
                 raise

@@ -1,8 +1,10 @@
 """TTS socket event normalization and forwarding."""
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import logging
-from typing import Any
+from typing import Any, Protocol
 
 from socket_server_payloads import _as_int, _as_text
 from modules.tts.visemes import normalize_viseme_cues
@@ -86,3 +88,46 @@ async def forward_tts_message(server: Any, target_sid: str, session_id: str, msg
     if isinstance(latency, dict):
         await server._emit_latency(target_sid, latency)
 
+
+class TTSMessageForwarder(Protocol):
+    async def __call__(self, target_sid: str, session_id: str, msg: JsonDict) -> None: ...
+
+
+class GenerationTTSMessageAdapter:
+    """Stamp legacy TTS messages with the active generation identity."""
+
+    def __init__(
+        self,
+        *,
+        generation: object,
+        generation_session_id: str,
+        target_sid: str,
+        is_generation_current: Callable[[object], bool],
+        forward_message: TTSMessageForwarder,
+    ) -> None:
+        self._generation = generation
+        self._generation_session_id = generation_session_id
+        self._target_sid = target_sid
+        self._is_generation_current = is_generation_current
+        self._forward_message = forward_message
+
+    async def send_json(self, msg: JsonDict) -> None:
+        if not self._is_generation_current(self._generation):
+            return
+        msg.setdefault("version", getattr(self._generation, "envelope_version", None))
+        msg.setdefault("generation_id", getattr(self._generation, "generation_id", None))
+        msg.setdefault("turn_id", getattr(self._generation, "turn_id", None))
+        msg.setdefault("request_id", getattr(self._generation, "request_id", None))
+        msg.setdefault("interruption_epoch", getattr(self._generation, "interruption_epoch", None))
+        await self._forward_message(self._target_sid, self._generation_session_id, msg)
+
+
+class TranslatedGeneration:
+    """Preserve generation metadata while replacing only the spoken text."""
+
+    def __init__(self, source: object, full_text: str) -> None:
+        self._source = source
+        self.full_text = full_text
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._source, name)
