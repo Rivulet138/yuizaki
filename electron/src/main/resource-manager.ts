@@ -20,15 +20,13 @@ import type {
   TtsResourceStatus,
 } from '../shared/resource-manager'
 import { resolvePythonRuntime } from './python-runtime'
-import {
-  readResumableResourceDirectories,
-  readResumableResourceDownload,
-  pathUsage,
-} from './resource-manager-download-state'
+import { readResumableResourceDirectories, readResumableResourceDownload } from './resource-manager-download-state'
+import { removeManagedResourceDirectory, validateManagedResourceRemovalTarget } from './resource-manager-removal'
 export {
   readResumableResourceDirectories,
   readResumableResourceDownload,
 } from './resource-manager-download-state'
+export { isManagedResourceRemovalTarget, removeManagedResourceDirectory } from './resource-manager-removal'
 import {
   buildProcessTreeTerminationPlan,
   classifyResourceFailure,
@@ -962,40 +960,6 @@ export const cancelAllModelResourceTasks = (): ManagedModelResourceId[] => {
   return active
 }
 
-export const isManagedResourceRemovalTarget = (targetPath: string, managedRoot: string): boolean => {
-  const target = path.resolve(targetPath)
-  const root = path.resolve(managedRoot)
-  const relative = path.relative(root, target)
-  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
-}
-
-const directorySize = (targetPath: string): number => {
-  return pathUsage(targetPath).bytes
-}
-
-export const removeManagedResourceDirectory = (targetPath: string, managedRoot: string): number => {
-  if (!isManagedResourceRemovalTarget(targetPath, managedRoot)) {
-    throw new Error('unsafe_path')
-  }
-  if (!fs.existsSync(targetPath)) return 0
-  if (fs.lstatSync(targetPath).isSymbolicLink()) {
-    throw new Error('unsafe_path')
-  }
-  const reclaimedBytes = directorySize(targetPath)
-  fs.rmSync(targetPath, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
-  return reclaimedBytes
-}
-
-const validateManagedRemovalTarget = ({ targetPath, managedRoot }: ManagedRemovalTarget): string | null => {
-  if (!isManagedResourceRemovalTarget(targetPath, managedRoot)) return 'unsafe_path'
-  try {
-    if (fs.existsSync(targetPath) && fs.lstatSync(targetPath).isSymbolicLink()) return 'unsafe_path'
-  } catch (error) {
-    return error instanceof Error ? error.message : 'path_unreadable'
-  }
-  return null
-}
-
 type ManagedRemovalTarget = {
   targetPath: string
   managedRoot: string
@@ -1061,7 +1025,7 @@ export const removeModelResources = (
   const targets = new Map(resourceIds.map((resourceId) => [resourceId, managedRemovalTargets(resourceId, settings)]))
   const invalidResources = resourceIds.flatMap((resourceId) => {
     const reason = (targets.get(resourceId) ?? [])
-      .map(validateManagedRemovalTarget)
+      .map(({ targetPath, managedRoot }) => validateManagedResourceRemovalTarget(targetPath, managedRoot))
       .find((value): value is string => Boolean(value))
     return reason ? [{ resourceId, reason }] : []
   })
