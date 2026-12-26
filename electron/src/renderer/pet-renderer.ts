@@ -37,6 +37,7 @@ import { PetAvatarCommandController } from "./pet-avatar-command-controller";
 import { mapAvatarBehaviorToPetBehavior } from "./pet-behavior-mapping";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
 import { PetGestureController } from "./pet-gesture-controller";
+import { registerPetRendererIpcListeners } from "./pet-renderer-ipc";
 import { PetModelLoadRecovery } from "./pet-model-load-recovery";
 import {
 	resolveContextMenu,
@@ -150,21 +151,6 @@ const DRAG_FAILSAFE_MS = 15000;
 const ACTIVE_FPS = 60;
 const IDLE_FPS = 30;
 const IDLE_THRESHOLD_MS = 30000;
-const PET_BEHAVIOR_STATES = new Set<Live2DBehaviorState>([
-	"idle",
-	"thinking",
-	"speaking",
-	"reacting",
-	"sleepy",
-	"waiting",
-	"curious",
-	"focused",
-	"interrupted",
-]);
-
-const isLive2DBehaviorState = (value: unknown): value is Live2DBehaviorState =>
-	typeof value === "string" && PET_BEHAVIOR_STATES.has(value as Live2DBehaviorState);
-
 const isPetRendererDebugEnabled = (): boolean => {
 	if (import.meta.env.VITE_PET_RENDERER_DEBUG === "1") {
 		return true;
@@ -1904,106 +1890,28 @@ class PetRenderer {
 	}
 
 	private setupIPCListeners(): void {
-		window.live2dApi?.on("pet:interact-toggle", (enabled: unknown) => {
-			this.interactMode = Boolean(enabled);
-
-			if (!this.interactMode && this.isDraggingWindow) {
-				this.finishWindowDrag();
-			}
-
-			document.body.classList.toggle("interact-mode", this.interactMode);
-			this.syncAdjustmentControls();
-			this.syncMouseCaptureFromLastPoint("interact-toggle", true);
-		});
-
-		window.live2dApi?.on("pet:apply-config", (data: unknown) => {
-			this.applyConfig((data as PetControlConfigPatch) ?? {});
-		});
-
-		window.live2dApi?.on("pet:request-state", () => {
-			this.reportState(true);
-		});
-
-		window.live2dApi?.on("pet:request-avatar-capabilities", () => {
-			this.publishAvatarCapabilities();
-		});
-
-		window.live2dApi?.on("pet:avatar-command", (data: unknown) => {
-			this.executeAvatarCommand(data);
-		});
-
-		window.live2dApi?.on("pet:trigger-expression", (data: unknown) => {
-			const payload = data as { name?: string };
-			if (payload?.name) {
-				this.setExpression(payload.name);
-			}
-		});
-
-		window.live2dApi?.on("pet:trigger-expression-mix", (data: unknown) => {
-			const payload = data as PetExpressionMixPayload | undefined;
-			if (
-				payload?.expressions?.length ||
-				payload?.parameterOverrides?.length ||
-				payload?.motion
-			) {
-				this.setExpressionMix(payload);
-			}
-		});
-
-		window.live2dApi?.on("pet:behavior-state", (data: unknown) => {
-			const payload = data as
-				| { state?: Live2DBehaviorState; durationMs?: number }
-				| undefined;
-			if (isLive2DBehaviorState(payload?.state)) {
-				this.setBehaviorState(payload.state, payload.durationMs ?? 0);
-			}
-		});
-
-		window.live2dApi?.on("pet:companion-idle-profile", (data: unknown) => {
-			this.setCompanionIdleProfile(
-				(data as PetCompanionIdleProfile | undefined) ?? {},
-			);
-		});
-
-		window.live2dApi?.on("pet:lipsync-start", (data: unknown) => {
-			const payload = data as { audioUrl?: string; requestId?: string } | undefined;
-			if (payload?.audioUrl) {
-				void this.startLipSync(payload.audioUrl, payload.requestId);
-			}
-		});
-
-		window.live2dApi?.on("pet:lipsync-stop", (data: unknown) => {
-			const payload = data as { interrupted?: boolean } | undefined;
-			this.stopLipSync({ interrupted: payload?.interrupted === true });
-		});
-
-		window.live2dApi?.on("pet:lipsync-level", (data: unknown) => {
-			const payload = data as PetLipSyncLevelPayload | undefined;
-			if (payload?.source === "realtime" || payload?.source === "tts-pcm") {
-				this.setExternalLipSync(payload);
-			}
-		});
-
-		window.live2dApi?.on("pet:lipsync-viseme", (data: unknown) => {
-			const payload = data as PetLipSyncVisemePayload | undefined;
-			if (payload?.source === "tts-pcm") {
-				this.setExternalViseme(payload);
-			}
-		});
-
-		window.live2dApi?.on("pet:trigger-emotion", (data: unknown) => {
-			const payload = data as PetResolvedEmotionTrigger | undefined;
-			if (payload?.id) {
-				this.triggerEmotion(payload);
-			}
-		});
-
-		window.live2dApi?.on("pet:trigger-animation", (data: unknown) => {
-			const payload = data as { name?: string; group?: string; index?: number };
-			const motionGroup = payload?.group ?? payload?.name;
-			if (motionGroup) {
-				this.playMotion(motionGroup, payload?.index ?? 0);
-			}
+		registerPetRendererIpcListeners({
+			interactToggle: (enabled) => {
+				this.interactMode = Boolean(enabled);
+				if (!this.interactMode && this.isDraggingWindow) this.finishWindowDrag();
+				document.body.classList.toggle("interact-mode", this.interactMode);
+				this.syncAdjustmentControls();
+				this.syncMouseCaptureFromLastPoint("interact-toggle", true);
+			},
+			applyConfig: (patch) => this.applyConfig(patch),
+			requestState: () => this.reportState(true),
+			requestAvatarCapabilities: () => this.publishAvatarCapabilities(),
+			avatarCommand: (data) => this.executeAvatarCommand(data),
+			setExpression: (name) => this.setExpression(name),
+			setExpressionMix: (payload) => this.setExpressionMix(payload),
+			setBehaviorState: (state, durationMs) => this.setBehaviorState(state, durationMs),
+			setCompanionIdleProfile: (profile) => this.setCompanionIdleProfile(profile),
+			startLipSync: (audioUrl, requestId) => { void this.startLipSync(audioUrl, requestId); },
+			stopLipSync: (interrupted) => this.stopLipSync({ interrupted }),
+			setExternalLipSync: (payload) => this.setExternalLipSync(payload),
+			setExternalViseme: (payload) => this.setExternalViseme(payload),
+			triggerEmotion: (payload) => this.triggerEmotion(payload),
+			playMotion: (group, index) => this.playMotion(group, index),
 		});
 	}
 
