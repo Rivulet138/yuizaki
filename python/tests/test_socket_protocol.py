@@ -385,3 +385,45 @@ async def test_audio_times_out_final_asr_and_reports_terminal_error(monkeypatch)
 
     assert sio.events[0][1]["code"] == "ASR_TIMEOUT"
     assert sio.events[0][1]["session_id"] == "session-1"
+
+
+def test_turn_commit_fields_preserves_legacy_and_commit_metadata() -> None:
+    legacy = DesktopPetSocketServer._turn_commit_fields(None)
+    assert legacy == {"turn_stage": "legacy"}
+
+    commit = type(
+        "Commit",
+        (),
+        {
+            "idempotency_key": "turn-1",
+            "semantic_fingerprint": "fp-1",
+            "outcome": "failed",
+            "retryable": True,
+            "replayed": False,
+            "projection_pending": True,
+            "configured_budget": {"tokens": 100},
+            "consumed_usage": {"tokens": 12},
+            "result": type(
+                "Result",
+                (),
+                {
+                    "failure": {"code": "timeout"},
+                    "recovery": {"action": "retry"},
+                },
+            )(),
+        },
+    )()
+
+    assert DesktopPetSocketServer._turn_commit_fields(commit) == {
+        "idempotency_key": "turn-1",
+        "semantic_fingerprint": "fp-1",
+        "turn_stage": "committed",
+        "outcome": "failed",
+        "retryable": True,
+        "replayed": False,
+        "projection_pending": True,
+        "configured_budget": {"tokens": 100},
+        "consumed_usage": {"tokens": 12},
+        "failure": {"code": "timeout"},
+        "recovery": {"action": "retry"},
+    }

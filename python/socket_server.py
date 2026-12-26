@@ -68,6 +68,7 @@ from socket_server_payloads import (
 from socket_server_handlers import SocketHandlerRegistrationMixin
 from socket_server_proactive import dispatch_plugin_proactive_message
 from socket_server_tts import forward_tts_message
+from socket_server_turns import build_turn_commit_fields
 from socket_server_visual import (
     VISUAL_CONTEXT_TTL_SECONDS as _VISUAL_CONTEXT_TTL_SECONDS,
     MAX_VISUAL_FRAME_BYTES as _MAX_VISUAL_FRAME_BYTES,
@@ -536,28 +537,7 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         commit: object | None,
         result: AgentPipelineResult | None = None,
     ) -> JsonDict:
-        if commit is None:
-            fields: JsonDict = {"turn_stage": "legacy"}
-        else:
-            fields = {
-                "idempotency_key": _as_text(getattr(commit, "idempotency_key", "")),
-                "semantic_fingerprint": _as_text(getattr(commit, "semantic_fingerprint", "")),
-                "turn_stage": "committed",
-                "outcome": _as_text(getattr(commit, "outcome", "completed"), "completed"),
-                "retryable": bool(getattr(commit, "retryable", False)),
-                "replayed": bool(getattr(commit, "replayed", False)),
-                "projection_pending": bool(getattr(commit, "projection_pending", False)),
-                "configured_budget": dict(getattr(commit, "configured_budget", {}) or {}),
-                "consumed_usage": dict(getattr(commit, "consumed_usage", {}) or {}),
-            }
-        resolved_result = result or getattr(commit, "result", None)
-        failure = getattr(resolved_result, "failure", None)
-        recovery = getattr(resolved_result, "recovery", None)
-        if isinstance(failure, dict):
-            fields["failure"] = dict(failure)
-        if isinstance(recovery, dict):
-            fields["recovery"] = dict(recovery)
-        return fields
+        return build_turn_commit_fields(commit, result)
 
     def _next_avatar_sequence(self) -> int:
         return self._avatar_command_builder.next_sequence()
