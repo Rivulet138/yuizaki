@@ -61,6 +61,32 @@ const realtimeTurn = {
   sessionId: 'default',
 }
 
+describe('chat options migration regressions', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it.each([null, '3', '6', '8'])('preserves disabled MCP when migrating storage version %s', (version) => {
+    const storage = new Map<string, string>([
+      ['yuizaki.chat.options', JSON.stringify({ mcp_enabled: false })],
+    ])
+    if (version !== null) storage.set('yuizaki.chat.options.version', version)
+    vi.stubGlobal('window', Object.assign(new EventTarget(), {
+      localStorage: {
+        getItem: (key: string) => storage.get(key) ?? null,
+        setItem: (key: string, value: string) => storage.set(key, value),
+      },
+    }))
+    const pinia = createPinia()
+    try {
+      const store = useChatStore(pinia)
+      expect(store.chatOptions.mcp_enabled).toBe(false)
+      expect(JSON.parse(storage.get('yuizaki.chat.options')!)).toMatchObject({ mcp_enabled: false })
+      expect(storage.get('yuizaki.chat.options.version')).toBe('9')
+    } finally {
+      disposePinia(pinia)
+    }
+  })
+})
+
 describe('chat store boundary regressions', () => {
   let pinia: ReturnType<typeof createPinia>
   let scope: ReturnType<typeof effectScope>
