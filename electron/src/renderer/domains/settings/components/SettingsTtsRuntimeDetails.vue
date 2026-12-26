@@ -28,7 +28,7 @@ import { ElAlert } from 'element-plus'
 import { t } from '@/i18n'
 import type { TtsRuntimeMetricItem } from '../ttsRuntimePresentation'
 
-const props = defineProps<{
+defineProps<{
   metricItems: TtsRuntimeMetricItem[]
   showDetails: boolean
   runtimeError: string | null
