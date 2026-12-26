@@ -158,6 +158,11 @@ import TraceRunListPanel from './TraceRunListPanel.vue'
 import TraceOverviewPanel from './TraceOverviewPanel.vue'
 import { useAgentTraceGroups } from '../composables/useAgentTraceGroups'
 import { useAgentTraceFilters } from '../composables/useAgentTraceFilters'
+import {
+  companionJobDuration, companionJobEvidence, companionJobOutcome, companionJobProgress,
+  companionJobResultSummary, companionJobStatusLabel, companionJobTagType, companionJobTitle,
+  companionToolName, failureEvidenceLines, scheduleModeLabel, scheduleStatusLabel, traceTypeLabel,
+} from '../agentTracePresentation'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
@@ -183,7 +188,6 @@ import {
   normalizeStatus,
   statusLabel,
   statusTagType,
-  type TagType,
 } from '../agentTraceProjection'
 
 type TraceViewId = 'status' | 'jobs' | 'schedules' | 'traces'
@@ -343,91 +347,6 @@ const companionJobs = computed<CompanionEventEnvelope[]>(() => {
   return [...latest.values()].sort((a, b) => b.timestamp - a.timestamp)
 })
 const activeCompanionJobs = computed(() => companionJobs.value.filter(job => !isTerminalCompanionJob(job.status)))
-
-function companionJobTitle(job: CompanionEventEnvelope) {
-  return projectCompanionJob(job).title
-}
-
-function companionJobProgress(job: CompanionEventEnvelope) {
-  const value = projectCompanionJob(job).progress
-  return value === null ? null : Math.round(value * 100)
-}
-
-function companionJobResultSummary(job: CompanionEventEnvelope) {
-  return projectCompanionJob(job).resultSummary
-}
-
-function companionJobDuration(job: CompanionEventEnvelope) {
-  const value = projectCompanionJob(job).durationMs
-  if (value === null) return ''
-  return value >= 1000 ? t('trace.duration.seconds', { value: (value / 1000).toFixed(1) }) : t('trace.duration.milliseconds', { value: Math.round(value) })
-}
-
-function scheduleModeLabel(mode?: string | null) {
-  const labels: Record<string, string> = { once: t('trace.schedules.createOnce'), interval: t('trace.schedules.createInterval'), scheduled: t('trace.schedules.modeScheduled') }
-  const value = String(mode || '')
-  return labels[value] || value || t('trace.schedules.modeScheduled')
-}
-
-function scheduleStatusLabel(status?: string | null) {
-  const value = String(status || '')
-  const labels: Record<string, string> = {
-    pending: t('trace.status.pending'), queued: t('trace.scheduleStatus.queued'), running: t('trace.scheduleStatus.running'),
-    success: t('trace.scheduleStatus.success'), completed: t('trace.scheduleStatus.completed'),
-    error: t('trace.status.failed'), failed: t('trace.status.failed'), cancelled: t('trace.status.cancelled'),
-    interrupted: t('trace.scheduleStatus.interrupted'), partial: t('trace.scheduleStatus.partial'),
-  }
-  return labels[value] || statusLabel(value)
-}
-
-function traceTypeLabel(type?: string | null) {
-  const labels: Record<string, string> = {
-    planner: t('trace.type.planner'), steps: t('trace.type.steps'), scheduler: t('trace.schedules.title'), runtime_loop: t('trace.type.runtimeLoop'),
-  }
-  const value = String(type || '')
-  return labels[value] || value || t('trace.runRecord')
-}
-
-function companionJobOutcome(job: CompanionEventEnvelope) {
-  return projectCompanionJob(job).error
-}
-
-function failureEvidenceLines(job: CompanionEventEnvelope) {
-  const projection = projectCompanionJob(job)
-  if (!isTerminalCompanionJob(job.status) || job.status === 'completed') return []
-  const lines: string[] = []
-  if (job.status === 'unknown_effect' || projection.effectOutcome === 'unknown_effect') lines.push(t('trace.jobs.unknownEffect'))
-  if (projection.failureCategory) lines.push(t('trace.jobs.failureCategory', { value: projection.failureCategory }))
-  if (projection.failedStep) lines.push(t('trace.jobs.failedStep', { value: projection.failedStep }))
-  if (projection.completedSteps.length) lines.push(t('trace.jobs.completedSteps', { steps: projection.completedSteps.join(t('trace.listSeparator')) }))
-  return lines
-}
-
-function companionJobTagType(job: CompanionEventEnvelope): TagType {
-  const status = projectCompanionJob(job).actionStatus
-  if (status === 'verified') return 'success'
-  if (status === 'completed') return 'info'
-  if (status === 'failed' || status === 'unknown_effect') return 'danger'
-  if (status === 'cancelled') return 'warning'
-  return 'primary'
-}
-
-function companionJobStatusLabel(job: CompanionEventEnvelope) {
-  const status = projectCompanionJob(job).actionStatus
-  const labels: Record<typeof status, string> = {
-    executing: t('trace.jobStatus.executing'), completed: t('trace.jobStatus.completedUnverified'), verified: t('trace.jobStatus.verified'),
-    failed: t('trace.status.failed'), unknown_effect: t('trace.jobStatus.unknownEffect'), cancelled: t('trace.status.cancelled'),
-  }
-  return labels[status]
-}
-
-function companionJobEvidence(job: CompanionEventEnvelope) {
-  return projectCompanionJob(job).evidence
-}
-
-function companionToolName(job: CompanionEventEnvelope) {
-  return projectCompanionJob(job).tool
-}
 
 const resumeCompanionJob = async (job: CompanionEventEnvelope) => {
   if (!canResumeCompanionJob(job)) return
