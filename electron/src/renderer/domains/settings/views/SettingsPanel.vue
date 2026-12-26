@@ -605,6 +605,7 @@ import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCo
 import { useResourceProgressPolling } from '../composables/useResourceProgressPolling'
 import { useSettingsResourceActions } from '../composables/useSettingsResourceActions'
 import { useMemoryIndexRebuild } from '../composables/useMemoryIndexRebuild'
+import { useSettingsKeyOperations } from '../composables/useSettingsKeyOperations'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
@@ -904,7 +905,6 @@ const setValueJson = ref('')
 const setValueMode = ref<'json' | 'string'>('json')
 const keyOperation = ref<'read' | 'write' | 'reset' | 'rollback' | ''>('')
 const keyError = ref('')
-let keyMutationAcquired = false
 const llmModelStatus = ref('')
 const llmModelAutoSelected = ref(false)
 const backendTokenInput = ref('')
@@ -2671,12 +2671,6 @@ const handleLlmEndpointChange = (field: 'base_url' | 'api_key', value: string | 
   scheduleLlmModelDiscovery({ manual: false })
 }
 
-const finishKeyOperation = () => {
-  if (keyMutationAcquired) finishSettingsMutation()
-  keyMutationAcquired = false
-  keyOperation.value = ''
-}
-
 const refreshSettingsPreservingDraft = async (before: ReturnType<typeof captureFormDraft>, updatedKey?: string) => {
   const normalized = await loadSettings()
   if (!normalized) throw new Error([t('settings.messages.readbackFailed'), settingsRequest.error].filter(Boolean).join(' '))
@@ -2692,98 +2686,30 @@ const refreshSettingsPreservingDraft = async (before: ReturnType<typeof captureF
   await loadSettingsAdmin()
 }
 
-const readSettingKey = async () => {
-  const key = lookupKey.value.trim()
-  if (!key || keyOperation.value) return
-  keyOperation.value = 'read'
-  keyError.value = ''
-  lookupResult.value = ''
-  try {
-    const result = await settingsClient.getSetting(key)
-    if (key === lookupKey.value.trim()) lookupResult.value = JSON.stringify(result, null, 2)
-  } catch (error) {
-    keyError.value = describeFailure(error, t('common.error.unknown'))
-  } finally {
-    finishKeyOperation()
-  }
-}
-
-const writeSettingKey = async () => {
-  const key = setKey.value.trim()
-  if (!key || keyOperation.value) return
-  keyError.value = ''
-  let value: unknown
-  try {
-    value = parseSettingInput(setValueJson.value, setValueMode.value, settingValueAt(settings.value, key))
-  } catch (error) {
-    keyError.value = t(error instanceof SyntaxError ? 'settings.key.invalidJson' : 'settings.key.invalidType')
-    return
-  }
-  keyOperation.value = 'write'
-  try {
-    keyMutationAcquired = await beginSettingsMutation()
-    if (!keyMutationAcquired) {
-      keyError.value = t('settings.messages.saveFailed')
-      return
-    }
-    const before = captureFormDraft()
-    const result = await settingsClient.setSetting(key, value)
-    await refreshSettingsPreservingDraft(before, key)
-    recordSettingsSaved(result)
-    ElMessage.success(t('settings.messages.settingWritten'))
-  } catch (error) {
-    keyError.value = describeFailure(error, t('common.error.unknown'))
-  } finally {
-    finishKeyOperation()
-  }
-}
-
-const resetSettingKey = async () => {
-  const key = deleteKey.value.trim()
-  if (!key || keyOperation.value) return
-  keyOperation.value = 'reset'
-  keyError.value = ''
-  try {
+const { readSettingKey, writeSettingKey, resetSettingKey } = useSettingsKeyOperations({
+  state: {
+    lookupKey, lookupResult, setKey, setValueJson, setValueMode, deleteKey,
+    operation: keyOperation, error: keyError, settings, pendingSavePatch, failedSavePatch,
+  },
+  beginMutation: beginSettingsMutation,
+  finishMutation: finishSettingsMutation,
+  captureFormDraft,
+  refreshSettingsPreservingDraft,
+  recordSettingsSaved,
+  isSensitiveDeleting,
+  setSensitiveDeleting,
+  stripPatchPath,
+  publishCredentialDeletion,
+  translate: t,
+  confirmDelete: async (key) => {
     await ElMessageBox.confirm(
       t('settings.confirm.deleteKeyMessage', { key }),
       t('settings.confirm.deleteKeyTitle'),
       { confirmButtonText: t('common.delete'), cancelButtonText: t('common.cancel'), type: 'warning' },
     )
-  } catch {
-    finishKeyOperation()
-    return
-  }
-  const sensitive = ['llm.api_key', 'llm.vision_api_key', 'tts.api_key', 'asr.api_key', 'memory.qdrant_api_key'].includes(key)
-  if (sensitive && isSensitiveDeleting(key)) {
-    keyError.value = t('settings.status.saving')
-    finishKeyOperation()
-    return
-  }
-  if (sensitive) {
-    setSensitiveDeleting(key, true)
-    pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
-    failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
-  }
-  try {
-    keyMutationAcquired = await beginSettingsMutation()
-    if (!keyMutationAcquired) {
-      keyError.value = t('settings.messages.saveFailed')
-      return
-    }
-    const before = captureFormDraft()
-    const result = await settingsClient.deleteSetting(key)
-    if (sensitive) publishCredentialDeletion(key)
-    await refreshSettingsPreservingDraft(before, key)
-    recordSettingsSaved(result)
-    ElMessage.success(t('settings.messages.settingReset'))
-    if (deleteKey.value.trim() === key) deleteKey.value = ''
-  } catch (error) {
-    keyError.value = describeFailure(error, t('common.error.unknown'))
-  } finally {
-    finishKeyOperation()
-    if (sensitive) setSensitiveDeleting(key, false)
-  }
-}
+  },
+  notifySuccess: (message) => ElMessage.success(message),
+})
 
 const hydrateForm = (s = settings.value) => {
   if (!s) return
