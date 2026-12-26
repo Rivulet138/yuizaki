@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import re
 import time
 import uuid
 from collections.abc import Callable
@@ -11,30 +10,22 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from .companion_events import CompanionJobCapacityError, CompanionJobEventLog
+from .companion_events import CompanionJobEventLog
 from .models import RuntimeLoopRecord
 from .perception import redact_sensitive_payload
 from .permission_receipt import build_permission_receipt
 from .policy_engine import PolicyEngine
 from .result_verifier import build_result_verification, normalize_verification_status
-from .tool_relationship_projection import project_tool_success_to_relationship
 from .tool_execution_cancellation import await_noninterruptible, await_with_cancellation
+from .tool_job_projection import append_tool_job_event, bounded_result_summary
 from .tool_recheck_service import ToolRecheckService
 from .tool_registry import ToolRegistry, _mint_execution_permit, tool_may_change_state
+from .tool_relationship_projection import project_tool_success_to_relationship
 from .tool_result import ToolResultEnvelope
 
 PermissionRequestCallback = Any
-_RESULT_SUMMARY_LIMIT = 360
 logger = logging.getLogger(__name__)
 
-
-def _bounded_result_summary(content: Any) -> str:
-    """Keep the user-visible job result useful without copying tool output into the event log."""
-    text = str(content or "").strip()
-    text = re.sub(r"\s+", " ", text)
-    if len(text) <= _RESULT_SUMMARY_LIMIT:
-        return text
-    return f"{text[:_RESULT_SUMMARY_LIMIT - 3].rstrip()}..."
 
 
 _normalize_verification_status = normalize_verification_status
@@ -65,43 +56,6 @@ class ToolExecutor:
         except Exception:  # noqa: BLE001 - a broken cancellation signal fails closed
             # A broken cancellation signal must fail closed.
             return True
-
-    def _job_event(
-        self,
-        *,
-        ctx: Any,
-        status: str,
-        job_id: str,
-        run_id: str,
-        request_id: str,
-        source: str,
-        tool_name: str,
-        progress: float | None = None,
-        error: str | None = None,
-        data: dict[str, Any] | None = None,
-    ) -> bool:
-        log = self.job_event_log
-        if log is None and ctx is not None:
-            log = getattr(ctx, "extra", {}).get("job_event_log")
-        if log is None:
-            return True
-        event_data: dict[str, Any] = {"toolName": tool_name, **(data or {})}
-        if progress is not None:
-            event_data["progress"] = max(0.0, min(1.0, float(progress)))
-        if error:
-            event_data["error"] = error
-        try:
-            log.append(
-                workspace_id=str(getattr(ctx, "workspace_id", None) or getattr(ctx, "extra", {}).get("active_workspace_id", "default")),
-                session_id=str(getattr(ctx, "session_id", None) or "tool"),
-                turn_id=str(getattr(ctx, "extra", {}).get("turn_id") or f"turn:{request_id}"),
-                job_id=job_id, run_id=run_id, request_id=request_id,
-                interruption_epoch=int(getattr(ctx, "extra", {}).get("interruption_epoch", 0) or 0),
-                source=source, timestamp=time.time(), status=status, data=event_data,
-            )
-        except CompanionJobCapacityError:
-            return False
-        return True
 
     async def recheck(
         self,
@@ -342,7 +296,7 @@ class ToolExecutor:
                 job_data["retryOfJobId"] = retry_of_job_id
             if retry_of_run_id:
                 job_data["retryOfRunId"] = retry_of_run_id
-        if not self._job_event(
+        if not append_tool_job_event(self.job_event_log,
             ctx=ctx,
             status="created",
             job_id=job_id,
@@ -361,7 +315,7 @@ class ToolExecutor:
                 data={"code": "TOOL_JOB_CAPACITY_EXCEEDED"},
             ))
         if self._cancelled(cancellation_signal):
-            self._job_event(
+            append_tool_job_event(self.job_event_log,
                 ctx=ctx,
                 status="cancelled",
                 job_id=job_id,
@@ -392,7 +346,7 @@ class ToolExecutor:
                 force_confirm=force_confirmation,
             )
         except asyncio.CancelledError:
-            self._job_event(
+            append_tool_job_event(self.job_event_log,
                 ctx=ctx, status="cancelled", job_id=job_id, run_id=run_id,
                 request_id=request_id, source=event_source, tool_name=tool_name,
                 error="cancelled", data=job_data,
@@ -400,7 +354,7 @@ class ToolExecutor:
             self._observe(False)
             raise
         except Exception as exc:  # noqa: BLE001 - policy providers fail before dispatch
-            self._job_event(
+            append_tool_job_event(self.job_event_log,
                 ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                 request_id=request_id, source=event_source, tool_name=tool_name,
                 error=str(exc), data={**job_data, "retryable": True, "dispatchStarted": False},
@@ -464,7 +418,7 @@ class ToolExecutor:
                 discard_permission = getattr(self.policy_engine, "discard_permission", None)
                 if callable(discard_permission):
                     discard_permission(decision_request_id)
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error=decision_reason, data={**job_data, "args": redacted_args, "retryable": False},
@@ -503,7 +457,7 @@ class ToolExecutor:
                 self.policy_engine.resolve_pending(
                     decision_request_id, False, False, tool.name, permission_scope,
                 )
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="cancelled", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error="cancelled", data=terminal_data,
@@ -514,7 +468,7 @@ class ToolExecutor:
                 self.policy_engine.resolve_pending(
                     decision_request_id, False, False, tool.name, permission_scope,
                 )
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error=str(exc), data=terminal_data,
@@ -529,7 +483,7 @@ class ToolExecutor:
                     tool.name,
                     permission_scope,
                 )
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="cancelled", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error="cancelled", data=terminal_data,
@@ -543,7 +497,7 @@ class ToolExecutor:
                     permission_receipt=receipt,
                 ))
             if not allowed:
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="cancelled", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error="permission_denied", data={**job_data, "args": redacted_args, "retryable": False},
@@ -571,7 +525,7 @@ class ToolExecutor:
             ) if receipt is not None else None
 
         if not allowed_by_policy and not (require_confirm and receipt and receipt.decision == "allowed"):
-            self._job_event(
+            append_tool_job_event(self.job_event_log,
                 ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                 request_id=request_id, source=event_source, tool_name=tool_name,
                 error=decision_reason, data={**job_data, "args": redacted_args, "retryable": False},
@@ -618,7 +572,7 @@ class ToolExecutor:
         started_at = time.perf_counter()
         dispatched = False
         handler_result: ToolResultEnvelope | None = None
-        self._job_event(
+        append_tool_job_event(self.job_event_log,
             ctx=ctx,
             status="running",
             job_id=job_id,
@@ -717,7 +671,7 @@ class ToolExecutor:
                 ),
                 "recheckAvailable": recheck_capable,
             }
-            self._job_event(
+            append_tool_job_event(self.job_event_log,
                 ctx=ctx, status="cancelled", job_id=job_id, run_id=run_id,
                 request_id=request_id, source=event_source, tool_name=tool_name,
                 error="cancelled", data=terminal_data,
@@ -759,7 +713,7 @@ class ToolExecutor:
                     "retryable": False,
                     "recheckAvailable": recheck_capable,
                 }
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error=str(exc), data=terminal_data,
@@ -782,7 +736,7 @@ class ToolExecutor:
                     "effectOutcome": "known_failure",
                     "retryable": True,
                 }
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error=str(exc), data=terminal_data,
@@ -802,7 +756,7 @@ class ToolExecutor:
                     **terminal_data,
                     "durationMs": round((time.perf_counter() - started_at) * 1000),
                 }
-                self._job_event(
+                append_tool_job_event(self.job_event_log,
                     ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                     request_id=request_id, source=event_source, tool_name=tool_name,
                     error=str(exc), data=terminal_data,
@@ -821,7 +775,7 @@ class ToolExecutor:
                     recheck_capable
                 ),
             }
-            self._job_event(
+            append_tool_job_event(self.job_event_log,
                 ctx=ctx, status="cancelled", job_id=job_id, run_id=run_id,
                 request_id=request_id, source=event_source, tool_name=tool_name,
                 progress=1.0, error="cancelled", data=terminal_data,
@@ -884,12 +838,12 @@ class ToolExecutor:
                     verification_data["verificationStatus"] = status
                     if isinstance(evidence, list):
                         verification_data["verificationEvidence"] = [
-                            _bounded_result_summary(redact_sensitive_payload(item))
+                            bounded_result_summary(redact_sensitive_payload(item))
                             for item in evidence if str(item).strip()
                         ][:6]
                     elif evidence:
                         verification_data["verificationEvidence"] = [
-                            _bounded_result_summary(redact_sensitive_payload(evidence))
+                            bounded_result_summary(redact_sensitive_payload(evidence))
                         ]
                     verification_contract = build_result_verification(
                         target=tool.name,
@@ -941,7 +895,7 @@ class ToolExecutor:
                     default_status="error", retryability=True,
                     unknown_effect=result.outcome == "unknown_effect",
                 ).to_event_data())
-        result_summary = _bounded_result_summary(
+        result_summary = bounded_result_summary(
             redact_sensitive_payload(getattr(result, "content", ""))
         )
         terminal_data = {
@@ -955,7 +909,7 @@ class ToolExecutor:
             **verification_data,
             **({"resultSummary": result_summary} if result_summary else {}),
         }
-        self._job_event(
+        append_tool_job_event(self.job_event_log,
             ctx=ctx,
             status="completed" if result.outcome == "known_success" else "failed",
             job_id=job_id,

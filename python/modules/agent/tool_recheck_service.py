@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from collections.abc import Callable
 from typing import Any
@@ -10,18 +9,11 @@ from typing import Any
 from .companion_events import CompanionJobEventLog
 from .perception import redact_sensitive_payload
 from .result_verifier import build_result_verification, normalize_verification_status
+from .tool_job_projection import bounded_result_summary
 from .tool_registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
-_RESULT_SUMMARY_LIMIT = 360
 
-
-def _bounded_result_summary(content: Any) -> str:
-    text = str(content or "").strip()
-    text = re.sub(r"\s+", " ", text)
-    if len(text) <= _RESULT_SUMMARY_LIMIT:
-        return text
-    return f"{text[:_RESULT_SUMMARY_LIMIT - 3].rstrip()}..."
 
 
 class ToolRecheckService:
@@ -107,7 +99,7 @@ class ToolRecheckService:
                 raw_evidence = result.get("evidence")
                 values = raw_evidence if isinstance(raw_evidence, list) else [raw_evidence]
                 evidence = [
-                    _bounded_result_summary(redact_sensitive_payload(item))
+                    bounded_result_summary(redact_sensitive_payload(item))
                     for item in values if item is not None and str(item).strip()
                 ][:6]
             verification_contract = build_result_verification(
