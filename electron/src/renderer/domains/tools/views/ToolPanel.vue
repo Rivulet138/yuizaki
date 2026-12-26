@@ -603,11 +603,12 @@ import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
-import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot, RuntimeLoopRecord, StepExecutionRecord } from '../../../../shared/agent'
-import { projectToolActionStatus, toolActionStatusLabel, toolEvidenceFromRecord, type ToolActionStatus } from '../toolActionProjection'
+import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot } from '../../../../shared/agent'
+import { toolActionStatusLabel } from '../toolActionProjection'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillCatalogItem } from '../importedSkillFormat'
 import { mergeImportedSkillItems, normalizeImportedSkillList, readImportedSkillsFromStorage, readStorageFlag, toPersistableImportedSkills, writeImportedSkillsToStorage, writeStorageFlag } from '../importedSkillStorage'
+import { toolLogFromRuntimeLoop, toolLogFromStep, toolLogTagType, type ToolLogItem } from '../toolLogProjection'
 import { createCapabilityPresentation } from '../capabilityPresentation'
 
 type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
@@ -642,16 +643,6 @@ interface SourceCard {
 interface RiskOption {
   value: CapabilityRiskLevel
   label: string
-}
-
-interface ToolLogItem {
-  time: string
-  text: string
-  source: string
-  status?: string | null
-  sortKey: string
-  actionStatus?: ToolActionStatus
-  evidence?: string[]
 }
 
 interface HealthItem {
@@ -1122,7 +1113,7 @@ const traceToolLogs = computed<ToolLogItem[]>(() => {
   const items: ToolLogItem[] = []
   for (const step of snapshot.steps || []) {
     if (!step.tool && !step.capability_id && !step.capability_kind) continue
-    items.push(toolLogFromStep(step))
+    items.push(toolLogFromStep(step, t))
   }
   for (const loop of snapshot.runtime_loop || []) {
     const entry = toolLogFromRuntimeLoop(loop)
@@ -1215,10 +1206,6 @@ function applyHealthAction(action: HealthActionKey) {
     filterApproval.value = 'all'
     searchText.value = ''
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function skillCategoryLabel(category: string) {
@@ -1482,55 +1469,6 @@ const pushLog = (text: string) => {
     sortKey: now.toISOString(),
   })
   if (logs.value.length > 20) logs.value.pop()
-}
-
-function formatTraceTime(timestamp?: string) {
-  if (!timestamp) return '-'
-  const parts = timestamp.split('T')
-  if (parts.length > 1) return parts[1].replace('Z', '').slice(0, 8)
-  return timestamp
-}
-
-function toolLogTagType(status?: string | null): TagType {
-  const raw = String(status || '').toLowerCase()
-  if (raw.includes('error') || raw.includes('fail')) return 'danger'
-  if (raw.includes('skip') || raw.includes('partial')) return 'warning'
-  if (raw.includes('completed') && !raw.includes('verified')) return 'info'
-  if (raw === 'ok' || raw.includes('success') || raw.includes('complete')) return 'success'
-  return 'info'
-}
-
-function toolLogFromStep(step: StepExecutionRecord): ToolLogItem {
-  const capability = step.capability_id || step.tool || step.capability_kind || step.kind
-  const result = step.error ? t('tools.log.stepFailed', { error: step.error }) : (step.title || step.reply_preview || step.status || t('tools.log.recorded'))
-  return {
-    time: formatTraceTime(step.timestamp),
-    text: `${capability} · ${result}`,
-    source: 'trace',
-    status: step.status,
-    sortKey: step.timestamp || '',
-    actionStatus: projectToolActionStatus(step.status, undefined),
-    evidence: toolEvidenceFromRecord(step),
-  }
-}
-
-function toolLogFromRuntimeLoop(loop: RuntimeLoopRecord): ToolLogItem | null {
-  const data = isRecord(loop.data) ? loop.data : null
-  const capability = data && typeof data.capability_id === 'string'
-    ? data.capability_id
-    : data && typeof data.capability_kind === 'string'
-      ? data.capability_kind
-      : null
-  if (!capability && loop.stage !== 'tool_call') return null
-  return {
-    time: formatTraceTime(loop.timestamp),
-    text: `${capability || loop.stage} · ${loop.summary || loop.status}`,
-    source: 'runtime',
-    status: loop.status,
-    sortKey: loop.timestamp || '',
-    actionStatus: projectToolActionStatus(loop.status, data?.verificationStatus ?? data?.verification_status),
-    evidence: toolEvidenceFromRecord(data || {}),
-  }
 }
 
 async function loadPlugins() {
