@@ -200,64 +200,14 @@
         </el-card>
 
         <aside class="side-stack">
-          <el-card v-show="activeGovernanceView === 'mcp'" class="panel-card register-card" shadow="never">
-            <template #header>
-              <div class="card-head compact">
-                <div>
-                  <strong>{{ t('governance.addMcpTitle') }}</strong>
-                </div>
-                <el-tag type="primary">{{ transportLabel(mcpForm.transport) }}</el-tag>
-              </div>
-            </template>
-            <div v-if="mcpPresets.length" class="preset-grid">
-              <article v-for="preset in mcpPresets" :key="preset.id" class="preset-card" :class="{ installed: preset.installed }">
-                <div>
-                  <strong>{{ preset.name }}</strong>
-                  <span>{{ preset.description }}</span>
-                </div>
-                <div class="preset-meta">
-                  <el-tag size="small" type="info">{{ presetCategoryLabel(preset.category) }}</el-tag>
-                  <el-tag size="small" type="primary">{{ transportLabel(preset.transport) }}</el-tag>
-                  <el-tag v-if="preset.env_keys?.length" size="small" type="warning">{{ t('governance.envKeyCount', { count: preset.env_keys.length }) }}</el-tag>
-                  <el-tag v-if="preset.header_keys?.length" size="small" type="danger">{{ t('governance.headerKeyCount', { count: preset.header_keys.length }) }}</el-tag>
-                </div>
-                <el-button
-                  size="small"
-                  type="primary"
-                  plain
-                  :disabled="preset.installed"
-                  :loading="installMcpPresetRequest.loading"
-                  @click="installPreset(preset.id)"
-                >
-                  {{ preset.installed ? t('governance.installed') : t('governance.install') }}
-                </el-button>
-              </article>
-            </div>
-            <el-alert v-if="installMcpPresetRequest.error" class="panel-alert" :title="installMcpPresetRequest.error" type="error" show-icon :closable="false" />
-            <div class="form-grid">
-              <el-input v-model="mcpForm.name" size="small" :placeholder="t('governance.mcpNamePlaceholder')" />
-              <el-select v-model="mcpForm.transport" size="small">
-                <el-option label="HTTP" value="http" />
-                <el-option label="SSE" value="sse" />
-                <el-option label="STDIO" value="stdio" />
-                <el-option :label="t('governance.transportStreamableHttp')" value="streamable_http" />
-              </el-select>
-              <el-input v-if="mcpForm.transport !== 'stdio'" v-model="mcpForm.base_url" size="small" class="wide" :placeholder="t('governance.mcpBaseUrlPlaceholder')" />
-              <el-input v-if="mcpForm.transport === 'stdio'" v-model="mcpForm.command" size="small" :placeholder="t('governance.mcpCommandPlaceholder')" />
-            </div>
-            <details class="advanced-connection-details">
-              <summary>{{ t('governance.advancedConnection') }}</summary>
-              <div class="advanced-connection-fields">
-                <el-input v-if="mcpForm.transport === 'stdio'" v-model="mcpForm.args_text" size="small" :placeholder="t('governance.argsPlaceholder')" />
-                <el-input v-model="mcpForm.env_text" size="small" class="wide" :placeholder="t('governance.envPlaceholder')" />
-                <el-input v-model="mcpForm.headers_text" size="small" class="wide" :placeholder="t('governance.headersPlaceholder')" />
-              </div>
-            </details>
-            <el-alert v-if="addMcpRequest.error" class="panel-alert" :title="addMcpRequest.error" type="error" show-icon :closable="false" />
-            <div class="submit-row">
-              <el-button type="primary" :disabled="!canSubmitMcp" :loading="addMcpRequest.loading" @click="submitMcp">{{ t('governance.registerAndRefresh') }}</el-button>
-            </div>
-          </el-card>
+          <McpRegistrationCard
+            v-show="activeGovernanceView === 'mcp'"
+            :mcp-presets="mcpPresets"
+            :add-mcp-request="addMcpRequest"
+            :install-mcp-preset-request="installMcpPresetRequest"
+            :add-mcp="addMcp"
+            :install-mcp-preset="installMcpPreset"
+          />
 
           <el-card v-show="activeGovernanceView === 'permissions'" class="panel-card permission-card" shadow="never">
             <template #header>
@@ -407,9 +357,6 @@ import { ElSwitch } from 'element-plus'
 import 'element-plus/es/components/switch/style/css'
 import { ElInput } from 'element-plus'
 import 'element-plus/es/components/input/style/css'
-import { ElOption, ElSelect } from 'element-plus'
-import 'element-plus/es/components/select/style/css'
-import 'element-plus/es/components/option/style/css'
 import { ElTag } from 'element-plus'
 import { ElCard } from 'element-plus'
 import 'element-plus/es/components/card/style/css'
@@ -427,6 +374,7 @@ import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
 import { useUiCapabilities } from '@/app/composables/useUiCapabilities'
 import { useSystemDomain } from '../composables/useSystemDomain'
 import ConnectorConfigPane from '../components/ConnectorConfigPane.vue'
+import McpRegistrationCard from '../components/McpRegistrationCard.vue'
 import { messageConnectorIds } from '../components/connector-pane'
 import type { ConnectorDraft, ConnectorPaneApi, MessageConnectorId } from '../components/connector-pane'
 import { usePluginDomain } from '../../plugin/composables/usePluginDomain'
@@ -451,7 +399,6 @@ const {
   mcpHistoryStatusLabel,
   formatInventoryNames,
   transportLabel,
-  presetCategoryLabel,
   serverTone,
   mcpRowTagType,
   mcpRowStatusLabel,
@@ -535,16 +482,6 @@ const {
   loadPlugins: loadElectronPlugins,
 } = usePluginDomain()
 
-const mcpForm = reactive({
-  name: '',
-  base_url: '',
-  command: '',
-  args_text: '',
-  env_text: '',
-  headers_text: '',
-  transport: 'http',
-  enabled: true,
-})
 const pluginConfigDrafts = reactive<Record<string, string>>({})
 const removingMcpNames = ref(new Set<string>())
 const togglingMcpNames = ref(new Set<string>())
@@ -965,21 +902,6 @@ const permissionRows = computed(() => {
   })
 })
 
-const isHttpMcpUrl = (value: string) => {
-  try {
-    const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-  } catch {
-    return false
-  }
-}
-
-const canSubmitMcp = computed(() => {
-  if (!mcpForm.name.trim() || addMcpRequest.loading) return false
-  if (mcpForm.transport === 'stdio') return Boolean(mcpForm.command.trim())
-  return isHttpMcpUrl(mcpForm.base_url.trim())
-})
-
 const refreshGovernance = async () => {
   await Promise.all([
     loadPermissions(), loadMcp(), loadAgentPlugins(), loadElectronPlugins(), loadConnectors(), loadConnectorConfigs(),
@@ -1019,78 +941,6 @@ const clearAllPermissions = async () => {
     return
   }
   await clearPermissions()
-}
-
-const parseRecordJson = (value: string, label: string): Record<string, string> | undefined => {
-  const trimmed = value.trim()
-  if (!trimmed) return undefined
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(trimmed)
-  } catch {
-    ElMessage.error(t('governance.toast.invalidJson', { label }))
-    return undefined
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    ElMessage.error(t('governance.toast.invalidJsonObject', { label }))
-    return undefined
-  }
-  return Object.fromEntries(
-    Object.entries(parsed as Record<string, unknown>)
-      .filter(([key]) => key.trim())
-      .map(([key, raw]) => [key, String(raw)]),
-  )
-}
-
-const submitMcp = async () => {
-  if (!mcpForm.name.trim()) {
-    ElMessage.warning(t('governance.toast.mcpNameRequired'))
-    return
-  }
-  if (!canSubmitMcp.value) {
-    ElMessage.warning(mcpForm.transport === 'stdio' ? t('governance.toast.mcpCommandRequired') : t('governance.toast.mcpUrlRequired'))
-    return
-  }
-  const env = parseRecordJson(mcpForm.env_text, t('governance.field.envKeys'))
-  if (mcpForm.env_text.trim() && !env) return
-  const headers = parseRecordJson(mcpForm.headers_text, t('governance.field.headers'))
-  if (mcpForm.headers_text.trim() && !headers) return
-  let args: string[] | undefined
-  if (mcpForm.args_text.trim()) {
-    try {
-      const parsed = JSON.parse(mcpForm.args_text)
-      if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== 'string')) {
-        throw new Error('invalid_args')
-      }
-      args = parsed
-    } catch {
-      ElMessage.error(t('governance.toast.argsMustBeStringArray'))
-      return
-    }
-  }
-  const result = await addMcp({
-    name: mcpForm.name.trim(),
-    base_url: mcpForm.base_url.trim(),
-    command: mcpForm.command.trim() || undefined,
-    args,
-    transport: mcpForm.transport,
-    enabled: mcpForm.enabled,
-    env,
-    headers,
-  })
-  if (result?.ok) {
-    mcpForm.name = ''
-    mcpForm.base_url = ''
-    mcpForm.command = ''
-    mcpForm.args_text = ''
-    mcpForm.env_text = ''
-    mcpForm.headers_text = ''
-  }
-}
-
-const installPreset = async (presetId: string) => {
-  const result = await installMcpPreset(presetId)
-  if (result?.ok) ElMessage.success(t('governance.toast.mcpPresetInstalled'))
 }
 
 const removeMcpItem = async (serverName: string) => {
