@@ -19,6 +19,7 @@ import { logger } from './logger'
 import { AvatarManifestService } from './avatar-manifest-service'
 import { copyOptionalAssetSidecar, loadAssetLicense } from './pet-model-license'
 import { extractZipSafely, isPathInsideRealBase } from './pet-model-archive'
+import { collectFilesBySuffix } from './pet-model-file-scanner'
 import { deriveManifestEmotionPresets } from './pet-model-emotions'
 import { parseLive2DModelConfig, validateLive2DModelFile, type CubismModelJson } from './pet-model-live2d-validator'
 export { isSafeArchiveEntry } from './pet-model-archive'
@@ -575,7 +576,7 @@ export class PetModelCatalog {
   }
 
   private collectModelFiles(rootDir: string): string[] {
-    return this.collectFilesBySuffix(rootDir, '.model3.json')
+    return collectFilesBySuffix(rootDir, '.model3.json')
   }
 
   private findFirstModelFile(rootDir: string): string {
@@ -606,48 +607,9 @@ export class PetModelCatalog {
   }
 
   private collectVrmFiles(rootDir: string): string[] {
-    return this.collectFilesBySuffix(rootDir, '.vrm')
+    return collectFilesBySuffix(rootDir, '.vrm')
   }
 
-  private collectFilesBySuffix(rootDir: string, suffix: string): string[] {
-    const files: string[] = []
-    const realRoot = realpathOrNull(rootDir)
-    if (!realRoot) {
-      return files
-    }
-
-    const walk = (dirPath: string) => {
-      const realDir = realpathOrNull(dirPath)
-      if (!realDir || !isPathInsideRealBase(realRoot, realDir)) {
-        return
-      }
-      const entries = fs.readdirSync(realDir, { withFileTypes: true })
-
-      for (const entry of entries) {
-        const absolutePath = path.join(realDir, entry.name)
-        const linkStatus = fs.lstatSync(absolutePath)
-        if (linkStatus.isSymbolicLink()) {
-          continue
-        }
-        const realEntryPath = realpathOrNull(absolutePath)
-        if (!realEntryPath || !isPathInsideRealBase(realRoot, realEntryPath)) {
-          continue
-        }
-        const stat = fs.statSync(realEntryPath)
-        if (stat.isDirectory()) {
-          walk(realEntryPath)
-          continue
-        }
-
-        if (stat.isFile() && entry.name.toLowerCase().endsWith(suffix.toLowerCase())) {
-          files.push(realEntryPath)
-        }
-      }
-    }
-
-    walk(rootDir)
-    return files
-  }
 
   private extractMotions(config: CubismModelJson): PetModelMotionOption[] {
     const motions = config.FileReferences?.Motions ?? {}
@@ -736,7 +698,7 @@ export class PetModelCatalog {
     const assetPath = source === 'local'
       ? `${USER_VRM_ASSET_PREFIX}${encodeAssetPath(relativeModelPath)}`
       : relativeModelPath
-    const animationPaths = this.collectFilesBySuffix(path.dirname(vrmFilePath), '.vrma')
+    const animationPaths = collectFilesBySuffix(path.dirname(vrmFilePath), '.vrma')
       .map((animationPath) => this.getManagedRelativePath(rootDir, animationPath))
       .map((relativePath) => source === 'local'
         ? `${USER_VRM_ASSET_PREFIX}${encodeAssetPath(relativePath)}`
