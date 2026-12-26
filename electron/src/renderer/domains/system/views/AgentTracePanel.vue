@@ -157,6 +157,7 @@ import CompanionJobsPanel from './CompanionJobsPanel.vue'
 import TraceRunListPanel from './TraceRunListPanel.vue'
 import TraceOverviewPanel from './TraceOverviewPanel.vue'
 import { useAgentTraceGroups } from '../composables/useAgentTraceGroups'
+import { runtimeStageOrder, stageLabel, useAgentTraceRuntimeProjection } from '../composables/useAgentTraceRuntimeProjection'
 import { useAgentTraceFilters } from '../composables/useAgentTraceFilters'
 import {
   companionJobDuration, companionJobEvidence, companionJobOutcome, companionJobProgress,
@@ -166,7 +167,6 @@ import {
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
-import type { RuntimeLoopRecord } from '@/../shared/agent'
 import { isCompanionEventEnvelope, type CompanionEventEnvelope } from '@/../shared/companion-event'
 import {
   canCancelCompanionJob,
@@ -320,33 +320,7 @@ const isScheduleBusy = (taskId: string) => (
 const isScheduleActive = (status?: string | null) => status === 'queued' || status === 'running'
 const isScheduleRetryable = (status?: string | null) => Boolean(status && (status.startsWith('error:') || status.startsWith('interrupted:')))
 
-const runtimeStageOrder = ['observe', 'interpret', 'recall', 'decide', 'ask_act', 'reflect', 'update_relationship']
-// Unknown stages keep their raw backend value instead of leaking a message key.
-const stageLabel = (stage?: string | null) => {
-  const value = String(stage || '')
-  return runtimeStageOrder.includes(value) ? t(`trace.stage.${value}`) : value
-}
-
-const runtimeLoops = computed<RuntimeLoopRecord[]>(() => {
-  const raw = agentTrace.value?.runtime_loop || []
-  return Array.isArray(raw) ? raw : []
-})
-
-const sortedRuntimeLoops = computed(() => [...runtimeLoops.value].sort((a, b) => (a.timestamp || '').localeCompare(b.timestamp || '')))
-const lastLoopStage = computed(() => sortedRuntimeLoops.value.length ? sortedRuntimeLoops.value[sortedRuntimeLoops.value.length - 1].stage : '')
-const loopStagesDone = computed(() => Array.from(new Set(runtimeLoops.value.map(loop => loop.stage).filter(Boolean))))
-
-const companionJobs = computed<CompanionEventEnvelope[]>(() => {
-  const latest = new Map<string, CompanionEventEnvelope>()
-  for (const event of companionRuntime.value?.jobs?.events || []) {
-    const previous = latest.get(event.jobId)
-    if (!previous || event.revision > previous.revision || (event.revision === previous.revision && event.timestamp > previous.timestamp)) {
-      latest.set(event.jobId, event)
-    }
-  }
-  return [...latest.values()].sort((a, b) => b.timestamp - a.timestamp)
-})
-const activeCompanionJobs = computed(() => companionJobs.value.filter(job => !isTerminalCompanionJob(job.status)))
+const { runtimeLoops, lastLoopStage, loopStagesDone, companionJobs, activeCompanionJobs } = useAgentTraceRuntimeProjection(agentTrace, companionRuntime)
 
 const resumeCompanionJob = async (job: CompanionEventEnvelope) => {
   if (!canResumeCompanionJob(job)) return
