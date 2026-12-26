@@ -606,7 +606,8 @@ import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamA
 import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot, RuntimeLoopRecord, StepExecutionRecord } from '../../../../shared/agent'
 import { projectToolActionStatus, toolActionStatusLabel, toolEvidenceFromRecord, type ToolActionStatus } from '../toolActionProjection'
 import { describeFailure } from '@/shared/errors/describe-error'
-import { normalizeImportedSkill, parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillCatalogItem } from '../importedSkillFormat'
+import { parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillCatalogItem } from '../importedSkillFormat'
+import { mergeImportedSkillItems, normalizeImportedSkillList, readImportedSkillsFromStorage, readStorageFlag, toPersistableImportedSkills, writeImportedSkillsToStorage, writeStorageFlag } from '../importedSkillStorage'
 import { createCapabilityPresentation } from '../capabilityPresentation'
 
 type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
@@ -1278,7 +1279,7 @@ async function importSkillFiles(files: File[]) {
 
 async function mergeImportedSkills(skills: ImportedSkillCatalogItem[]) {
   if (savingImportedSkills.value || loadingImportedSkills.value) return
-  importedSkillItems.value = mergeSkillItems(importedSkillItems.value, skills)
+  importedSkillItems.value = mergeImportedSkillItems(importedSkillItems.value, skills)
   await persistImportedSkills()
 }
 
@@ -1295,9 +1296,9 @@ async function loadImportedSkills() {
   try {
     const snapshot = await systemClient.importedSkills()
     if (!isCurrent()) return
-    let backendItems = normalizeImportedSkillList(snapshot.items || [])
+    let backendItems = normalizeImportedSkillList(snapshot.items || [], t('tools.skills.importedDescription'))
     if (localItems.length && (!hasMigratedImportedSkills() || hasDirtyImportedSkills())) {
-      backendItems = await saveImportedSkillsToBackend(mergeSkillItems(backendItems, localItems))
+      backendItems = await saveImportedSkillsToBackend(mergeImportedSkillItems(backendItems, localItems))
     }
     if (!isCurrent()) return
     importedSkillItems.value = backendItems
@@ -1319,15 +1320,11 @@ async function loadImportedSkills() {
 }
 
 function readImportedSkillsFromLocalStorage() {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(IMPORTED_SKILLS_STORAGE_KEY)
-    const payload = raw ? JSON.parse(raw) : []
-    const items = Array.isArray(payload) ? payload : []
-    return normalizeImportedSkillList(items)
-  } catch {
-    return []
-  }
+  return readImportedSkillsFromStorage(
+    typeof window === 'undefined' ? undefined : window.localStorage,
+    IMPORTED_SKILLS_STORAGE_KEY,
+    t('tools.skills.importedDescription'),
+  )
 }
 
 async function persistImportedSkills() {
@@ -1353,63 +1350,34 @@ async function persistImportedSkills() {
 }
 
 function persistImportedSkillsToLocalStorage() {
-  if (typeof window === 'undefined') return
-  const payload = toPersistableSkills(importedSkillItems.value)
-  window.localStorage.setItem(IMPORTED_SKILLS_STORAGE_KEY, JSON.stringify(payload))
+  writeImportedSkillsToStorage(
+    typeof window === 'undefined' ? undefined : window.localStorage,
+    IMPORTED_SKILLS_STORAGE_KEY,
+    importedSkillItems.value,
+  )
 }
 
 async function saveImportedSkillsToBackend(skills: ImportedSkillCatalogItem[]) {
-  const snapshot = await systemClient.saveImportedSkills(toPersistableSkills(skills))
-  return normalizeImportedSkillList(snapshot.items || [])
-}
-
-function normalizeImportedSkillList(items: unknown[]) {
-  return items
-    .map((item, index) => normalizeImportedSkill(item, `stored-${index + 1}`, t('tools.skills.importedDescription')))
-    .filter((item): item is ImportedSkillCatalogItem => Boolean(item))
-    .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-}
-
-function mergeSkillItems(baseItems: ImportedSkillCatalogItem[], nextItems: ImportedSkillCatalogItem[]) {
-  const merged = new Map(baseItems.map(skill => [skill.id, skill]))
-  for (const skill of nextItems) merged.set(skill.id, { ...skill, imported: true })
-  return [...merged.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
-}
-
-function toPersistableSkills(skills: ImportedSkillCatalogItem[]) {
-  return skills.map(({ imported: _imported, ...skill }) => ({
-    ...skill,
-    source: 'imported',
-    status: 'built-in',
-    installed: true,
-    enabled_codex: true,
-    executionReady: false,
-    runtimeBinding: 'catalog_only',
-  }))
+  const snapshot = await systemClient.saveImportedSkills(toPersistableImportedSkills(skills))
+  return normalizeImportedSkillList(snapshot.items || [], t('tools.skills.importedDescription'))
 }
 
 function hasMigratedImportedSkills() {
-  if (typeof window === 'undefined') return true
-  return window.localStorage.getItem(IMPORTED_SKILLS_MIGRATION_KEY) === '1'
+  return typeof window === 'undefined' || readStorageFlag(window.localStorage, IMPORTED_SKILLS_MIGRATION_KEY)
 }
 
 function markImportedSkillsMigrated() {
   if (typeof window === 'undefined') return
-  window.localStorage.setItem(IMPORTED_SKILLS_MIGRATION_KEY, '1')
+  writeStorageFlag(window.localStorage, IMPORTED_SKILLS_MIGRATION_KEY, true)
 }
 
 function hasDirtyImportedSkills() {
-  if (typeof window === 'undefined') return false
-  return window.localStorage.getItem(IMPORTED_SKILLS_DIRTY_KEY) === '1'
+  return typeof window !== 'undefined' && readStorageFlag(window.localStorage, IMPORTED_SKILLS_DIRTY_KEY)
 }
 
 function markImportedSkillsDirty(dirty: boolean) {
   if (typeof window === 'undefined') return
-  if (dirty) {
-    window.localStorage.setItem(IMPORTED_SKILLS_DIRTY_KEY, '1')
-  } else {
-    window.localStorage.removeItem(IMPORTED_SKILLS_DIRTY_KEY)
-  }
+  writeStorageFlag(window.localStorage, IMPORTED_SKILLS_DIRTY_KEY, dirty)
 }
 
 function isSkillSelected(skillId: string) {
@@ -1481,7 +1449,7 @@ async function deleteImportedSkills(skillIds: string[], options: { confirm?: boo
     }
     if (importedSkillBackendReady.value) {
       const snapshot = await systemClient.removeImportedSkills(uniqueIds)
-      importedSkillItems.value = normalizeImportedSkillList(snapshot.items || [])
+      importedSkillItems.value = normalizeImportedSkillList(snapshot.items || [], t('tools.skills.importedDescription'))
       markImportedSkillsDirty(false)
     } else {
       importedSkillItems.value = importedSkillItems.value.filter(skill => !uniqueIds.includes(skill.id))
