@@ -138,65 +138,33 @@
       </section>
 
       <div v-show="activeTraceView === 'schedules' || activeTraceView === 'traces'" class="trace-layout single-view">
-        <aside v-show="activeTraceView === 'schedules'" class="schedule-panel panel-card">
-          <div class="section-header">
-            <div>
-              <h3>{{ t('trace.schedules.title') }}</h3>
-            </div>
-          </div>
-
-        <AsyncState :loading="schedulesRequest.loading" :error="schedulesRequest.error" :show-retry="false">
-            <div v-if="schedules?.length" class="schedule-list">
-              <article v-for="task in schedules" :key="task.id" class="schedule-card">
-                <div class="schedule-topline">
-                  <strong>{{ task.name }}</strong>
-                  <el-switch :model-value="task.enabled" size="small" :disabled="isScheduleBusy(task.id)" @change="toggleScheduleItem(task.id, Boolean($event))" />
-                </div>
-                <p>{{ task.prompt }}</p>
-                <div class="tag-row">
-                  <el-tag size="small" type="info" effect="light">{{ scheduleModeLabel(task.mode) }}</el-tag>
-                  <el-tag size="small" :type="statusTagType(task.last_status || 'pending')" effect="light">{{ scheduleStatusLabel(task.last_status) }}</el-tag>
-                  <el-tag v-if="task.owner_agent_role" size="small" type="danger" effect="plain">{{ task.owner_agent_role }}</el-tag>
-                  <el-tag v-if="task.last_run_id" size="small" type="primary" effect="plain">{{ t('trace.runTag', { id: task.last_run_id }) }}</el-tag>
-                  <el-tag v-if="task.last_job_id" size="small" type="info" effect="plain">{{ t('trace.jobTag', { id: task.last_job_id }) }}</el-tag>
-                  <el-tag v-if="task.last_request_id" size="small" type="success" effect="plain">{{ task.last_request_id }}</el-tag>
-                </div>
-                <div class="schedule-times">
-                  <span>{{ t('trace.schedules.nextRun', { time: formatDateTime(task.next_run_at) }) }}</span>
-                  <span>{{ t('trace.schedules.lastRun', { time: formatDateTime(task.last_run_at) }) }}</span>
-                </div>
-                <div v-if="task.route_reason" class="route-note">{{ task.route_reason }}</div>
-                <div v-if="task.last_run_summary" class="summary-note">{{ task.last_run_summary }}</div>
-                <div class="schedule-actions">
-                  <el-button size="small" :type="isScheduleRetryable(task.last_status) ? 'warning' : 'primary'" plain :loading="runningScheduleIds.has(task.id)" :disabled="isScheduleBusy(task.id)" @click="runScheduleItemNow(task.id)">{{ isScheduleRetryable(task.last_status) ? t('trace.jobs.retry') : t('trace.schedules.enqueue') }}</el-button>
-                  <el-button v-if="isScheduleActive(task.last_status)" size="small" type="warning" plain :loading="cancellingScheduleIds.has(task.id)" :disabled="isScheduleBusy(task.id)" @click="cancelScheduleItem(task.id)">{{ t('trace.jobs.stop') }}</el-button>
-                  <el-button size="small" type="danger" plain :loading="removingScheduleIds.has(task.id)" :disabled="isScheduleBusy(task.id)" @click="removeScheduleItem(task.id)">{{ t('trace.schedules.delete') }}</el-button>
-                </div>
-              </article>
-            </div>
-            <el-empty v-else :description="t('trace.schedules.empty')" :image-size="56" />
-          </AsyncState>
-
-          <div class="create-task-box">
-            <el-alert v-if="scheduleMutationError" class="mutation-alert" type="error" :title="scheduleMutationError" show-icon :closable="false" />
-            <el-form label-position="top" size="small" @submit.prevent>
-              <el-form-item :label="t('trace.schedules.nameLabel')">
-                <el-input v-model="scheduleForm.name" :placeholder="t('trace.schedules.namePlaceholder')" />
-              </el-form-item>
-              <el-form-item :label="t('trace.schedules.promptLabel')">
-                <el-input v-model="scheduleForm.prompt" type="textarea" :rows="3" :placeholder="t('trace.schedules.promptPlaceholder')" resize="none" />
-              </el-form-item>
-              <div class="create-controls">
-                <el-input-number v-model="scheduleForm.run_after_seconds" :min="5" :max="86400" size="small" />
-                <el-input-number v-model="scheduleForm.interval_seconds" :min="30" :max="86400" size="small" />
-              </div>
-              <div class="create-actions">
-                <el-button type="primary" size="small" :loading="createOnceScheduleRequest.loading" :disabled="!scheduleForm.prompt.trim() || createScheduleLoading" @click="submitOnceSchedule">{{ t('trace.schedules.createOnce') }}</el-button>
-                <el-button type="success" size="small" :loading="createIntervalScheduleRequest.loading" :disabled="!scheduleForm.prompt.trim() || createScheduleLoading" @click="submitIntervalSchedule">{{ t('trace.schedules.createInterval') }}</el-button>
-              </div>
-            </el-form>
-          </div>
-        </aside>
+        <ScheduleManagementPanel
+          v-show="activeTraceView === 'schedules'"
+          :schedules="schedules"
+          :loading="schedulesRequest.loading"
+          :load-error="schedulesRequest.error"
+          :schedule-form="scheduleForm"
+          :mutation-error="scheduleMutationError"
+          :create-once-loading="createOnceScheduleRequest.loading"
+          :create-interval-loading="createIntervalScheduleRequest.loading"
+          :create-loading="createScheduleLoading"
+          :removing-ids="removingScheduleIds"
+          :running-ids="runningScheduleIds"
+          :cancelling-ids="cancellingScheduleIds"
+          :is-busy="isScheduleBusy"
+          :is-active="isScheduleActive"
+          :is-retryable="isScheduleRetryable"
+          :mode-label="scheduleModeLabel"
+          :status-label="scheduleStatusLabel"
+          :status-tag-type="statusTagType"
+          :format-date-time="formatDateTime"
+          @toggle="toggleScheduleItem"
+          @run-now="runScheduleItemNow"
+          @cancel="cancelScheduleItem"
+          @remove="removeScheduleItem"
+          @create-once="submitOnceSchedule"
+          @create-interval="submitIntervalSchedule"
+        />
 
         <main v-show="activeTraceView === 'traces'" class="trace-browser panel-card">
           <div class="browser-main">
@@ -373,30 +341,22 @@
 </template>
 
 <script setup lang="ts">
-import { ElAlert, ElEmpty } from 'element-plus'
-import 'element-plus/es/components/alert/style/css'
-import 'element-plus/es/components/empty/style/css'
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
-import { ElSwitch } from 'element-plus'
-import 'element-plus/es/components/switch/style/css'
 import { ElInput } from 'element-plus'
 import 'element-plus/es/components/input/style/css'
 import { ElOption, ElSelect } from 'element-plus'
 import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/option/style/css'
-import { ElInputNumber } from 'element-plus'
-import 'element-plus/es/components/input-number/style/css'
 import { ElTag } from 'element-plus'
 import 'element-plus/es/components/tag/style/css'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElForm, ElFormItem, ElMessage, ElMessageBox, ElProgress } from 'element-plus'
+import { ElMessage, ElMessageBox, ElProgress } from 'element-plus'
 import 'element-plus/es/components/progress/style/css'
-import 'element-plus/es/components/form/style/css'
-import 'element-plus/es/components/form-item/style/css'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { t } from '@/i18n'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
+import ScheduleManagementPanel from './ScheduleManagementPanel.vue'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
