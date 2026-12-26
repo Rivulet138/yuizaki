@@ -36,6 +36,7 @@ import { logger } from "./logger";
 import { PetAvatarCommandController } from "./pet-avatar-command-controller";
 import { mapAvatarBehaviorToPetBehavior } from "./pet-behavior-mapping";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
+import { PetGestureController } from "./pet-gesture-controller";
 import {
 	resolveContextMenu,
 	resolveDragEnd,
@@ -144,9 +145,6 @@ const MAX_SCALE = PET_SCALE_MAX;
 const BROWSER_MAX_SCALE = 0.8;
 const PASSTHROUGH_MIN_SWITCH_MS = 140;
 const HOVER_HYSTERESIS_PX = 14;
-const DOUBLE_CLICK_INTERVAL_MS = 280;
-const LONG_PRESS_MENU_MS = 560;
-const LONG_PRESS_MOVE_CANCEL_PX = 10;
 const DRAG_FAILSAFE_MS = 15000;
 const ACTIVE_FPS = 60;
 const IDLE_FPS = 30;
@@ -241,11 +239,7 @@ class PetRenderer {
 	private modelHovering = false;
 	private modelInteractivityInstalled = false;
 
-	private lastClickAt = 0;
-	private singleClickTimer: number | null = null;
-	private longPressTimer: number | null = null;
-	private longPressOrigin: { x: number; y: number } | null = null;
-	private longPressMenuOpen = false;
+	private readonly gestureController = new PetGestureController();
 	private focusedInteraction = false;
 	private readonly petEventDispatcher = new PetPluginEventDispatcher(
 		() => window.live2dApi?.pet?.dispatchEvent,
@@ -2130,40 +2124,25 @@ class PetRenderer {
 	};
 
 	private triggerModelClick(): void {
-		if (this.isDraggingWindow || this.dragMoved) {
-			return;
-		}
+		if (this.isDraggingWindow || this.dragMoved) return;
 
-		const now = Date.now();
-		if (now - this.lastClickAt <= DOUBLE_CLICK_INTERVAL_MS) {
-			if (this.singleClickTimer !== null) {
-				window.clearTimeout(this.singleClickTimer);
-				this.singleClickTimer = null;
-			}
-			this.lastClickAt = 0;
-			this.focusedInteraction = !this.focusedInteraction;
-			this.setBehaviorState(this.focusedInteraction ? "focused" : "waiting", 3200);
-			this.emitPetEvent("onPetClicked", {
-				gesture: "double_click",
-				mode: this.focusedInteraction ? "focused" : "companion",
-			});
-			this.markActivity("model-dblclick-toggle-focus");
-			return;
-		}
-
-		this.lastClickAt = now;
-		if (this.singleClickTimer !== null) {
-			window.clearTimeout(this.singleClickTimer);
-			this.singleClickTimer = null;
-		}
-
-		this.singleClickTimer = window.setTimeout(() => {
-			this.singleClickTimer = null;
-			this.setBehaviorState("curious", 1700);
-			this.playRandomMotion();
-			this.emitPetEvent("onPetClicked", { gesture: "single_click" });
-			this.markActivity("model-click");
-		}, DOUBLE_CLICK_INTERVAL_MS + 24);
+		this.gestureController.registerModelClick(
+			() => {
+				this.setBehaviorState("curious", 1700);
+				this.playRandomMotion();
+				this.emitPetEvent("onPetClicked", { gesture: "single_click" });
+				this.markActivity("model-click");
+			},
+			() => {
+				this.focusedInteraction = !this.focusedInteraction;
+				this.setBehaviorState(this.focusedInteraction ? "focused" : "waiting", 3200);
+				this.emitPetEvent("onPetClicked", {
+					gesture: "double_click",
+					mode: this.focusedInteraction ? "focused" : "companion",
+				});
+				this.markActivity("model-dblclick-toggle-focus");
+			},
+		);
 	}
 
 	private schedulePersistScale(): void {
@@ -2321,9 +2300,7 @@ class PetRenderer {
 	private readonly handleWindowMouseUp = (event: MouseEvent): void => {
 		const moved = this.dragMoved;
 		const wasDraggingWindow = this.isDraggingWindow;
-		const menuWasOpened = this.longPressMenuOpen;
-		this.clearLongPressTimer();
-		this.longPressMenuOpen = false;
+		const menuWasOpened = this.gestureController.consumeLongPressMenuOpen();
 
 		if (this.isDraggingWindow) {
 			this.finishWindowDrag();
@@ -2579,46 +2556,29 @@ class PetRenderer {
 	}
 
 	private clearLongPressTimer(): void {
-		if (this.longPressTimer !== null) {
-			window.clearTimeout(this.longPressTimer);
-			this.longPressTimer = null;
-		}
-		this.longPressOrigin = null;
+		this.gestureController.clearLongPressTimer();
 	}
 
 	private scheduleLongPressMenu(clientPoint: { x: number; y: number }): void {
-		this.clearLongPressTimer();
-		this.longPressMenuOpen = false;
-		this.longPressOrigin = clientPoint;
-		this.longPressTimer = window.setTimeout(() => {
-			this.longPressTimer = null;
-			if (this.dragMoved || !this.longPressOrigin) {
-				return;
-			}
-			if (this.isDraggingWindow) {
-				this.finishWindowDrag();
-			}
-			this.longPressMenuOpen = true;
-			this.setBehaviorState("waiting", 2400);
-			this.showQuickMenu(clientPoint.x, clientPoint.y);
-			this.emitPetEvent("onPetClicked", {
-				gesture: "long_press",
-				x: Math.round(clientPoint.x),
-				y: Math.round(clientPoint.y),
-			});
-			this.markActivity("model-long-press-menu");
-		}, LONG_PRESS_MENU_MS);
+		this.gestureController.scheduleLongPress(
+			clientPoint,
+			() => !this.dragMoved,
+			(point) => {
+				if (this.isDraggingWindow) this.finishWindowDrag();
+				this.setBehaviorState("waiting", 2400);
+				this.showQuickMenu(point.x, point.y);
+				this.emitPetEvent("onPetClicked", {
+					gesture: "long_press",
+					x: Math.round(point.x),
+					y: Math.round(point.y),
+				});
+				this.markActivity("model-long-press-menu");
+			},
+		);
 	}
 
 	private cancelLongPressWhenMoved(clientPoint: { x: number; y: number }): void {
-		if (!this.longPressOrigin) {
-			return;
-		}
-		const deltaX = clientPoint.x - this.longPressOrigin.x;
-		const deltaY = clientPoint.y - this.longPressOrigin.y;
-		if (Math.hypot(deltaX, deltaY) >= LONG_PRESS_MOVE_CANCEL_PX) {
-			this.clearLongPressTimer();
-		}
+		this.gestureController.cancelLongPressWhenMoved(clientPoint);
 	}
 
 	private showQuickMenu(clientX: number, clientY: number): void {
@@ -2639,11 +2599,7 @@ class PetRenderer {
 		this.hoverMoveCoalescer.cancel();
 		this.clearAvatarScheduling();
 
-		if (this.singleClickTimer !== null) {
-			window.clearTimeout(this.singleClickTimer);
-			this.singleClickTimer = null;
-		}
-		this.clearLongPressTimer();
+		this.gestureController.destroy();
 		this.adjustmentSaveButton?.removeEventListener("click", this.handleAdjustmentSave);
 		this.adjustmentCancelButton?.removeEventListener("click", this.handleAdjustmentCancel);
 		window.removeEventListener("keydown", this.handleAdjustmentKeyDown);
