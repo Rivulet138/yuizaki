@@ -34,7 +34,6 @@ import type {
 import { validatePetControlDirective } from "../shared/pet-control-validator";
 import { logger } from "./logger";
 import { PetAvatarCommandController } from "./pet-avatar-command-controller";
-import { mapAvatarBehaviorToPetBehavior } from "./pet-behavior-mapping";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
 import { PetGestureController } from "./pet-gesture-controller";
 import { PetAdjustmentController } from "./pet-adjustment-controller";
@@ -272,7 +271,6 @@ class PetRenderer {
 			reportCapabilities: (capabilities) => window.live2dApi?.pet.reportAvatarCapabilities(capabilities),
 			reportCommandResult: (result) => window.live2dApi?.pet.reportAvatarCommandResult(result),
 			embodiment: this.embodiment,
-			mapBehavior: (behavior) => this.mapAvatarBehavior(behavior),
 		});
 		this.quickMenu = new PetQuickMenuController({
 			isLocked: () => this.config.locked,
@@ -435,7 +433,7 @@ class PetRenderer {
 		this.avatarCommandController.clearCapabilities();
 		this.invalidateLive2DVisualCalibration();
 		this.live2dBaseScale = null;
-		this.clearAvatarScheduling();
+		this.avatarCommandController.clearScheduling();
 		this.live2dRuntime?.destroy();
 		this.vrmRuntime?.destroy();
 		this.live2dRuntime = null;
@@ -599,14 +597,6 @@ class PetRenderer {
 		this.avatarCommandController.publishCapabilities();
 	}
 
-	private executeAvatarCommand(data: unknown): void {
-		this.avatarCommandController.executeAvatarCommand(data);
-	}
-
-	private clearAvatarScheduling(): void {
-		this.avatarCommandController.clearScheduling();
-	}
-
 	playMotion(group: string, index = 0): void {
 		if (this.config.modelType !== "live2d") {
 			return;
@@ -674,7 +664,7 @@ class PetRenderer {
 
 	/** Apply an already-normalized Agent avatar command in browser mode. */
 	applyAvatarCommand(command: AvatarCommand): void {
-		this.executeAvatarCommand(command);
+		this.avatarCommandController.executeAvatarCommand(command);
 	}
 
 	private normalizePetControlDirective(
@@ -740,10 +730,6 @@ class PetRenderer {
 				behavior = "idle";
 		}
 		this.vrmRuntime?.executeAvatarAction({ type: "behavior", behavior });
-	}
-
-	private mapAvatarBehavior(behavior: Extract<AvatarAction, { type: "behavior" }>['behavior']): PetEmbodimentBehavior {
-		return mapAvatarBehaviorToPetBehavior(behavior)
 	}
 
 	setCompanionIdleProfile(profile: PetCompanionIdleProfile): void {
@@ -1915,7 +1901,7 @@ class PetRenderer {
 			applyConfig: (patch) => this.applyConfig(patch),
 			requestState: () => this.reportState(true),
 			requestAvatarCapabilities: () => this.publishAvatarCapabilities(),
-			avatarCommand: (data) => this.executeAvatarCommand(data),
+			avatarCommand: (data) => this.avatarCommandController.executeAvatarCommand(data),
 			setExpression: (name) => this.setExpression(name),
 			setExpressionMix: (payload) => this.setExpressionMix(payload),
 			setBehaviorState: (state, durationMs) => this.setBehaviorState(state, durationMs),
@@ -2373,7 +2359,7 @@ class PetRenderer {
 		this.modelLoadRecovery.beginGeneration();
 		this.embodiment.destroy();
 		this.hoverMoveCoalescer.cancel();
-		this.clearAvatarScheduling();
+		this.avatarCommandController.clearScheduling();
 
 		this.gestureController.destroy();
 		this.adjustmentController?.destroy();

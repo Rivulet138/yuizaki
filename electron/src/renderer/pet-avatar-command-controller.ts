@@ -9,12 +9,14 @@ import {
   type AvatarCommand,
   type AvatarCommandResult,
 } from '../shared/avatar-command'
-import {
+import type {
   PetEmbodimentCoordinator,
-  type PetEmbodimentBehavior,
-  type PetEmbodimentChannel,
+  PetEmbodimentChannel,
 } from './pet-embodiment-coordinator'
 import type { PetRuntimeAdapter } from './runtime/pet-runtime-adapter'
+import { mapAvatarBehaviorToPetBehavior } from './pet-behavior-mapping'
+
+type AvatarCommandRuntime = Pick<PetRuntimeAdapter, 'modelType' | 'getCapabilities' | 'executeAvatarAction'>
 
 type AvatarCancelableActionType = Exclude<AvatarActionType, 'cancel'>
 type AvatarCapabilityValidation = ReturnType<typeof validateAvatarCommandAgainstCapabilities>
@@ -33,20 +35,19 @@ type ActiveAvatarCommand = {
 }
 
 export interface PetAvatarCommandControllerOptions {
-  getRuntime: () => PetRuntimeAdapter | null
+  getRuntime: () => AvatarCommandRuntime | null
   reportCapabilities: (capabilities: AvatarCapabilitySnapshot | null) => void
   reportCommandResult: (result: AvatarCommandResult) => void
-  embodiment: PetEmbodimentCoordinator
-  mapBehavior: (behavior: Extract<AvatarAction, { type: 'behavior' }>['behavior']) => PetEmbodimentBehavior
+  embodiment: Pick<PetEmbodimentCoordinator,
+    'requestBehavior' | 'beginTransient' | 'cancelOwner' | 'cancelCommandClaims' | 'refresh'>
 }
 
 /** Coordinates validated avatar commands without coupling them to renderer lifecycle code. */
 export class PetAvatarCommandController {
-  private readonly getRuntime: () => PetRuntimeAdapter | null
+  private readonly getRuntime: () => AvatarCommandRuntime | null
   private readonly reportCapabilities: (capabilities: AvatarCapabilitySnapshot | null) => void
   private readonly reportCommandResult: (result: AvatarCommandResult) => void
-  private readonly embodiment: PetEmbodimentCoordinator
-  private readonly mapBehavior: PetAvatarCommandControllerOptions['mapBehavior']
+  private readonly embodiment: PetAvatarCommandControllerOptions['embodiment']
   private avatarCapabilities: AvatarCapabilitySnapshot | null = null
   private readonly avatarLastSequences = new Map<string, number>()
   private readonly avatarScheduledCommands = new Map<string, ScheduledAvatarCommand>()
@@ -58,7 +59,6 @@ export class PetAvatarCommandController {
     this.reportCapabilities = options.reportCapabilities
     this.reportCommandResult = options.reportCommandResult
     this.embodiment = options.embodiment
-    this.mapBehavior = options.mapBehavior
   }
 
   publishCapabilities(): void {
@@ -224,7 +224,7 @@ export class PetAvatarCommandController {
 
   private runAvatarCommand(
     command: AvatarCommand,
-    runtime: PetRuntimeAdapter,
+    runtime: AvatarCommandRuntime,
     capabilities: AvatarCapabilitySnapshot,
     capabilityResult: AvatarCapabilityValidation,
   ): void {
@@ -275,7 +275,7 @@ export class PetAvatarCommandController {
       }
       channels.add(effectiveAction.type)
       if (effectiveAction.type === 'behavior') {
-        this.embodiment.requestBehavior(this.mapBehavior(effectiveAction.behavior), effectiveAction.durationMs ?? 0, command.id)
+        this.embodiment.requestBehavior(mapAvatarBehaviorToPetBehavior(effectiveAction.behavior), effectiveAction.durationMs ?? 0, command.id)
         return
       }
       if (effectiveAction.type === 'gaze') {
@@ -326,13 +326,13 @@ export class PetAvatarCommandController {
     }
   }
 
-  private cancelAvatarCommands(runtime: PetRuntimeAdapter): void {
+  private cancelAvatarCommands(runtime: AvatarCommandRuntime): void {
     this.clearScheduling()
     runtime.executeAvatarAction({ type: 'cancel' })
     this.embodiment.refresh()
   }
 
-  private cancelAvatarTarget(action: Extract<AvatarAction, { type: 'cancel' }>, runtime: PetRuntimeAdapter): void {
+  private cancelAvatarTarget(action: Extract<AvatarAction, { type: 'cancel' }>, runtime: AvatarCommandRuntime): void {
     if (action.commandId) {
       const scheduled = this.avatarScheduledCommands.get(action.commandId)
       if (scheduled) {
