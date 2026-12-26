@@ -601,6 +601,7 @@ import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
+import { isSkillSelected as isSkillSelectedFromSet, pruneSelectedSkillIds as pruneSelectedSkillIdsFromSet, toggleSkillIds, toggleSkillSelection as toggleSkillSelectionFromSet } from '../skillSelection'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
 import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot } from '../../../../shared/agent'
@@ -1368,30 +1369,20 @@ function markImportedSkillsDirty(dirty: boolean) {
 }
 
 function isSkillSelected(skillId: string) {
-  return selectedSkillIds.value.has(skillId)
+  return isSkillSelectedFromSet(selectedSkillIds.value, skillId)
 }
 
 function toggleSkillSelection(skillId: string, selected: boolean) {
-  if (!importedSkillItems.value.some(skill => skill.id === skillId)) return
-  const next = new Set(selectedSkillIds.value)
-  if (selected) {
-    next.add(skillId)
-  } else {
-    next.delete(skillId)
-  }
-  selectedSkillIds.value = next
+  selectedSkillIds.value = toggleSkillSelectionFromSet(
+    selectedSkillIds.value,
+    new Set(importedSkillItems.value.map(skill => skill.id)),
+    skillId,
+    selected,
+  )
 }
 
 function toggleFilteredSkillSelection(selected: boolean) {
-  const next = new Set(selectedSkillIds.value)
-  for (const skillId of filteredImportedSkillIds.value) {
-    if (selected) {
-      next.add(skillId)
-    } else {
-      next.delete(skillId)
-    }
-  }
-  selectedSkillIds.value = next
+  selectedSkillIds.value = toggleSkillIds(selectedSkillIds.value, filteredImportedSkillIds.value, selected)
 }
 
 function selectFilteredImportedSkills() {
@@ -1454,8 +1445,10 @@ async function deleteImportedSkills(skillIds: string[], options: { confirm?: boo
 }
 
 function pruneSelectedSkillIds() {
-  const validIds = new Set(importedSkillItems.value.map(skill => skill.id))
-  const next = new Set([...selectedSkillIds.value].filter(skillId => validIds.has(skillId)))
+  const next = pruneSelectedSkillIdsFromSet(
+    selectedSkillIds.value,
+    new Set(importedSkillItems.value.map(skill => skill.id)),
+  )
   if (next.size !== selectedSkillIds.value.size) selectedSkillIds.value = next
 }
 
