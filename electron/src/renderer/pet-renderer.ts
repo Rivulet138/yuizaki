@@ -37,6 +37,7 @@ import { PetAvatarCommandController } from "./pet-avatar-command-controller";
 import { mapAvatarBehaviorToPetBehavior } from "./pet-behavior-mapping";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
 import { PetGestureController } from "./pet-gesture-controller";
+import { PetModelLoadRecovery } from "./pet-model-load-recovery";
 import {
 	resolveContextMenu,
 	resolveDragEnd,
@@ -149,11 +150,6 @@ const DRAG_FAILSAFE_MS = 15000;
 const ACTIVE_FPS = 60;
 const IDLE_FPS = 30;
 const IDLE_THRESHOLD_MS = 30000;
-const MODEL_LOAD_MAX_RETRIES = 3;
-const MODEL_LOAD_RETRY_BASE_MS = 250;
-// A provider or asset loader that never settles must still reach the existing
-// visible retry/terminal path so the pet window cannot look permanently hung.
-const MODEL_LOAD_TIMEOUT_MS = 20_000;
 const PET_BEHAVIOR_STATES = new Set<Live2DBehaviorState>([
 	"idle",
 	"thinking",
@@ -261,9 +257,7 @@ class PetRenderer {
 	private vrmRuntime: VrmRuntimeAdapterType | null = null;
 	private live2dRuntime: Live2DRuntimeAdapter | null = null;
 	private readonly avatarCommandController: PetAvatarCommandController;
-	private modelLoadGeneration = 0;
-	private modelLoadRetryTimer: number | null = null;
-	private modelLoadRetryResolve: ((shouldContinue: boolean) => void) | null = null;
+	private readonly modelLoadRecovery = new PetModelLoadRecovery(() => this.destroyed);
 	private companionIdleProfile: PetCompanionIdleProfile = {};
 	private externalLipSyncSource: PetLipSyncLevelSource | null = null;
 	private readonly embodiment = new PetEmbodimentCoordinator({
@@ -417,13 +411,13 @@ class PetRenderer {
 					this.config.modelType,
 					() => reusableRuntime.cancelPendingLoad?.(),
 				);
-				if (loadGeneration !== this.modelLoadGeneration) return;
+				if (loadGeneration !== this.modelLoadRecovery.generation) return;
 				reusableRuntime.setCompanionIdleProfile?.(this.companionIdleProfile);
 				this.applyRuntimePerformancePolicy();
 				this.publishAvatarCapabilities();
 				this.reportState(true);
 			} catch (error) {
-				if (loadGeneration !== this.modelLoadGeneration) return;
+				if (loadGeneration !== this.modelLoadRecovery.generation) return;
 				this.reportModelLoadTerminal(this.config.modelType, modelPath, error);
 				this.showNotice(
 					t("petRenderer.loadFailed", {
@@ -453,7 +447,7 @@ class PetRenderer {
 		if (this.config.modelType !== "live2d") {
 			try {
 				const { VrmRuntimeAdapter } = await import("./runtime/vrm-runtime-adapter");
-				if (this.destroyed || loadGeneration !== this.modelLoadGeneration) return;
+				if (this.destroyed || loadGeneration !== this.modelLoadRecovery.generation) return;
 				this.vrmRuntime = new VrmRuntimeAdapter({
 					container: this.container,
 					config: this.config,
@@ -470,7 +464,7 @@ class PetRenderer {
 					"vrm",
 					() => runtime.cancelPendingLoad(),
 				);
-				if (loadGeneration !== this.modelLoadGeneration) {
+				if (loadGeneration !== this.modelLoadRecovery.generation) {
 					return;
 				}
 				runtime.setCompanionIdleProfile?.(this.companionIdleProfile);
@@ -478,7 +472,7 @@ class PetRenderer {
 				this.publishAvatarCapabilities();
 				this.reportState(true);
 			} catch (error) {
-				if (loadGeneration !== this.modelLoadGeneration) {
+				if (loadGeneration !== this.modelLoadRecovery.generation) {
 					return;
 				}
 				this.reportModelLoadTerminal("vrm", modelPath, error);
@@ -533,7 +527,7 @@ class PetRenderer {
 				"live2d",
 				() => runtime.cancelPendingLoad(),
 			);
-			if (loadGeneration !== this.modelLoadGeneration) {
+			if (loadGeneration !== this.modelLoadRecovery.generation) {
 				return;
 			}
 			this.live2dRuntime.setCompanionIdleProfile(this.companionIdleProfile);
@@ -541,7 +535,7 @@ class PetRenderer {
 			this.publishAvatarCapabilities();
 			console.info("[PetRenderer] model loaded:", modelPath);
 		} catch (error) {
-			if (loadGeneration !== this.modelLoadGeneration) {
+			if (loadGeneration !== this.modelLoadRecovery.generation) {
 				return;
 			}
 			this.reportModelLoadTerminal("live2d", modelPath, error);
@@ -559,78 +553,23 @@ class PetRenderer {
 		modelType: "live2d" | "vrm",
 		cancelPendingLoad?: () => void,
 	): Promise<void> {
-		let attempt = 0;
-		while (true) {
-			if (generation !== this.modelLoadGeneration || this.destroyed) return;
-			try {
-				await this.loadWithTimeout(load);
-				if (generation === this.modelLoadGeneration) {
-					console.info("[PetRenderer] model load recovered", { modelType, attempt });
-				}
-				return;
-			} catch (error) {
-				if (generation !== this.modelLoadGeneration || this.destroyed) return;
-				cancelPendingLoad?.();
-				if (attempt >= MODEL_LOAD_MAX_RETRIES) throw error;
-				attempt += 1;
-				const delayMs = MODEL_LOAD_RETRY_BASE_MS * 2 ** (attempt - 1);
-				this.showNotice(
-					t("petRenderer.retryLoad", { attempt, max: MODEL_LOAD_MAX_RETRIES }),
-				);
-				console.warn("[PetRenderer] model load retry scheduled", {
-					modelType,
-					attempt,
-					maxRetries: MODEL_LOAD_MAX_RETRIES,
-					delayMs,
-					error: error instanceof Error ? error.message : String(error),
-				});
-				const shouldContinue = await this.waitForModelLoadRetry(delayMs, generation);
-				if (!shouldContinue) return;
-			}
-		}
-	}
-
-	private async loadWithTimeout(load: () => Promise<void>): Promise<void> {
-		let timeoutId: number | null = null;
-		try {
-			await Promise.race([
-				load(),
-				new Promise<never>((_, reject) => {
-					timeoutId = window.setTimeout(() => {
-						reject(new Error("Pet model load timed out"));
-					}, MODEL_LOAD_TIMEOUT_MS);
-				}),
-			]);
-		} finally {
-			if (timeoutId !== null) window.clearTimeout(timeoutId);
-		}
-	}
-
-	private waitForModelLoadRetry(delayMs: number, generation: number): Promise<boolean> {
-		return new Promise((resolve) => {
-			this.modelLoadRetryResolve = resolve;
-			this.modelLoadRetryTimer = window.setTimeout(() => {
-				this.modelLoadRetryTimer = null;
-				this.modelLoadRetryResolve = null;
-				resolve(generation === this.modelLoadGeneration && !this.destroyed);
-			}, delayMs);
-		});
+		await this.modelLoadRecovery.loadWithRecovery(
+			load,
+			generation,
+			modelType,
+			cancelPendingLoad,
+			(attempt, maxRetries) => this.showNotice(
+				t("petRenderer.retryLoad", { attempt, max: maxRetries }),
+			),
+		);
 	}
 
 	private beginModelLoadGeneration(): number {
-		this.cancelModelLoadRetry();
-		this.modelLoadGeneration += 1;
-		return this.modelLoadGeneration;
+		return this.modelLoadRecovery.beginGeneration();
 	}
 
 	private cancelModelLoadRetry(): void {
-		if (this.modelLoadRetryTimer !== null) {
-			window.clearTimeout(this.modelLoadRetryTimer);
-			this.modelLoadRetryTimer = null;
-		}
-		const resolve = this.modelLoadRetryResolve;
-		this.modelLoadRetryResolve = null;
-		resolve?.(false);
+		this.modelLoadRecovery.cancelRetry();
 	}
 
 	private reportModelLoadTerminal(
@@ -638,12 +577,7 @@ class PetRenderer {
 		modelPath: string,
 		error: unknown,
 	): void {
-		console.error("[PetRenderer] model load recovery exhausted", {
-			modelType,
-			modelPath,
-			maxRetries: MODEL_LOAD_MAX_RETRIES,
-			error: error instanceof Error ? error.message : String(error),
-		});
+		this.modelLoadRecovery.reportTerminal(modelType, modelPath, error);
 	}
 
 	private getActiveRuntime(): PetRuntimeAdapter | null {
@@ -2593,8 +2527,7 @@ class PetRenderer {
 		if (this.destroyed) return;
 		this.destroyed = true;
 		this.invalidateLive2DVisualCalibration();
-		this.modelLoadGeneration += 1;
-		this.cancelModelLoadRetry();
+		this.modelLoadRecovery.beginGeneration();
 		this.embodiment.destroy();
 		this.hoverMoveCoalescer.cancel();
 		this.clearAvatarScheduling();
