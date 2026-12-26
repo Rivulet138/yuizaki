@@ -612,6 +612,7 @@ import { mergeImportedSkillItems, normalizeImportedSkillList, readImportedSkills
 import { toolLogFromRuntimeLoop, toolLogFromStep, toolLogTagType, type ToolLogItem } from '../toolLogProjection'
 import { createCapabilityPresentation } from '../capabilityPresentation'
 import { buildObsConfigPayload, buildStreamModerationPayload, buildTwitchClearConfigPayload, buildTwitchConfigPayload, countModerationTerms } from '../streamConfig'
+import { canDeleteFilteredImportedSkills, countBuiltInSkillItems, filterImportedSkillItems, filterSkillCatalogItems, getImportedSkillSelectionProjection, getSkillCategoryOptions, mergeSkillCatalogItems, skillStorageLabel as projectSkillStorageLabel, skillStorageTagType as projectSkillStorageTagType } from '../skillCatalogProjection'
 
 type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
 type CapabilityKindFilter = CapabilityKind | ''
@@ -904,17 +905,8 @@ const pluginIssueCount = computed(() => (
   pluginLoadFailures.value.length +
   pluginStates.value.filter(item => ['blocked', 'error', 'degraded'].includes(item.status)).length
 ))
-const allSkillItems = computed<ImportedSkillCatalogItem[]>(() => {
-  const merged = new Map<string, ImportedSkillCatalogItem>()
-  for (const skill of curatedSkillRecommendations) {
-    merged.set(skill.id, { ...skill, imported: false })
-  }
-  for (const skill of importedSkillItems.value) {
-    merged.set(skill.id, { ...skill, imported: true })
-  }
-  return [...merged.values()]
-})
-const builtInSkillCount = computed(() => allSkillItems.value.filter(item => !item.imported).length)
+const allSkillItems = computed<ImportedSkillCatalogItem[]>(() => mergeSkillCatalogItems(curatedSkillRecommendations, importedSkillItems.value))
+const builtInSkillCount = computed(() => countBuiltInSkillItems(allSkillItems.value))
 const mcpRows = computed<MCPRow[]>(() => {
   const snapshot = mcpSnapshot.value
   if (!snapshot) return []
@@ -979,10 +971,7 @@ const streamSubscriptionStatusLabel = computed(() => getStreamSubscriptionStatus
   t,
 ))
 
-const skillCategoryOptions = computed(() => (
-  [...new Set(allSkillItems.value.map(item => item.category).filter(Boolean))]
-    .sort((a, b) => skillCategoryLabel(a).localeCompare(skillCategoryLabel(b), 'zh-CN'))
-))
+const skillCategoryOptions = computed(() => getSkillCategoryOptions(allSkillItems.value, t))
 
 const healthItems = computed<HealthItem[]>(() => [
   { key: 'ready', label: t('tools.health.ready'), value: readyCapabilityCount.value, detail: t('tools.health.readyDetail'), tone: 'emerald' },
@@ -1060,45 +1049,32 @@ const selectedCapability = computed(() => {
   return selected ?? filteredCapabilities.value[0] ?? null
 })
 
-const filteredSkillItems = computed(() => {
-  const query = normalizedSkillSearch.value
-  return allSkillItems.value.filter((item) => {
-    if (skillCategoryFilter.value !== 'all' && item.category !== skillCategoryFilter.value) return false
-    if (!query) return true
-    return [
-      item.name,
-      item.description,
-      item.category,
-      ...(item.tags || []),
-    ].filter(Boolean).join(' ').toLowerCase().includes(query)
-  })
-})
+const filteredSkillItems = computed(() => filterSkillCatalogItems(allSkillItems.value, {
+  query: normalizedSkillSearch.value,
+  category: skillCategoryFilter.value,
+}))
 
 const hasActiveSkillFilter = computed(() => Boolean(normalizedSkillSearch.value) || skillCategoryFilter.value !== 'all')
-const filteredImportedSkillItems = computed(() => filteredSkillItems.value.filter(skill => skill.imported))
+const filteredImportedSkillItems = computed(() => filterImportedSkillItems(filteredSkillItems.value))
 const filteredImportedSkillIds = computed(() => filteredImportedSkillItems.value.map(skill => skill.id))
 const selectedSkillCount = computed(() => selectedSkillIds.value.size)
-const selectedFilteredImportedCount = computed(() => filteredImportedSkillIds.value.filter(id => selectedSkillIds.value.has(id)).length)
-const allFilteredImportedSelected = computed(() => (
-  filteredImportedSkillIds.value.length > 0 &&
-  selectedFilteredImportedCount.value === filteredImportedSkillIds.value.length
-))
-const filteredImportedIndeterminate = computed(() => (
-  selectedFilteredImportedCount.value > 0 &&
-  selectedFilteredImportedCount.value < filteredImportedSkillIds.value.length
-))
-const canDeleteFilteredSkills = computed(() => hasActiveSkillFilter.value && filteredImportedSkillItems.value.length > 0)
-const skillStorageLabel = computed(() => {
-  if (savingImportedSkills.value) return t('tools.skills.storageSaving')
-  if (loadingImportedSkills.value) return t('tools.skills.storageLoading')
-  if (importedSkillBackendReady.value) return t('tools.skills.storageBackend')
-  return t('tools.skills.storageLocal')
-})
-const skillStorageTagType = computed<TagType>(() => {
-  if (savingImportedSkills.value || loadingImportedSkills.value) return 'info'
-  if (importedSkillBackendReady.value) return 'success'
-  return importedSkillStorageError.value ? 'warning' : 'info'
-})
+const importedSkillSelection = computed(() => getImportedSkillSelectionProjection(filteredSkillItems.value, selectedSkillIds.value))
+const selectedFilteredImportedCount = computed(() => importedSkillSelection.value.selectedImportedCount)
+const allFilteredImportedSelected = computed(() => importedSkillSelection.value.allImportedSelected)
+const filteredImportedIndeterminate = computed(() => importedSkillSelection.value.importedIndeterminate)
+const canDeleteFilteredSkills = computed(() => canDeleteFilteredImportedSkills(hasActiveSkillFilter.value, filteredSkillItems.value))
+const skillStorageLabel = computed(() => projectSkillStorageLabel({
+  saving: savingImportedSkills.value,
+  loading: loadingImportedSkills.value,
+  backendReady: importedSkillBackendReady.value,
+  storageError: importedSkillStorageError.value,
+}, t))
+const skillStorageTagType = computed<TagType>(() => projectSkillStorageTagType({
+  saving: savingImportedSkills.value,
+  loading: loadingImportedSkills.value,
+  backendReady: importedSkillBackendReady.value,
+  storageError: importedSkillStorageError.value,
+}))
 
 const traceToolLogs = computed<ToolLogItem[]>(() => {
   const snapshot = agentTrace.value
