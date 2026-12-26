@@ -576,7 +576,7 @@ import {
 } from '@/../shared/runtime-defaults'
 import { resolveGenerationCapabilities } from '@/../shared/llm-generation-parameters'
 import { useInputBindingsStore } from '@/state/inputBindingsStore'
-import { settingsClient, type BackendTokenMutationResponse, type BackendTokenStatusResponse, type GenieCharacterResource, type GenieCharacterResourcesResponse, type LocalRuntimeCandidate, type LocalRuntimeDiscoveryResponse, type TtsRuntimeStatusResponse, type SettingsMutationResponse, type SettingsResponse } from '@/api/clients/settings-client'
+import { settingsClient, type BackendTokenMutationResponse, type BackendTokenStatusResponse, type GenieCharacterResource, type GenieCharacterResourcesResponse, type TtsRuntimeStatusResponse, type SettingsMutationResponse, type SettingsResponse } from '@/api/clients/settings-client'
 import { resourceClient } from '@/api/clients/resource-client'
 import { parseSettingInput, restoreLaterSettingsDraft, settingValueAt, snapshotSettingsDraft, unsentSettingsDraft } from '../settingsDraft'
 import { memoryClient, type MemoryIndexRebuildJob, type MemoryIndexStatus } from '@/api/clients/memory-client'
@@ -589,6 +589,7 @@ import { useResourceProgressPolling } from '../composables/useResourceProgressPo
 import { useSettingsResourceActions } from '../composables/useSettingsResourceActions'
 import { useMemoryIndexRebuild } from '../composables/useMemoryIndexRebuild'
 import { useSettingsKeyOperations } from '../composables/useSettingsKeyOperations'
+import { useSettingsLocalRuntime } from '../composables/useSettingsLocalRuntime'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
@@ -895,7 +896,6 @@ const backendTokenInput = ref('')
 const backendTokenStatus = ref<BackendTokenStatusResponse | null>(null)
 const backendTokenStatusRequest = useDomainRequest<BackendTokenStatusResponse>()
 const backendTokenMutationRequest = useDomainRequest<BackendTokenMutationResponse>()
-const localDiscoveryRequest = useDomainRequest<LocalRuntimeDiscoveryResponse>()
 const svcTestResult = ref<{ ok: boolean; message?: string } | null>(null)
 const llmProviderPreset = ref<LlmProviderPreset>('custom')
 const llmGenerationCapabilities = computed(() => resolveGenerationCapabilities(llmProviderPreset.value, form.llm.model))
@@ -1980,72 +1980,22 @@ const resetDesktopInputBindings = async () => {
   }
 }
 
-const discoverLocalRuntime = async (): Promise<LocalRuntimeDiscoveryResponse | null> => {
-  if (!(await flushPendingSave()) || unmounted || localDiscoveryRequest.loading) return null
-  const before = JSON.stringify(captureFormDraft())
-  const result = await localDiscoveryRequest.execute(() => settingsClient.discoverLocal())
-  if (unmounted) return null
-  if (result && before !== JSON.stringify(captureFormDraft())) {
-    ElMessage.info(t('settings.messages.discoveryDraftChanged'))
-    return null
-  }
-  if (!result) {
-    ElMessage.error(localDiscoveryRequest.error || t('settings.messages.localDetectFailed'))
-    return null
-  }
-  return result
-}
-
-const firstReadyCandidate = (items: LocalRuntimeCandidate[] | undefined): LocalRuntimeCandidate | null => {
-  return items?.find((item) => item.ok) ?? null
-}
-
-const warnNoLocalCandidate = (service: string) => {
-  ElMessage.warning(t('settings.messages.localDetectNone', { service }))
-}
-
-const notifyLocalCandidateApplied = (candidate: LocalRuntimeCandidate, fallback: string) => {
-  ElMessage.info(t('settings.messages.localDetectDraft', { service: candidate.label || candidate.provider || candidate.backend || fallback }))
-}
-
-
-const applyLocalAsrDiscovery = async () => {
-  const discovery = await discoverLocalRuntime()
-  if (!discovery) return
-  const candidate = firstReadyCandidate(discovery.asr)
-  if (!candidate?.base_url) {
-    warnNoLocalCandidate('ASR')
-    return
-  }
-  const provider = String(candidate.provider || 'sherpa-onnx')
-  form.asr.provider = provider
-  form.asr.base_url = candidate.base_url
-  debouncedSave({ asr: { provider, base_url: candidate.base_url } })
-  notifyLocalCandidateApplied(candidate, 'ASR')
-}
-
-const applyLocalTtsDiscovery = async () => {
-  const discovery = await discoverLocalRuntime()
-  if (!discovery) return
-  const candidate = firstReadyCandidate(discovery.tts)
-  if (!candidate) {
-    warnNoLocalCandidate('Genie TTS')
-    return
-  }
-  form.tts.provider = TTS_PROVIDER
-  const patch: SettingsPatch = { provider: TTS_PROVIDER }
-  const modelDir = typeof candidate.model_dir === 'string' ? candidate.model_dir : ''
-  if (modelDir && candidate.model_dir_exists) {
-    form.tts.genie_model_dir = modelDir
-    patch.genie_model_dir = modelDir
-  }
-  saveActiveTtsPatch(patch)
-  if (!candidate.model_dir_exists && candidate.installed) {
-    ElMessage.success(t('settings.messages.localTtsLibraryDetected'))
-    return
-  }
-  notifyLocalCandidateApplied(candidate, 'Genie TTS')
-}
+const {
+  localDiscoveryRequest,
+  applyLocalAsrDiscovery,
+  applyLocalTtsDiscovery,
+  applyLocalSvcDiscovery,
+  applyLocalMemoryDiscovery,
+} = useSettingsLocalRuntime({
+  form: { asr: form.asr, tts: form.tts, svc: form.svc, memory: form.memory },
+  flushPendingSave,
+  isUnmounted: () => unmounted,
+  captureFormDraft,
+  debouncedSave,
+  saveActiveTtsPatch,
+  translate: t,
+  notify: ElMessage,
+})
 
 const saveSvcField = (field: keyof SvcSettings, value: string | number) => {
   form.svc[field] = value as never
@@ -2069,34 +2019,6 @@ const resetSvcSettings = () => {
 const openServiceSettings = async (section: 'llm' | 'voice' | 'asr') => {
   if (!(await flushPendingSave()) || unmounted) return
   activeSection.value = section
-}
-
-const applyLocalSvcDiscovery = async () => {
-  const discovery = await discoverLocalRuntime()
-  if (!discovery) return
-  const candidate = firstReadyCandidate(discovery.svc)
-  if (!candidate?.base_url) {
-    warnNoLocalCandidate('SoulX SVC')
-    return
-  }
-  form.svc.provider = 'soulx-service'
-  form.svc.base_url = candidate.base_url
-  debouncedSave({ svc: { provider: 'soulx-service', base_url: candidate.base_url } })
-  notifyLocalCandidateApplied(candidate, 'SoulX SVC')
-}
-
-const applyLocalMemoryDiscovery = async () => {
-  const discovery = await discoverLocalRuntime()
-  if (!discovery) return
-  const candidate = firstReadyCandidate(discovery.memory)
-  if (!candidate?.qdrant_url) {
-    warnNoLocalCandidate('Qdrant')
-    return
-  }
-  form.memory.backend = 'qdrant'
-  form.memory.qdrant_url = candidate.qdrant_url
-  debouncedSave({ memory: { backend: 'qdrant', qdrant_url: candidate.qdrant_url } })
-  notifyLocalCandidateApplied(candidate, 'Qdrant')
 }
 
 const applyLlmProviderPreset = (value: string | number | boolean) => {
