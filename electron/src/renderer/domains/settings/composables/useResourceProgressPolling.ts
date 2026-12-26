@@ -92,5 +92,5 @@ export function useResourceProgressPolling(options: ResourceProgressPollingOptio
     timer = window.setInterval(() => void poll(), options.intervalMs)
   }
 
-  return { stop, sync }
+  return { poll, stop, sync }
 }

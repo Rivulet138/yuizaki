@@ -597,12 +597,13 @@ import { settingsClient, type BackendTokenMutationResponse, type BackendTokenSta
 import { resourceClient } from '@/api/clients/resource-client'
 import { parseSettingInput, restoreLaterSettingsDraft, settingValueAt, snapshotSettingsDraft, unsentSettingsDraft } from '../settingsDraft'
 import { memoryClient, type MemoryIndexRebuildJob, type MemoryIndexStatus } from '@/api/clients/memory-client'
-import type { ManagedModelResourceId, ManagedResourceMetadata, ModelResourceStatusPayload, ResumableResourceDownload, ResourceCommandResult, StorageCategoryId, StorageStatusPayload } from '@/../shared/resource-manager'
+import type { ManagedModelResourceId, ModelResourceStatusPayload, ResumableResourceDownload, StorageCategoryId, StorageStatusPayload } from '@/../shared/resource-manager'
 import { DEFAULT_VAD_MIN_SILENCE_MS } from '@/../shared/runtime-defaults'
 import { findKeyboardBindingConflicts, keyboardEventToAccelerator, normalizeKeyboardAccelerator, type InputBindingSettingsPatch, type KeyboardShortcutAction, type MouseSideButton } from '@/../shared/input-bindings'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
 import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
 import { useResourceProgressPolling } from '../composables/useResourceProgressPolling'
+import { useSettingsResourceActions } from '../composables/useSettingsResourceActions'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
@@ -622,7 +623,7 @@ import { LLM_PROVIDER_BASE_URLS, choosePreferredLlmModel, getLlmProviderOptions,
 import type { LlmProviderPreset } from '../llmProviders'
 import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmProfileNeedsApiKey, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
 import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '../resourceStatus'
-import { formatResourceDownloadBytes, formatStorageBytes, storageCategoryLabel } from '../resourcePresentation'
+import { formatStorageBytes, storageCategoryLabel } from '../resourcePresentation'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
 import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
@@ -1539,6 +1540,8 @@ const resourceProgressPolling = useResourceProgressPolling({
   describeFailure,
   stoppedMessage: t('settings.resource.pollStopped'),
 })
+const pollResourceStatus = resourceProgressPolling.poll
+void pollResourceStatus
 const stopResourceProgressPolling = resourceProgressPolling.stop
 const syncResourceProgressPolling = resourceProgressPolling.sync
 const cancellableResourceIds = computed<ManagedModelResourceId[]>(() => getCancellableResourceIds(activeResourceIds.value, activeDownloadProgress.value))
@@ -2496,164 +2499,52 @@ const loadResourceStatus = async () => {
   }
 }
 
-const runResourceCommand = async (
-  key: string,
-  task: () => Promise<ResourceCommandResult>,
-  resources: ManagedModelResourceId[] = [],
-) => {
-  if (resourceActionKey.value || activeDownloadProgress.value.length > 0 || resourceStateUncertain || cancellingResourceIds.value.length > 0) {
-    ElMessage.warning(t('settingsPanel.message.resourceTaskBusy'))
-    return
-  }
-  resourceStatusVersion += 1
-  resourceActionKey.value = key
-  activeResourceIds.value = [...resources]
-  resourceMessage.value = ''
-  syncResourceProgressPolling()
-  try {
-    const result = await task()
-    if (unmounted) return
-    resourceStateUncertain = false
-    resourceStatusVersion += 1
-    resourceStatus.value = normalizeResourceStatus(result.status)
-    const incomplete = resources.filter((id) => !resourceDownloadOptions.value.find((item) => item.id === id)?.ready)
-    const cancelled = result.errorCode === 'cancelled'
-    const complete = result.success && incomplete.length === 0
-    const message = !complete && !cancelled && incomplete.length
-      ? result.message + ' · ' + t('settings.resource.incomplete', { items: incomplete.join(' / ') })
-      : cancelled ? t('settings.resource.cancelled') : result.message
-    resourceMessage.value = message
-    resourceMessageType.value = complete ? 'success' : cancelled ? 'info' : 'warning'
-    if (!complete && !cancelled) selectedResourceIds.value = [...new Set([...selectedResourceIds.value, ...incomplete])]
-    if (cancelled) ElMessage.info(message)
-    else if (complete) {
-      ElMessage.success(message)
-    } else {
-      ElMessage.warning(message)
-    }
-  } catch (error) {
-    if (unmounted) return
-    resourceStateUncertain = true
-    const message = describeFailure(error, t('settings.resource.taskFailed'))
-    resourceMessage.value = message
-    resourceMessageType.value = 'error'
-    ElMessage.error(message)
-  } finally {
-    resourceActionKey.value = ''
-    activeResourceIds.value = []
-    settleResourceCancellation()
-    syncResourceProgressPolling()
-  }
-}
+const {
+  // Exercise the shared command lifecycle in the regression suite.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  runResourceCommand,
+  cancelActiveResourceDownloads,
+  prepareResource,
+  importSoulxReference,
+  removeModelResource,
+  prepareResourcesForSettingsPatch,
+  downloadSelectedResources,
+} = useSettingsResourceActions({
+  state: {
+    resourceActionKey,
+    resourceStatus,
+    resourceMessage,
+    resourceMessageType,
+    selectedResourceIds,
+    activeResourceIds,
+    cancellingResourceIds,
+    resourceCancelLoading,
+    resourceDownloadOptions,
+    cancellableResourceIds,
+    activeDownloadProgress,
+  },
+  getStatusVersion: () => resourceStatusVersion,
+  bumpStatusVersion: () => ++resourceStatusVersion,
+  isUnmounted: () => unmounted,
+  isStateUncertain: () => resourceStateUncertain,
+  setStateUncertain: (value) => { resourceStateUncertain = value },
+  getTtsProvider: () => form.tts.provider,
+  syncProgressPolling: syncResourceProgressPolling,
+  settleCancellation: settleResourceCancellation,
+  loadResourceStatus,
+  translate: t,
+  notify: {
+    warning: (message) => ElMessage.warning(message),
+    info: (message) => ElMessage.info(message),
+    success: (message) => ElMessage.success(message),
+    error: (message) => ElMessage.error(message),
+  },
+  confirmRemoval: (message, title, options) => ElMessageBox.confirm(message, title, options),
+  describeFailure,
+  formatBytes: formatStorageBytes,
+})
 
-const cancelActiveResourceDownloads = async () => {
-  const resources = [...cancellableResourceIds.value]
-  if (resources.length === 0 || resourceCancelLoading.value) return
-  resourceCancelLoading.value = true
-  const version = ++resourceStatusVersion
-  try {
-    const result = await resourceClient.cancel(resources)
-    if (unmounted) return
-    cancellingResourceIds.value = [...new Set([...cancellingResourceIds.value, ...result.cancelled])]
-    // A command may already have finished while the cancellation ACK was in flight.
-    if (version === resourceStatusVersion) resourceStatus.value = normalizeResourceStatus(result.status)
-    resourceStateUncertain = true
-    const message = result.cancelled.length > 0
-      ? t('settings.resource.cancelPending', { count: result.cancelled.length })
-      : t('settingsPanel.message.noCancellableDownloads')
-    resourceMessage.value = message
-    resourceMessageType.value = result.cancelled.length > 0 ? 'warning' : 'info'
-    ElMessage.info(message)
-    await loadResourceStatus()
-    syncResourceProgressPolling()
-  } catch (error) {
-    resourceMessage.value = describeFailure(error, t('settings.resource.taskFailed'))
-    resourceMessageType.value = 'error'
-    ElMessage.error(resourceMessage.value)
-  } finally {
-    resourceCancelLoading.value = false
-  }
-}
 
-const prepareResource = async (resourceId: ManagedModelResourceId) => {
-  switch (resourceId) {
-    case 'sherpa_online':
-      await runResourceCommand('sherpa-online-download', () => resourceClient.prepareSherpaOnline(), [resourceId])
-      break
-    case 'soulx':
-      await runResourceCommand('soulx-download', () => resourceClient.prepareSoulx(), [resourceId])
-      break
-    case 'sherpa':
-      await runResourceCommand('sherpa-download', () => resourceClient.prepareSherpa(), [resourceId])
-      break
-    case 'embedding':
-      await runResourceCommand('embedding-prefetch', () => resourceClient.prepareEmbedding(), [resourceId])
-      break
-    case 'tts':
-      await runResourceCommand('tts-prefetch', () => resourceClient.prepareTts(), [resourceId])
-      break
-  }
-}
-
-const importSoulxReference = () => runResourceCommand(
-  'soulx-reference',
-  () => resourceClient.importSoulxReference(),
-)
-
-const removeModelResource = async (
-  resourceId: ManagedModelResourceId,
-  label: string,
-  metadata: ManagedResourceMetadata,
-) => {
-  if (resourceActionKey.value || activeDownloadProgress.value.length || cancellingResourceIds.value.length || resourceStateUncertain) {
-    ElMessage.warning(t('settingsPanel.message.finishCurrentResourceTask'))
-    return
-  }
-  const usage = metadata.inUseBy.length > 0
-    ? t('settingsPanel.message.inUseSuffix', { list: metadata.inUseBy.join(' / ') })
-    : ''
-  try {
-    await ElMessageBox.confirm(
-      `${label} · ${formatResourceDownloadBytes(metadata.downloadBytes, t('settingsPanel.resourcePerModel'))}${usage}`,
-      t('settingsPanel.removeModelTitle'),
-      {
-        confirmButtonText: t('settingsPanel.removeModelConfirm'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  if (resourceActionKey.value || activeDownloadProgress.value.length || cancellingResourceIds.value.length || resourceStateUncertain) return
-  resourceStatusVersion += 1
-  resourceActionKey.value = `remove-${resourceId}`
-  try {
-    const result = await resourceClient.remove([resourceId])
-    resourceStatusVersion += 1
-    resourceStatus.value = normalizeResourceStatus(result.status)
-    const skipped = [resourceId].filter((id) => !result.removed.includes(id) && !result.failed.some((item) => item.resourceId === id))
-    resourceMessage.value = t('settings.resource.removalResult', {
-      removed: result.removed.join(' / ') || '—',
-      skipped: skipped.join(' / ') || '—',
-      failed: result.failed.map((item) => item.resourceId + ': ' + item.reason).join('; ') || '—',
-    })
-    resourceMessageType.value = result.success ? 'success' : 'warning'
-    if (result.success) {
-      ElMessage.success(t('settingsPanel.message.removeModelOk', {
-        label,
-        size: formatStorageBytes(result.reclaimedBytes),
-      }))
-    } else {
-      ElMessage.warning(result.failed.map((item) => item.reason).join('; ') || result.message)
-    }
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('settings.resource.taskFailed')))
-  } finally {
-    resourceActionKey.value = ''
-  }
-}
 
 const handleLlmModelChange = (value: string | number | boolean) => {
   llmModelAutoSelected.value = false
@@ -2670,39 +2561,6 @@ const loadStorageStatus = async () => {
   } finally {
     storageLoading.value = false
   }
-}
-
-const resourceIdsForSettingsPatch = (patch: SettingsPatch): ManagedModelResourceId[] => {
-  const ids: ManagedModelResourceId[] = []
-  const asr = patch.asr as { provider?: unknown } | undefined
-  const tts = patch.tts as Record<string, unknown> | undefined
-  const svc = patch.svc as { provider?: unknown } | undefined
-  const memory = patch.memory as { embedding_model?: unknown } | undefined
-  if (asr?.provider === 'sherpa-onnx-online') ids.push('sherpa_online', 'sherpa')
-  if (asr?.provider === 'sherpa-onnx') ids.push('sherpa')
-  if (tts && (tts.provider ?? form.tts.provider) === TTS_PROVIDER) ids.push('tts')
-  if (svc?.provider === 'soulx-service') ids.push('soulx')
-  if (typeof memory?.embedding_model === 'string') ids.push('embedding')
-  return [...new Set(ids)]
-}
-
-const prepareResourcesForSettingsPatch = async (patch: SettingsPatch) => {
-  const ids = resourceIdsForSettingsPatch(patch).filter((id) => !resourceDownloadOptions.value.find((item) => item.id === id)?.ready)
-  if (ids.length === 0) return
-  await runResourceCommand('first-use-download', () => resourceClient.prepare(ids), ids)
-}
-
-const downloadSelectedResources = async () => {
-  const requiredMissing = resourceDownloadOptions.value
-    .filter((item) => item.requiredOnFirstRun && !item.ready)
-    .map((item) => item.id)
-  const ids = [...new Set([...selectedResourceIds.value, ...requiredMissing])]
-  if (ids.length === 0) return
-  await runResourceCommand('selected-download', () => resourceClient.prepare(ids), ids)
-  selectedResourceIds.value = selectedResourceIds.value.filter((id) => {
-    const item = resourceDownloadOptions.value.find((option) => option.id === id)
-    return item ? !item.ready : false
-  })
 }
 
 const refreshResourcePanel = async () => {
