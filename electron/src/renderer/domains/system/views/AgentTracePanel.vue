@@ -150,66 +150,24 @@
         />
 
         <main v-show="activeTraceView === 'traces'" class="trace-browser panel-card">
-          <div class="browser-main">
-            <div class="section-header browser-header">
-              <div>
-                <h3>{{ activeTraceFilterLabel }}</h3>
-              </div>
-            </div>
-
-            <div class="trace-toolbar">
-              <el-input v-model="traceSearch" :placeholder="t('trace.search.placeholder')" clearable>
-                <template #prefix><span class="search-prefix">⌕</span></template>
-              </el-input>
-              <el-select v-model="traceFilter" class="toolbar-select" :placeholder="t('trace.search.typePlaceholder')">
-                <el-option :label="t('trace.filter.eventAll')" value="all" />
-                <el-option :label="t('trace.filter.withSteps')" value="steps" />
-                <el-option :label="t('trace.type.runtimeLoop')" value="runtime_loop" />
-                <el-option :label="t('trace.label.scheduler')" value="scheduler" />
-                <el-option :label="t('trace.label.planner')" value="planner" />
-              </el-select>
-              <el-select v-model="statusFilter" class="toolbar-select" :placeholder="t('trace.nav.status')">
-                <el-option :label="t('trace.filter.statusAll')" value="all" />
-                <el-option :label="t('trace.filter.statusOk')" value="ok" />
-                <el-option :label="t('trace.status.failed')" value="error" />
-                <el-option :label="t('trace.filter.statusPartial')" value="partial" />
-              </el-select>
-            </div>
-
-            <el-alert v-if="unlinkedTraceCount" class="trace-alert" type="warning" :closable="false" show-icon :title="t('trace.unlinkedAlert', { count: unlinkedTraceCount })" />
-
-        <AsyncState :loading="agentTraceRequest.loading" :error="agentTraceRequest.error" :show-retry="false">
-              <div v-if="filteredTraceGroups.length" class="run-list">
-                <button
-                  v-for="group in filteredTraceGroups"
-                  :key="group.requestId"
-                  type="button"
-                  class="run-card"
-                  :class="{ active: selectedTrace?.requestId === group.requestId }"
-                  @click="selectedTraceId = group.requestId"
-                >
-                  <div class="run-main">
-                    <div class="run-title">
-                      <span class="request-id">{{ t('trace.runRecord') }}</span>
-                      <el-tag size="small" :type="statusTagType(group.status)" effect="light">{{ statusLabel(group.status) }}</el-tag>
-                    </div>
-                    <p>{{ group.summary }}</p>
-                    <div class="run-meta">
-                      <span>{{ formatTime(group.lastTimestamp) }}</span>
-                      <span>{{ t('trace.run.events', { count: group.entries.length }) }}</span>
-                      <span>{{ t('trace.run.steps', { count: group.stepChain.length }) }}</span>
-                      <span v-if="group.ownerRoles.length">{{ group.ownerRoles.join(' / ') }}</span>
-                    </div>
-                  </div>
-                  <div class="run-counts">
-                    <strong>{{ group.steps }}</strong><span>{{ t('trace.label.steps') }}</span>
-                    <strong>{{ group.runtimeLoop }}</strong><span>{{ t('trace.label.runtimeLoop') }}</span>
-                  </div>
-                </button>
-              </div>
-              <el-empty v-else :description="t('trace.traces.empty')" :image-size="64" />
-            </AsyncState>
-          </div>
+          <TraceRunListPanel
+            :active-filter-label="activeTraceFilterLabel"
+            :unlinked-count="unlinkedTraceCount"
+            :loading="agentTraceRequest.loading"
+            :load-error="agentTraceRequest.error"
+            :groups="filteredTraceGroups"
+            :selected-request-id="selectedTrace?.requestId || null"
+            :trace-search="traceSearch"
+            :trace-filter="traceFilter"
+            :status-filter="statusFilter"
+            :status-tag-type="statusTagType"
+            :status-label="statusLabel"
+            :format-time="formatTime"
+            @update:trace-search="traceSearch = $event"
+            @update:trace-filter="traceFilter = $event"
+            @update:status-filter="statusFilter = $event"
+            @select="selectedTraceId = $event"
+          />
 
           <TraceRunDetail
             :selected-trace="selectedTrace"
@@ -231,21 +189,14 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
-import { ElInput } from 'element-plus'
-import 'element-plus/es/components/input/style/css'
-import { ElOption, ElSelect } from 'element-plus'
-import 'element-plus/es/components/select/style/css'
-import 'element-plus/es/components/option/style/css'
-import { ElTag } from 'element-plus'
-import 'element-plus/es/components/tag/style/css'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { t } from '@/i18n'
-import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import ScheduleManagementPanel from './ScheduleManagementPanel.vue'
 import TraceRunDetail from './TraceRunDetail.vue'
 import CompanionJobsPanel from './CompanionJobsPanel.vue'
+import TraceRunListPanel from './TraceRunListPanel.vue'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
