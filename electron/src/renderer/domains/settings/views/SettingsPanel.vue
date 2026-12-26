@@ -742,6 +742,7 @@ import { formatResourceDownloadBytes, formatStorageBytes, storageCategoryLabel }
 import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
 import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
+import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
 
 type SaveTimeout = ReturnType<typeof window.setTimeout>
 type SettingSectionId = 'access' | 'llm' | 'voice' | 'asr' | 'memory' | 'summary' | 'svc' | 'resources' | 'system' | 'runtime-guide'
@@ -1221,19 +1222,6 @@ const saveSummaryField = (field: keyof SummarySettings, value: number | string) 
 const activeTtsProviderLabel = computed(() => form.tts.provider === 'openai-compatible'
   ? t('settings.tts.provider.openai')
   : t('settings.tts.genieProvider'))
-const formatTtsDuration = (value?: number | null): string => {
-  const numericValue = Number(value)
-  if (!Number.isFinite(numericValue)) return t('settings.tts.metric.empty')
-  if (numericValue >= 1000) {
-    const seconds = numericValue / 1000
-    return `${seconds.toFixed(seconds >= 10 ? 1 : 2)}s`
-  }
-  return `${Math.max(0, Math.round(numericValue))}ms`
-}
-const formatTtsLatencySummary = (summary?: { samples: number; p50_ms?: number | null; p95_ms?: number | null }): string => {
-  if (!summary?.samples) return ''
-  return `P50 ${formatTtsDuration(summary.p50_ms)} · P95 ${formatTtsDuration(summary.p95_ms)} · n=${summary.samples}`
-}
 const serviceApplicationHint = (section: string): string => {
   const status = runtimeReload.value?.sections[section]
   if (!status || status.state === 'applied') return ''
@@ -1271,52 +1259,7 @@ const ttsRuntimeTagType = computed<TagType>(() => {
   if (snapshot?.warmup_done || snapshot?.available) return 'success'
   return 'info'
 })
-const ttsRuntimeMetricItems = computed(() => {
-  const snapshot: TtsRuntimeStatusResponse | null = ttsStatus.value
-  const capabilities = snapshot?.capabilities
-  const transportMode = capabilities?.output_transport === 'unavailable'
-    ? undefined
-    : capabilities?.output_transport || snapshot?.streaming_transport
-  const transport = transportMode === 'pcm_s16le'
-    ? t('settings.tts.transport.pcm')
-    : transportMode === 'wav'
-      ? t('settings.tts.transport.wav')
-      : t('i18n.unknown')
-  const locality = capabilities?.locality
-    ? t(`settings.tts.locality.${capabilities.locality}`)
-    : t('i18n.unknown')
-  const providerId = snapshot?.provider || capabilities?.provider
-  const provider = providerId === 'genie-tts'
-    ? t('settings.tts.provider.genie')
-    : providerId || t('i18n.unknown')
-  const inputMode = capabilities
-    ? capabilities.input_text_streaming
-      ? t('settings.tts.input.incremental')
-      : t('settings.tts.input.segment')
-    : t('i18n.unknown')
-  const alignment = capabilities?.alignment
-    ? t(`settings.tts.alignment.${capabilities.alignment}`)
-    : t('i18n.unknown')
-  const cancellation = capabilities?.cancellation
-    ? t(`settings.tts.cancellation.${capabilities.cancellation}`)
-    : t('i18n.unknown')
-  return [
-    { label: t('settings.tts.metric.provider'), value: `${provider} · ${locality}` },
-    { label: t('settings.tts.metric.input'), value: inputMode },
-    { label: t('settings.tts.metric.transport'), value: transport },
-    { label: t('settings.tts.metric.alignment'), value: alignment },
-    { label: t('settings.tts.metric.cancellation'), value: cancellation },
-    { label: t('settings.tts.metric.load'), value: formatTtsDuration(snapshot?.last_load_ms), detail: formatTtsLatencySummary(snapshot?.load_latency_summary?.total) },
-    { label: t('settings.tts.metric.loadQueue'), value: formatTtsDuration(snapshot?.last_load_queue_ms), detail: formatTtsLatencySummary(snapshot?.load_latency_summary?.queue) },
-    { label: t('settings.tts.metric.loadModel'), value: formatTtsDuration(snapshot?.last_load_model_ms), detail: formatTtsLatencySummary(snapshot?.load_latency_summary?.model) },
-    { label: t('settings.tts.metric.warmup'), value: formatTtsDuration(snapshot?.last_warmup_ms), detail: formatTtsLatencySummary(snapshot?.warmup_latency_summary?.total) },
-    { label: t('settings.tts.metric.warmupQueue'), value: formatTtsDuration(snapshot?.last_warmup_queue_ms), detail: formatTtsLatencySummary(snapshot?.warmup_latency_summary?.queue) },
-    { label: t('settings.tts.metric.warmupInference'), value: formatTtsDuration(snapshot?.last_warmup_inference_ms), detail: formatTtsLatencySummary(snapshot?.warmup_latency_summary?.inference) },
-    { label: t('settings.tts.metric.wait'), value: formatTtsDuration(snapshot?.last_ready_wait_ms), detail: formatTtsLatencySummary(snapshot?.ready_wait_latency_summary) },
-    { label: t('settings.tts.metric.generation'), value: formatTtsDuration(snapshot?.last_generation_ms), detail: formatTtsLatencySummary(snapshot?.generation_latency_summary) },
-    { label: t('settings.tts.metric.cancel'), value: formatTtsDuration(snapshot?.last_cancel_ms), detail: formatTtsLatencySummary(snapshot?.cancel_latency_summary) },
-  ]
-})
+const ttsRuntimeMetricItems = computed(() => buildTtsRuntimeMetricItems(ttsStatus.value, t))
 
 const themeOptions = computed(() => [
   { label: t('settings.theme.light'), value: 'light' },
