@@ -21,6 +21,7 @@ from .permission_receipt import build_permission_receipt
 from .policy_engine import PolicyEngine
 from .result_verifier import build_result_verification, normalize_verification_status
 from .route_policy import memory_reflector_route
+from .tool_execution_cancellation import await_noninterruptible, await_with_cancellation
 from .tool_registry import ToolRegistry, _mint_execution_permit, tool_may_change_state
 from .tool_result import ToolResultEnvelope
 
@@ -297,56 +298,6 @@ class ToolExecutor:
             "originalEffectOutcome": effect_outcome,
             "forceConfirmation": unknown_write,
         }, None
-
-    @classmethod
-    async def _wait_for_cancellation(cls, signal: Any) -> None:
-        if isinstance(signal, asyncio.Event):
-            await signal.wait()
-            return
-        while not cls._cancelled(signal):
-            await asyncio.sleep(0.02)
-
-    @classmethod
-    async def _await_with_cancellation(cls, awaitable: Any, signal: Any) -> tuple[Any, bool]:
-        task = asyncio.ensure_future(awaitable)
-        if signal is None:
-            return await task, False
-        if cls._cancelled(signal):
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            return None, True
-
-        cancellation_task = asyncio.create_task(cls._wait_for_cancellation(signal))
-        try:
-            done, _ = await asyncio.wait(
-                {task, cancellation_task},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if cancellation_task in done and cls._cancelled(signal):
-                task.cancel()
-                await asyncio.gather(task, return_exceptions=True)
-                return None, True
-            return await task, False
-        except asyncio.CancelledError:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-            raise
-        finally:
-            cancellation_task.cancel()
-            await asyncio.gather(cancellation_task, return_exceptions=True)
-
-    @staticmethod
-    async def _await_noninterruptible(awaitable: Any) -> tuple[Any, bool]:
-        """Wait for a synchronous worker's real terminal state after caller cancel."""
-        task = asyncio.ensure_future(awaitable)
-        try:
-            return await asyncio.shield(task), False
-        except asyncio.CancelledError:
-            outcome = await asyncio.gather(task, return_exceptions=True)
-            result = outcome[0]
-            if isinstance(result, BaseException):
-                raise result
-            return result, True
 
     def _finish(self, outcome: ToolResultEnvelope) -> ToolResultEnvelope:
         self._observe(bool(outcome.success))
@@ -667,7 +618,7 @@ class ToolExecutor:
                     reason=decision_reason,
                     args=redacted_args,
                 )
-                allowed, cancelled = await self._await_with_cancellation(future, cancellation_signal)
+                allowed, cancelled = await await_with_cancellation(future, cancellation_signal, self._cancelled)
             except asyncio.CancelledError:
                 self.policy_engine.resolve_pending(
                     decision_request_id, False, False, tool.name, permission_scope,
@@ -816,12 +767,13 @@ class ToolExecutor:
                 context_handler = tool.context_handler
                 dispatched = True
                 if inspect.iscoroutinefunction(context_handler):
-                    tool_result, cancelled = await self._await_with_cancellation(
+                    tool_result, cancelled = await await_with_cancellation(
                         context_handler(args, ctx, receipt, execution_permit),
                         cancellation_signal,
+                        self._cancelled,
                     )
                 else:
-                    tool_result, caller_cancelled = await self._await_noninterruptible(
+                    tool_result, caller_cancelled = await await_noninterruptible(
                         asyncio.to_thread(
                             context_handler,
                             args,
@@ -835,15 +787,16 @@ class ToolExecutor:
                 handler = tool.handler
                 dispatched = True
                 if inspect.iscoroutinefunction(handler):
-                    tool_result, cancelled = await self._await_with_cancellation(
+                    tool_result, cancelled = await await_with_cancellation(
                         handler(args),
                         cancellation_signal,
+                        self._cancelled,
                     )
                 else:
                     # A running thread cannot be interrupted safely. Wait only
                     # for the synchronous call itself to finish, then treat any
                     # awaitable it returns as a separately cancellable stage.
-                    tool_result, caller_cancelled = await self._await_noninterruptible(
+                    tool_result, caller_cancelled = await await_noninterruptible(
                         asyncio.to_thread(handler, args)
                     )
                     cancelled = caller_cancelled or self._cancelled(cancellation_signal)
@@ -854,18 +807,20 @@ class ToolExecutor:
             if cancelled:
                 return None, True
             if inspect.isawaitable(tool_result):
-                tool_result, cancelled = await self._await_with_cancellation(
+                tool_result, cancelled = await await_with_cancellation(
                     tool_result,
                     cancellation_signal,
+                    self._cancelled,
                 )
                 if cancelled:
                     return None, True
             if isinstance(tool_result, ToolResultEnvelope):
                 handler_result = tool_result
             if plugin_manager is not None:
-                tool_result, cancelled = await self._await_with_cancellation(
+                tool_result, cancelled = await await_with_cancellation(
                     plugin_manager.after_tool(tool_result, tool.name, args, ctx),
                     cancellation_signal,
+                    self._cancelled,
                 )
                 if cancelled:
                     return None, True
@@ -1027,12 +982,13 @@ class ToolExecutor:
             ).to_event_data())
         if verifier is not None:
             try:
-                verification, verification_cancelled = await self._await_with_cancellation(
+                verification, verification_cancelled = await await_with_cancellation(
                     asyncio.wait_for(
                         self._invoke_observer(verifier, args, result, ctx),
                         timeout=tool.verification_timeout_seconds,
                     ),
                     cancellation_signal,
+                    self._cancelled,
                 )
                 if verification_cancelled:
                     verification_data = {
