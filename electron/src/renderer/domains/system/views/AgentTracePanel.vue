@@ -70,53 +70,36 @@
         </div>
       </section>
 
-      <section v-show="activeTraceView === 'jobs'" class="jobs-panel panel-card">
-        <div class="section-header compact">
-          <div>
-            <h3>{{ t('trace.jobs.title') }}</h3>
-          </div>
-          <div class="job-summary">
-            <el-tag size="small" type="success" effect="plain">{{ t('trace.jobs.activeCount', { count: activeCompanionJobs.length }) }}</el-tag>
-            <el-tag size="small" type="info" effect="plain">{{ t('trace.jobs.recordCount', { count: companionJobs.length }) }}</el-tag>
-          </div>
-        </div>
-        <AsyncState :loading="companionRuntimeRequest.loading" :error="companionRuntimeRequest.error" :show-retry="false">
-          <div v-if="companionJobs.length" class="job-list">
-            <article v-for="job in companionJobs" :key="job.jobId" class="job-card">
-              <div class="job-card-main">
-                <div class="job-title-row">
-                  <strong>{{ companionJobTitle(job) }}</strong>
-                  <el-tag size="small" :type="companionJobTagType(job)" effect="light">{{ companionJobStatusLabel(job) }}</el-tag>
-                </div>
-                <div class="tag-row">
-                  <el-tag v-if="job.runId" size="small" type="primary" effect="plain">{{ t('trace.runTag', { id: job.runId }) }}</el-tag>
-                  <el-tag v-if="job.data?.goalId" size="small" type="success" effect="plain">{{ t('trace.goalTag', { id: String(job.data.goalId) }) }}</el-tag>
-                  <el-tag v-if="job.data?.phase" size="small" type="warning" effect="plain">{{ String(job.data.phase) }}</el-tag>
-                </div>
-                <el-progress v-if="companionJobProgress(job) !== null" class="job-progress" :percentage="companionJobProgress(job) || 0" :show-text="false" :status="job.status === 'failed' || job.status === 'unknown_effect' ? 'exception' : undefined" />
-                <p v-if="companionJobResultSummary(job)" class="job-result">{{ companionJobResultSummary(job) }}</p>
-                <p v-if="toolCancellations[job.jobId]" class="job-outcome" role="status">{{ t(`trace.cancel.${toolCancellations[job.jobId]?.phase}`) }}</p>
-                <p v-if="companionJobOutcome(job)" class="job-outcome">{{ companionJobOutcome(job) }}</p>
-                <ul v-if="companionJobEvidence(job).length" class="job-evidence" :aria-label="t('trace.jobs.evidenceAria')">
-                  <li v-for="line in companionJobEvidence(job)" :key="line">{{ line }}</li>
-                </ul>
-                <ul v-if="failureEvidenceLines(job).length" class="job-failure-evidence" :aria-label="t('trace.jobs.failureEvidenceAria')">
-                  <li v-for="line in failureEvidenceLines(job)" :key="line">{{ line }}</li>
-                </ul>
-                <p v-if="companionJobDuration(job)" class="job-meta">{{ t('trace.jobs.duration', { duration: companionJobDuration(job) }) }}</p>
-              </div>
-              <div class="job-card-actions">
-                <el-button v-if="canResumeCompanionJob(job)" size="small" type="primary" plain :loading="retryingJobIds.has(job.jobId)" :disabled="retryingJobIds.has(job.jobId)" @click="resumeCompanionJob(job)">{{ t('trace.jobs.resumeFromFailedStep') }}</el-button>
-                <el-button v-if="canRetryCompanionJob(job)" size="small" type="warning" plain :loading="retryingJobIds.has(job.jobId)" :disabled="retryingJobIds.has(job.jobId)" @click="retryCompanionJob(job)">{{ t('trace.jobs.retry') }}</el-button>
-                <el-button v-if="canConfirmUnknownEffectRetry(job)" size="small" type="danger" plain :loading="retryingJobIds.has(job.jobId)" :disabled="retryingJobIds.has(job.jobId)" @click="confirmUnknownEffectRetry(job)">{{ t('trace.jobs.recheckAndRetry') }}</el-button>
-                <el-button v-if="canRecheckCompanionJob(job)" size="small" type="info" plain :loading="recheckingJobIds.has(job.jobId)" :disabled="recheckingJobIds.has(job.jobId)" @click="recheckCompanionJob(job)">{{ t('trace.jobs.recheck') }}</el-button>
-                <el-button v-if="canCancelCompanionJob(job)" size="small" type="warning" plain :loading="cancellingJobIds.has(job.jobId)" :disabled="cancellingJobIds.has(job.jobId)" @click="cancelCompanionJob(job)">{{ t('trace.jobs.stop') }}</el-button>
-              </div>
-            </article>
-          </div>
-          <el-empty v-else :description="t('trace.jobs.empty')" :image-size="52" />
-        </AsyncState>
-      </section>
+      <CompanionJobsPanel
+        v-show="activeTraceView === 'jobs'"
+        :jobs="companionJobs"
+        :active-count="activeCompanionJobs.length"
+        :loading="companionRuntimeRequest.loading"
+        :load-error="companionRuntimeRequest.error"
+        :retrying-ids="retryingJobIds"
+        :rechecking-ids="recheckingJobIds"
+        :cancelling-ids="cancellingJobIds"
+        :title="companionJobTitle"
+        :tag-type="companionJobTagType"
+        :status-label="companionJobStatusLabel"
+        :progress="companionJobProgress"
+        :result-summary="companionJobResultSummary"
+        :cancellation-label="toolCancellationLabel"
+        :outcome="companionJobOutcome"
+        :evidence="companionJobEvidence"
+        :failure-evidence="failureEvidenceLines"
+        :duration="companionJobDuration"
+        :can-resume="canResumeCompanionJob"
+        :can-retry="canRetryCompanionJob"
+        :can-confirm-unknown-effect="canConfirmUnknownEffectRetry"
+        :can-recheck="canRecheckCompanionJob"
+        :can-cancel="canCancelCompanionJob"
+        @resume="resumeCompanionJob"
+        @retry="retryCompanionJob"
+        @confirm-unknown-effect="confirmUnknownEffectRetry"
+        @recheck="recheckCompanionJob"
+        @cancel="cancelCompanionJob"
+      />
 
       <section v-show="activeTraceView === 'jobs'" class="runtime-strip panel-card">
         <div class="section-header compact">
@@ -256,13 +239,13 @@ import 'element-plus/es/components/option/style/css'
 import { ElTag } from 'element-plus'
 import 'element-plus/es/components/tag/style/css'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox, ElProgress } from 'element-plus'
-import 'element-plus/es/components/progress/style/css'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { t } from '@/i18n'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import ScheduleManagementPanel from './ScheduleManagementPanel.vue'
 import TraceRunDetail from './TraceRunDetail.vue'
+import CompanionJobsPanel from './CompanionJobsPanel.vue'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
@@ -355,6 +338,10 @@ const cancellingScheduleIds = ref(new Set<string>())
 const cancellingJobIds = ref(new Set<string>())
 type CancellationPhase = 'waitingAck' | 'waitingTerminal' | 'unknown' | 'offline' | 'rejected' | 'notActive' | 'cancelled' | 'completed' | 'failed' | 'unknownEffect'
 const toolCancellations = ref<Record<string, { job: CompanionEventEnvelope; phase: CancellationPhase }>>({})
+const toolCancellationLabel = (jobId: string) => {
+  const phase = toolCancellations.value[jobId]?.phase
+  return phase ? t(`trace.cancel.${phase}`) : null
+}
 const cancellationTimers = new Map<string, ReturnType<typeof setTimeout>>()
 let cancellationPollTimer: ReturnType<typeof setTimeout> | null = null
 let cancellationPolling = false
