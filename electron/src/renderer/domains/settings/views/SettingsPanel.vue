@@ -743,6 +743,7 @@ import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
 import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
 import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
+import { buildLlmModelSelectOptions, buildLlmRuntimePresentation, getLlmModelStatusLabel } from '../llmRuntimePresentation'
 import { buildResourceDownloadOptions, getCancellableResourceIds, getRequiredResourceIds, type ResourceDownloadOption } from '../resourceProjections'
 
 type SaveTimeout = ReturnType<typeof window.setTimeout>
@@ -1585,40 +1586,21 @@ const canRequestLlmModels = computed(() => Boolean(normalizeOpenAiBaseUrl(form.l
 const hasTtsVoice = computed(() => {
   return ttsProfileHasRunnableConfig(sanitizeTtsProfile(form.tts))
 })
-const llmModelSelectOptions = computed(() => {
-  const current = form.llm.model.trim()
-  const options = [...llmModels.value]
-  if (current && !options.includes(current)) {
-    options.unshift(current)
-  }
-  return options
-})
-
-const llmRuntimeLabel = computed(() => {
-  if (serviceApplicationHint('llm')) return serviceApplicationHint('llm')
-  if (llmStatusRequest.loading) return t('settings.llm.runtime.reading')
-  if (llmStatusRequest.error) return t('settings.llm.runtime.failed')
-  const snapshot = llmStatus.value
-  if (!snapshot) return t('settings.llm.runtime.unread')
-  if (snapshot.preconnect_running) return t('settings.llm.runtime.checking')
-  if (snapshot.available && snapshot.last_preconnect_ok !== false) return t('settings.llm.runtime.ready')
-  return t('settings.llm.runtime.offline')
-})
-
-const llmRuntimeTagType = computed<TagType>(() => {
-  const applicationTag = serviceApplicationTag('llm')
-  if (applicationTag) return applicationTag
-  if (llmStatusRequest.error || (llmStatus.value && !llmStatus.value.available)) return 'danger'
-  if (llmStatusRequest.loading || llmStatus.value?.preconnect_running) return 'warning'
-  if (llmStatus.value?.available && llmStatus.value.last_preconnect_ok !== false) return 'success'
-  return 'info'
-})
-
-const llmModelStatusLabel = computed(() => {
-  if (llmModelsRequest.loading) return t('settings.llm.modelsReading')
-  if (llmModelsRequest.error) return llmModelsRequest.error
-  return llmModelStatus.value
-})
+const llmModelSelectOptions = computed(() => buildLlmModelSelectOptions(form.llm.model, llmModels.value))
+const llmRuntimePresentation = computed(() => buildLlmRuntimePresentation({
+  applicationHint: serviceApplicationHint('llm'),
+  applicationTag: serviceApplicationTag('llm'),
+  loading: llmStatusRequest.loading,
+  error: llmStatusRequest.error,
+  snapshot: llmStatus.value,
+}, t))
+const llmRuntimeLabel = computed(() => llmRuntimePresentation.value.label)
+const llmRuntimeTagType = computed<TagType>(() => llmRuntimePresentation.value.tagType)
+const llmModelStatusLabel = computed(() => getLlmModelStatusLabel({
+  loading: llmModelsRequest.loading,
+  error: llmModelsRequest.error,
+  status: llmModelStatus.value,
+}, t))
 
 const canAutoDiscoverLlmModels = computed(() => {
   return shouldAutoDiscoverLlmModels(
