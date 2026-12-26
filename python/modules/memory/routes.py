@@ -75,6 +75,7 @@ from .pipeline_routes import create_memory_pipeline_router
 from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
 from .review_routes import register_memory_review_routes
+from .lifecycle_routes import register_memory_lifecycle_routes
 from .schema import MemorySearchFilters
 from .vector_store import Document, MemoryType, is_memory_recallable
 
@@ -770,125 +771,14 @@ def create_memory_router(
 
     return {"status": "ok", "id": document.id, "type": info['type'], "memory_role": info['memory_role'], "layer": info['layer'], "scope": info['scope'], "importance": info['importance'], **_write_effects(document.id)}
 
-  @router.post("/docs/{doc_id:path}/soft-forget")
-  @_serialized_mutation
-  async def soft_forget_doc(doc_id: str, payload: MemorySoftForgetPayload) -> dict[str, Any]:
-    """Hide a memory without deleting its immutable record or provenance."""
-    documents = await _run_store_call(state.store.list_documents)
-    existing = next((doc for doc in documents if doc.id == doc_id), None)
-    if existing is None:
-      raise HTTPException(status_code=404, detail="memory document not found")
-    _ensure_doc_scope_access(existing, session_id=payload.session_id)
-    metadata = dict(existing.metadata or {})
-    now = datetime.now().isoformat()
-    metadata['soft_forgotten'] = True
-    metadata['soft_forgotten_at'] = now
-    if payload.turn_id:
-      metadata['soft_forget_turn_id'] = payload.turn_id
-    _append_audit(metadata, action='soft_forget', reason=payload.reason or 'conversational_soft_forget', before={'text': existing.text})
-    await _write_memory_document(Document(id=doc_id, text=existing.text, metadata=metadata))
-    return {'status': 'soft_forgotten', 'id': doc_id, 'action': 'soft_forget'}
-
-  @router.post("/docs/{doc_id:path}/restore")
-  @_serialized_mutation
-  async def restore_doc(doc_id: str, payload: MemorySoftForgetPayload) -> dict[str, Any]:
-    documents = await _run_store_call(state.store.list_documents)
-    existing = next((doc for doc in documents if doc.id == doc_id), None)
-    if existing is None:
-      raise HTTPException(status_code=404, detail="memory document not found")
-    _ensure_doc_scope_access(existing, session_id=payload.session_id)
-    if (existing.metadata or {}).get('candidate_deleted'):
-      raise HTTPException(status_code=409, detail="permanently deleted memory cannot be restored")
-    metadata = dict(existing.metadata or {})
-    if not metadata.get('soft_forgotten'):
-      return {'status': 'active', 'id': doc_id, 'action': 'restore', 'changed': False}
-    metadata.pop('soft_forgotten', None)
-    metadata.pop('soft_forgotten_at', None)
-    metadata.pop('soft_forget_turn_id', None)
-    _append_audit(metadata, action='restore', reason=payload.reason or 'memory_restore')
-    await _write_memory_document(Document(id=doc_id, text=existing.text, metadata=metadata))
-    return {'status': 'active', 'id': doc_id, 'action': 'restore', 'changed': True}
-
-  @router.post("/docs/{doc_id:path}/rollback")
-  @_serialized_mutation
-  async def rollback_doc(doc_id: str, payload: MemoryRollbackPayload) -> dict[str, Any]:
-    """Restore a retained snapshot by appending a new revision."""
-    documents = await _run_store_call(state.store.list_documents)
-    existing = next((doc for doc in documents if doc.id == doc_id), None)
-    if existing is None:
-      raise HTTPException(status_code=404, detail="memory document not found")
-    _ensure_doc_scope_access(existing, session_id=payload.session_id)
-
-    current_metadata = normalize_memory_metadata(existing.metadata)
-    current_revision = int(current_metadata.get("revision", 1))
-    if payload.revision == current_revision:
-      return {
-        "status": "active",
-        "id": doc_id,
-        "action": "rollback",
-        "changed": False,
-        "revision": current_revision,
-      }
-
-    history = current_metadata.get("version_history")
-    snapshots = history if isinstance(history, list) else []
-    snapshot = next(
-      (
-        item for item in reversed(snapshots)
-        if isinstance(item, dict) and item.get("revision") == payload.revision
-      ),
-      None,
-    )
-    if snapshot is None or not isinstance(snapshot.get("metadata"), dict):
-      raise HTTPException(
-        status_code=404,
-        detail={
-          "error": "memory_revision_not_found",
-          "revision": payload.revision,
-          "retained_revisions": [
-            item.get("revision") for item in snapshots if isinstance(item, dict)
-          ],
-          "truncated_count": int(current_metadata.get("version_history_truncated", 0) or 0),
-        },
-      )
-
-    restored_text = str(snapshot.get("text") or "").strip()
-    if not restored_text:
-      raise HTTPException(status_code=409, detail="memory revision contains no text")
-    restored_metadata = dict(snapshot["metadata"])
-    restored_metadata["version_history"] = snapshots
-    if current_metadata.get("version_history_truncated"):
-      restored_metadata["version_history_truncated"] = current_metadata["version_history_truncated"]
-    for history_key in ("audit", "confidence_history", "correction_history"):
-      if history_key in current_metadata:
-        restored_metadata[history_key] = current_metadata[history_key]
-    for lifecycle_key in (
-      "soft_forgotten", "soft_forgotten_at", "soft_forget_turn_id", "superseded_by",
-      "candidate_deleted", "candidate_deleted_at",
-    ):
-      if lifecycle_key in current_metadata:
-        restored_metadata[lifecycle_key] = current_metadata[lifecycle_key]
-    current_review_status = str(current_metadata.get("review_status") or "").strip().lower()
-    if current_review_status in {"deleted", "rejected"}:
-      restored_metadata["review_status"] = current_review_status
-      for review_key in ("reviewed_at", "review_reason"):
-        if review_key in current_metadata:
-          restored_metadata[review_key] = current_metadata[review_key]
-    _append_audit(
-      restored_metadata,
-      action="rollback",
-      reason=payload.reason or "user_requested_rollback",
-      before={"revision": current_revision, "text": existing.text},
-    )
-    await _write_memory_document(Document(id=doc_id, text=restored_text, metadata=restored_metadata))
-    return {
-      "status": "rolled_back",
-      "id": doc_id,
-      "action": "rollback",
-      "changed": True,
-      "restored_revision": payload.revision,
-      "revision": current_revision + 1,
-    }
+  soft_forget_doc = register_memory_lifecycle_routes(
+    router,
+    list_documents=lambda: _run_store_call(state.store.list_documents),
+    ensure_doc_scope_access=_ensure_doc_scope_access,
+    write_memory_document=_write_memory_document,
+    serialize_mutation=_serialized_mutation,
+    append_audit=_append_audit,
+  )
 
   register_memory_index_routes(router, state, _run_store_call, _persist_rebuild_job)
   register_memory_query_routes(router, state, resolve_request_workspace_id=_resolve_request_workspace_id)
