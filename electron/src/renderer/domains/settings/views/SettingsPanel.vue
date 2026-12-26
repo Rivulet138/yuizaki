@@ -602,6 +602,7 @@ import { DEFAULT_VAD_MIN_SILENCE_MS } from '@/../shared/runtime-defaults'
 import { findKeyboardBindingConflicts, keyboardEventToAccelerator, normalizeKeyboardAccelerator, type InputBindingSettingsPatch, type KeyboardShortcutAction, type MouseSideButton } from '@/../shared/input-bindings'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
 import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
+import { useResourceProgressPolling } from '../composables/useResourceProgressPolling'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
@@ -937,10 +938,6 @@ const resourceMessageType = ref<AlertType>('info')
 const selectedResourceIds = ref<ManagedModelResourceId[]>([])
 const activeResourceIds = ref<ManagedModelResourceId[]>([])
 const resourceCancelLoading = ref(false)
-let resourceProgressPollTimer: ReturnType<typeof window.setInterval> | null = null
-let resourceProgressPollBusy = false
-let resourcePollFailures = 0
-let resourcePollStartedAt = 0
 let resourceStatusVersion = 0
 const cancellingResourceIds = ref<ManagedModelResourceId[]>([])
 let resourceStateUncertain = false
@@ -1516,6 +1513,34 @@ const saveStatusDetail = computed(() => savePresentation.value.detail)
 
 const resourceView = computed(() => normalizeResourceStatus(resourceStatus.value))
 const activeDownloadProgress = computed(() => resourceView.value?.activeDownloads ?? [])
+const resourceProgressPolling = useResourceProgressPolling({
+  intervalMs: RESOURCE_PROGRESS_POLL_INTERVAL_MS,
+  isVisible: () => isSectionVisible('resources'),
+  isUnmounted: () => unmounted,
+  getStatusVersion: () => resourceStatusVersion,
+  hasResourceAction: () => Boolean(resourceActionKey.value),
+  hasUncertainState: () => resourceStateUncertain,
+  hasCancellationPending: () => cancellingResourceIds.value.length > 0,
+  activeDownloads: () => activeDownloadProgress.value,
+  progress: () => resourceClient.progress(),
+  fetchStatus: () => resourceClient.status(),
+  applyStatus: (status) => {
+    resourceStatus.value = normalizeResourceStatus(status)
+    resourceStateUncertain = false
+    settleResourceCancellation()
+  },
+  updateProgress: (downloads) => {
+    if (resourceStatus.value) resourceStatus.value = { ...resourceStatus.value, activeDownloads: downloads }
+  },
+  onStopped: (message) => {
+    resourceMessage.value = message
+    resourceMessageType.value = 'warning'
+  },
+  describeFailure,
+  stoppedMessage: t('settings.resource.pollStopped'),
+})
+const stopResourceProgressPolling = resourceProgressPolling.stop
+const syncResourceProgressPolling = resourceProgressPolling.sync
 const cancellableResourceIds = computed<ManagedModelResourceId[]>(() => getCancellableResourceIds(activeResourceIds.value, activeDownloadProgress.value))
 const resourceDownloadOptions = computed<ResourceDownloadOption[]>(() => buildResourceDownloadOptions(resourceView.value, t))
 
@@ -2425,12 +2450,6 @@ const handleTestSvc = async () => {
   }
 }
 
-const stopResourceProgressPolling = () => {
-  if (resourceProgressPollTimer === null) return
-  window.clearInterval(resourceProgressPollTimer)
-  resourceProgressPollTimer = null
-}
-
 const settleResourceCancellation = () => {
   if (!cancellingResourceIds.value.length || resourceStateUncertain) return
   const active = new Set([...activeResourceIds.value, ...activeDownloadProgress.value.map((item) => item.resourceId)])
@@ -2438,56 +2457,6 @@ const settleResourceCancellation = () => {
   resourceMessage.value = t('settings.resource.cancelFinished')
   resourceMessageType.value = 'info'
   cancellingResourceIds.value = []
-}
-
-const pollResourceStatus = async () => {
-  if (resourceProgressPollBusy || !isSectionVisible('resources')) return
-  if (Date.now() - resourcePollStartedAt >= 30 * 60 * 1000) {
-    stopResourceProgressPolling()
-    resourceMessage.value = t('settings.resource.pollStopped')
-    resourceMessageType.value = 'warning'
-    return
-  }
-  resourceProgressPollBusy = true
-  const version = resourceStatusVersion
-  try {
-    const hadActiveDownloads = activeDownloadProgress.value.length > 0
-    const progress = await resourceClient.progress()
-    if (!isSectionVisible('resources') || version !== resourceStatusVersion) return
-    if ((hadActiveDownloads || cancellingResourceIds.value.length || resourceStateUncertain) && progress.activeDownloads.length === 0 && !resourceActionKey.value) {
-      const status = await resourceClient.status()
-      if (unmounted || version !== resourceStatusVersion) return
-      resourceStatus.value = normalizeResourceStatus(status)
-      resourceStateUncertain = false
-    } else if (resourceStatus.value) {
-      resourceStatus.value = { ...resourceStatus.value, activeDownloads: progress.activeDownloads }
-    }
-    resourcePollFailures = 0
-    settleResourceCancellation()
-  } catch (error) {
-    if (unmounted || version !== resourceStatusVersion) return
-    resourcePollFailures += 1
-    if (resourcePollFailures >= 3) {
-      stopResourceProgressPolling()
-      resourceMessage.value = describeFailure(error, t('settings.resource.pollStopped'))
-      resourceMessageType.value = 'warning'
-    }
-  } finally {
-    resourceProgressPollBusy = false
-    if (!resourceActionKey.value && !resourceStateUncertain && !cancellingResourceIds.value.length && activeDownloadProgress.value.length === 0) stopResourceProgressPolling()
-  }
-}
-
-const syncResourceProgressPolling = () => {
-  const shouldPoll = Boolean(resourceActionKey.value) || activeDownloadProgress.value.length > 0 || resourceStateUncertain || cancellingResourceIds.value.length > 0
-  if (!shouldPoll || !isSectionVisible('resources')) {
-    stopResourceProgressPolling()
-    return
-  }
-  if (resourceProgressPollTimer !== null) return
-  resourcePollFailures = 0
-  resourcePollStartedAt = Date.now()
-  resourceProgressPollTimer = window.setInterval(() => void pollResourceStatus(), RESOURCE_PROGRESS_POLL_INTERVAL_MS)
 }
 
 const handleResourceProgressVisibility = () => {
