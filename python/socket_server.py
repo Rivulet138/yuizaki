@@ -19,13 +19,7 @@ from typing import Any, Protocol, TypeVar, cast, overload
 
 from modules.agent import (
     AgentRuntime,
-    AuthorizedHostPerceptionProvider,
-    CallableHostPerceptionCollector,
     PerceptionConsentAuthority,
-    PerceptionProviderRegistry,
-    PerceptionProviderSpec,
-    PerceptionRequest,
-    authorized_host_spec,
     create_agent_runtime,
     fetch_plugin_snapshot,
     register_plugin_tools,
@@ -36,7 +30,6 @@ from modules.agent.context import (
     AgentPipelineResult,
     AgentRequestContext,
 )
-from modules.agent.electron_perception import ElectronPerceptionCollector
 from modules.agent.mcp_manager import MCPManager
 from modules.agent.pipeline import AgentPipeline
 from modules.agent.policy_engine import PolicyEngine
@@ -73,11 +66,8 @@ from socket_server_tts import forward_tts_message, schedule_tts_for_generation
 from socket_server_turns import build_turn_commit_fields
 from socket_server_desktop_control import SocketDesktopControlMixin
 from socket_server_runtime_context import SocketRuntimeContext, SocketRuntimeContextMixin
-from socket_server_visual import (
-    VISUAL_CONTEXT_TTL_SECONDS as _VISUAL_CONTEXT_TTL_SECONDS,
-    MAX_VISUAL_FRAME_BYTES as _MAX_VISUAL_FRAME_BYTES,
-    VisualContextMixin,
-)
+from socket_server_visual import VisualContextMixin
+from socket_server_perception import create_socket_perception_registry
 from modules.tts.synthesizer import TTSClient
 from modules.tts.visemes import normalize_viseme_cues
 from socket_events import (
@@ -229,8 +219,10 @@ class DesktopPetSocketServer(
         self.experience_metrics = ExperienceMetricsStore()
         self.job_events = CompanionJobEventLog()
         self.perception_consent_authority = PerceptionConsentAuthority()
-        perception_registry = PerceptionProviderRegistry(
+        perception_registry = create_socket_perception_registry(
             permission_checker=self._authorize_perception_request,
+            collect_authorized_screenshot=self._collect_authorized_screenshot,
+            collect_authorized_ocr=self._collect_authorized_ocr,
         )
         self.runtime: AgentRuntime = create_agent_runtime(
             schedule_context_factory=self._build_schedule_context,
@@ -240,41 +232,6 @@ class DesktopPetSocketServer(
             job_event_log=self.job_events,
             perception_registry=perception_registry,
         )
-        perception_registry.register(AuthorizedHostPerceptionProvider(
-            authorized_host_spec(
-                name="desktop-screenshot",
-                capability="screenshot",
-                ttl_seconds=_VISUAL_CONTEXT_TTL_SECONDS,
-                max_payload_bytes=(_MAX_VISUAL_FRAME_BYTES * 4 // 3) + 128 * 1024,
-            ),
-            CallableHostPerceptionCollector(self._collect_authorized_screenshot),
-        ))
-        for capability in (
-            "screenshot", "target_window", "active_application", "selected_file", "clipboard",
-        ):
-            perception_registry.register(AuthorizedHostPerceptionProvider(
-                authorized_host_spec(
-                    name=f"electron-{capability}",
-                    capability=capability,
-                    user_selected=capability in {"target_window", "selected_file"},
-                    ttl_seconds=15.0,
-                    max_payload_bytes=(
-                        (_MAX_VISUAL_FRAME_BYTES * 4 // 3) + 128 * 1024
-                        if capability in {"screenshot", "target_window", "ocr"}
-                        else 128 * 1024
-                    ),
-                ),
-                ElectronPerceptionCollector(capability),
-            ))
-        perception_registry.register(AuthorizedHostPerceptionProvider(
-            authorized_host_spec(
-                name="desktop-ocr",
-                capability="ocr",
-                ttl_seconds=15.0,
-                max_payload_bytes=128 * 1024,
-            ),
-            CallableHostPerceptionCollector(self._collect_authorized_ocr),
-        ))
         self.tool_registry: ToolRegistry = self.runtime.tool_registry
         self.mcp_manager: MCPManager = self.runtime.mcp_manager
         self.policy_engine: PolicyEngine = self.runtime.policy_engine
