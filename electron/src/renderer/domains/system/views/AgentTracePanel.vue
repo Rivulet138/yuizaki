@@ -20,55 +20,13 @@
         </button>
       </nav>
 
-      <section v-show="activeTraceView === 'status'" class="trace-hero panel-card">
-        <div class="hero-metrics">
-          <div v-for="metric in traceMetrics" :key="metric.label" class="metric-card" :class="`tone-${metric.tone}`" :title="metric.desc">
-            <span>{{ metric.label }}</span>
-            <strong>{{ metric.value }}</strong>
-          </div>
-        </div>
-      </section>
-
-      <section v-show="activeTraceView === 'status'" class="experience-panel panel-card">
-        <div class="section-header compact">
-          <div>
-            <h3>{{ t('trace.experience.title') }}</h3>
-          </div>
-        </div>
-        <div class="experience-grid">
-          <div
-            v-for="metric in primaryExperienceMetrics"
-            :key="metric.key"
-            class="experience-metric"
-            :title="t('trace.experience.latencyTitle', { label: metric.label, p95: formatLatency(metric.p95), samples: metric.samples })"
-          >
-            <span>{{ metric.label }}</span>
-            <strong>{{ formatLatency(metric.p50) }}</strong>
-          </div>
-        </div>
-          <details v-if="secondaryExperienceMetrics.length" class="experience-more">
-          <summary>{{ t('trace.experience.more') }}</summary>
-          <div class="experience-grid experience-grid--secondary">
-            <div
-              v-for="metric in secondaryExperienceMetrics"
-              :key="metric.key"
-              class="experience-metric"
-              :title="t('trace.experience.latencyTitle', { label: metric.label, p95: formatLatency(metric.p95), samples: metric.samples })"
-            >
-              <span>{{ metric.label }}</span>
-              <strong>{{ formatLatency(metric.p50) }}</strong>
-            </div>
-          </div>
-        </details>
-            <div class="experience-rates">
-          <span :title="`${experienceMetrics?.interrupts.by_source.voice?.hits ?? 0}/${experienceMetrics?.interrupts.by_source.voice?.requests ?? 0}`">{{ t('trace.experience.voiceInterrupt') }} <strong>{{ formatRate(experienceMetrics?.interrupts.by_source.voice?.hit_rate) }}</strong></span>
-          <span :title="`${experienceMetrics?.interrupts.by_source.manual?.hits ?? 0}/${experienceMetrics?.interrupts.by_source.manual?.requests ?? 0}`">{{ t('trace.experience.manualInterrupt') }} <strong>{{ formatRate(experienceMetrics?.interrupts.by_source.manual?.hit_rate) }}</strong></span>
-          <span :title="`${experienceMetrics?.tools.successes ?? 0}/${experienceMetrics?.tools.calls ?? 0}`">{{ t('trace.experience.toolSuccess') }} <strong>{{ formatRate(experienceMetrics?.tools.success_rate) }}</strong></span>
-          <span :title="t('trace.experience.playbackRecoveryTitle', { successes: experienceMetrics?.voice_runtime?.playback_recovery.successes ?? 0, attempts: experienceMetrics?.voice_runtime?.playback_recovery.attempts ?? 0, underruns: experienceMetrics?.voice_runtime?.playback_recovery.underruns ?? 0 })">{{ t('trace.experience.playbackRecovery') }} <strong>{{ formatRate(experienceMetrics?.voice_runtime?.playback_recovery.success_rate) }}</strong></span>
-          <span :title="t('trace.experience.visualCallsTitle', { analyzed: experienceMetrics?.visual?.analysis_requests ?? 0, frames: experienceMetrics?.visual?.frames ?? 0, reused: experienceMetrics?.visual?.analysis_skipped ?? 0 })">{{ t('trace.experience.visualCalls') }} <strong>{{ formatRate(experienceMetrics?.visual?.analysis_rate) }}</strong></span>
-          <span :title="`${experienceMetrics?.visual?.usable ?? 0}/${experienceMetrics?.visual?.completed ?? 0}`">{{ t('trace.experience.visualVerdict') }} <strong>{{ formatRate(experienceMetrics?.visual?.usable_rate) }}</strong></span>
-        </div>
-      </section>
+      <TraceOverviewPanel
+        v-show="activeTraceView === 'status'"
+        :metrics="traceMetrics"
+        :primary-latency-metrics="primaryExperienceMetrics"
+        :secondary-latency-metrics="secondaryExperienceMetrics"
+        :experience-metrics="experienceMetrics"
+      />
 
       <CompanionJobsPanel
         v-show="activeTraceView === 'jobs'"
@@ -197,6 +155,7 @@ import ScheduleManagementPanel from './ScheduleManagementPanel.vue'
 import TraceRunDetail from './TraceRunDetail.vue'
 import CompanionJobsPanel from './CompanionJobsPanel.vue'
 import TraceRunListPanel from './TraceRunListPanel.vue'
+import TraceOverviewPanel from './TraceOverviewPanel.vue'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
@@ -238,7 +197,6 @@ import {
   type TraceGroup,
 } from '../agentTraceProjection'
 
-type MetricTone = 'blue' | 'emerald' | 'amber' | 'rose'
 type TraceViewId = 'status' | 'jobs' | 'schedules' | 'traces'
 const {
   schedules,
@@ -781,10 +739,10 @@ const activeTraceFilterLabel = computed(() => {
 })
 
 const traceMetrics = computed(() => [
-  { label: t('trace.metric.runs'), value: traceGroups.value.length, desc: t('trace.metric.matched', { count: filteredTraceGroups.value.length }), tone: 'blue' as MetricTone },
-  { label: t('trace.metric.steps'), value: agentTrace.value?.steps?.length || 0, desc: t('trace.metric.failed', { count: failedStepCount.value }), tone: failedStepCount.value ? 'rose' as MetricTone : 'emerald' as MetricTone },
-  { label: t('trace.type.runtimeLoop'), value: runtimeLoops.value.length, desc: lastLoopStage.value ? t('trace.metric.latestStage', { stage: stageLabel(lastLoopStage.value) }) : t('trace.metric.noLoop'), tone: 'amber' as MetricTone },
-  { label: t('trace.schedules.title'), value: schedules.value.length, desc: t('trace.metric.enabled', { count: enabledScheduleCount.value }), tone: 'emerald' as MetricTone },
+  { label: t('trace.metric.runs'), value: traceGroups.value.length, desc: t('trace.metric.matched', { count: filteredTraceGroups.value.length }), tone: 'blue' as const },
+  { label: t('trace.metric.steps'), value: agentTrace.value?.steps?.length || 0, desc: t('trace.metric.failed', { count: failedStepCount.value }), tone: failedStepCount.value ? 'rose' as const : 'emerald' as const },
+  { label: t('trace.type.runtimeLoop'), value: runtimeLoops.value.length, desc: lastLoopStage.value ? t('trace.metric.latestStage', { stage: stageLabel(lastLoopStage.value) }) : t('trace.metric.noLoop'), tone: 'amber' as const },
+  { label: t('trace.schedules.title'), value: schedules.value.length, desc: t('trace.metric.enabled', { count: enabledScheduleCount.value }), tone: 'emerald' as const },
 ])
 
 const experienceMetricDefinitions = computed(() => [
@@ -831,17 +789,6 @@ const primaryExperienceMetrics = computed(() => (
 const secondaryExperienceMetrics = computed(() => (
   experienceLatencyMetrics.value.filter(metric => !primaryExperienceMetricKeys.has(metric.key))
 ))
-
-function formatLatency(value: number | null | undefined) {
-  if (value == null || !Number.isFinite(value)) return t('trace.latency.unsampled')
-  if (value >= 1000) return t('trace.duration.seconds', { value: (value / 1000).toFixed(2) })
-  return t('trace.duration.milliseconds', { value: Math.round(value) })
-}
-
-function formatRate(value: number | null | undefined) {
-  if (value == null || !Number.isFinite(value)) return t('trace.latency.unsampled')
-  return `${Math.round(value * 100)}%`
-}
 
 const failedStepCount = computed(() => (agentTrace.value?.steps || []).filter(step => normalizeStatus(step.status) === 'error').length)
 const enabledScheduleCount = computed(() => schedules.value.filter(task => task.enabled).length)
