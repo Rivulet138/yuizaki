@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from typing import cast
 
 from modules.llm.client import LLMClient
 from modules.tts.synthesizer import TTSClient
+
+logger = logging.getLogger("socket-server")
 
 
 def _as_text(value: object, default: str = "") -> str:
@@ -74,3 +78,33 @@ async def _translate_tts_text_to_japanese(
         target_language="Japanese",
         model=model,
     )
+
+
+def schedule_voice_turn_preparation(
+    llm_client: LLMClient | None,
+    tts_client: TTSClient | None,
+    voice_prepare_tasks: set[asyncio.Task[None]],
+) -> None:
+    """Warm voice dependencies beside ASR without delaying audio ingestion."""
+    if llm_client is not None:
+        schedule_preconnect = getattr(llm_client, "schedule_preconnect", None)
+        if callable(schedule_preconnect):
+            try:
+                schedule_preconnect()
+            except Exception as exc:  # pragma: no cover - defensive provider boundary
+                logger.debug("[SIO] LLM voice preconnect could not be queued: %s", exc)
+
+    warmup = getattr(tts_client, "warmup", None) if tts_client is not None else None
+    if not callable(warmup):
+        return
+    warmup_async = cast(Callable[..., Awaitable[bool]], warmup)
+
+    async def _warm_tts() -> None:
+        try:
+            await warmup_async(background=True)
+        except Exception as exc:
+            logger.debug("[SIO] TTS voice warmup failed: %s", exc)
+
+    task = asyncio.create_task(_warm_tts(), name="voice-turn-tts-warmup")
+    voice_prepare_tasks.add(task)
+    task.add_done_callback(voice_prepare_tasks.discard)

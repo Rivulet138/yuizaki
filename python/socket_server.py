@@ -60,7 +60,7 @@ from modules.svc.converter import SVCClient
 from modules.system.experience_metrics import ExperienceMetricsStore
 from socket_server_avatar import SocketAvatarCommandBuilder
 from socket_server_security import _parse_socket_allowed_origins
-from socket_server_voice import _translate_tts_text_to_japanese
+from socket_server_voice import _translate_tts_text_to_japanese, schedule_voice_turn_preparation
 from socket_server_payloads import (
     _agent_result_payload, _as_int, _as_text, _event_payload, _generation_identity,
     _optional_int, _proactive_session_id,
@@ -582,31 +582,11 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         await self.sio.emit(SystemEvents.LATENCY, dict(snapshot), to=target_sid)
 
     def _schedule_voice_turn_preparation(self) -> None:
-        """Warm voice dependencies beside ASR without delaying audio ingestion."""
-        llm_client = self.llm_client
-        if llm_client is not None:
-            schedule_preconnect = getattr(llm_client, "schedule_preconnect", None)
-            if callable(schedule_preconnect):
-                try:
-                    schedule_preconnect()
-                except Exception as exc:  # pragma: no cover - defensive provider boundary
-                    logger.debug("[SIO] LLM voice preconnect could not be queued: %s", exc)
-
-        tts_client = self.tts_client
-        warmup = getattr(tts_client, "warmup", None) if tts_client is not None else None
-        if not callable(warmup):
-            return
-        warmup_async = cast(Callable[..., Awaitable[bool]], warmup)
-
-        async def _warm_tts() -> None:
-            try:
-                await warmup_async(background=True)
-            except Exception as exc:
-                logger.debug("[SIO] TTS voice warmup failed: %s", exc)
-
-        task = asyncio.create_task(_warm_tts(), name="voice-turn-tts-warmup")
-        self._voice_prepare_tasks.add(task)
-        task.add_done_callback(self._voice_prepare_tasks.discard)
+        schedule_voice_turn_preparation(
+            self.llm_client,
+            self.tts_client,
+            self._voice_prepare_tasks,
+        )
 
     # ─── 注入外部依赖 ─────────────────────────
 
