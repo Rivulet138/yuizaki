@@ -356,24 +356,7 @@
               </template>
               <el-form label-position="top" @submit.prevent>
                 <div class="voice-main-form single">
-                  <details v-if="ttsStatus || ttsStatusRequest.loading || ttsStatusRequest.error" class="tts-runtime-details">
-                    <summary>{{ t('settingsPanel.ttsRuntimeDetails') }}</summary>
-                    <div class="tts-runtime-panel">
-                      <div v-for="item in ttsRuntimeMetricItems" :key="item.label" class="tts-runtime-item">
-                        <span>{{ item.label }}</span>
-                        <strong>{{ item.value }}</strong>
-                        <small v-if="item.detail">{{ item.detail }}</small>
-                      </div>
-                    </div>
-                  </details>
-                  <el-alert
-                    v-if="ttsRuntimeError"
-                    class="tts-runtime-alert"
-                    :title="ttsRuntimeError"
-                    type="error"
-                    show-icon
-                    :closable="false"
-                  />
+                  <SettingsTtsRuntimeDetails :metric-items="ttsRuntimeMetricItems" :show-details="Boolean(ttsStatus || ttsStatusRequest.loading || ttsRuntimeError)" :runtime-error="ttsRuntimeError" />
 
                   <SettingsTtsForm
                     :model-value="form.tts"
@@ -543,7 +526,7 @@
 </template>
 
 <script setup lang="ts">
-import { ElAlert, ElIcon } from 'element-plus'
+import { ElIcon } from 'element-plus'
 import 'element-plus/es/components/alert/style/css'
 import 'element-plus/es/components/icon/style/css'
 import { ElButton } from 'element-plus'
@@ -612,6 +595,7 @@ import SettingsAdminSection from '../components/SettingsAdminSection.vue'
 import { openOnboarding } from '@/domains/onboarding/onboardingEvents'
 import SettingsAsrSection, { type AsrSettings } from '../components/SettingsAsrSection.vue'
 import SettingsTtsForm from '../components/SettingsTtsForm.vue'
+import SettingsTtsRuntimeDetails from '../components/SettingsTtsRuntimeDetails.vue'
 import SettingsAccessSection from '../components/SettingsAccessSection.vue'
 import SettingsLlmVisionSection from '../components/SettingsLlmVisionSection.vue'
 import SettingsMemorySection, { type MemorySettings } from '../components/SettingsMemorySection.vue'

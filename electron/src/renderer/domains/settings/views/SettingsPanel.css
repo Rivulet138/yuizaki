@@ -316,61 +316,6 @@
   background-clip: padding-box;
 }
 
-.tts-runtime-details {
-  margin-bottom: 12px;
-}
-
-.tts-runtime-details summary {
-  width: fit-content;
-  cursor: pointer;
-  color: var(--yui-muted);
-  font-size: 12px;
-}
-
-.tts-runtime-panel {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-  padding: 10px;
-  border: 1px solid var(--yui-border);
-  border-radius: 8px;
-  background: var(--yui-surface-muted);
-}
-
-.tts-runtime-item {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.tts-runtime-item span {
-  color: var(--yui-muted);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.tts-runtime-item small {
-  color: var(--yui-muted);
-  font-size: 10px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-.tts-runtime-item strong {
-  overflow: hidden;
-  color: var(--yui-text);
-  font-size: 13px;
-  font-weight: 760;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tts-runtime-alert {
-  margin-bottom: 12px;
-}
-
 .inference-title-row {
   display: flex;
   align-items: center;
@@ -665,17 +610,6 @@
     padding: 0;
     border: 0;
     background: transparent;
-  }
-
-  .tts-runtime-panel {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 9px 12px;
-    padding: 8px;
-  }
-
-  .tts-runtime-item strong {
-    overflow: visible;
-    text-overflow: clip;
   }
 }
 
