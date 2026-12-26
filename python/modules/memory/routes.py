@@ -76,6 +76,7 @@ from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
 from .review_routes import register_memory_review_routes
 from .lifecycle_routes import register_memory_lifecycle_routes
+from .create_routes import register_memory_create_routes
 from .schema import MemorySearchFilters
 from .vector_store import Document, MemoryType, is_memory_recallable
 
@@ -556,54 +557,20 @@ def create_memory_router(
     count_memory_references=count_memory_references,
   )
 
-  @router.post("/docs")
-  @_serialized_mutation
-  async def add_doc(payload: MemoryDocPayload) -> dict[str, Any]:
-    try:
-      _validate_write_scope(payload.scope, payload.session_id)
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    payload_dict = _payload_dict(payload)
-    doc_id = str(payload_dict.get("id") or f"doc_{uuid4().hex}")
-    if payload.id is not None:
-      documents = await _run_store_call(state.store.list_documents)
-      existing = next((doc for doc in documents if doc.id == doc_id), None)
-      if existing is not None:
-        _ensure_doc_scope_access(existing, session_id=payload.session_id)
-        existing_metadata = dict(existing.metadata or {})
-        review_status = str(existing_metadata.get('review_status') or '').strip().lower()
-        if (
-          existing_metadata.get('candidate')
-          or existing_metadata.get('candidate_deleted')
-          or existing_metadata.get('candidate_id')
-          or existing_metadata.get('review_required')
-          or review_status in {'pending', 'approved', 'rejected', 'deleted'}
-        ):
-          raise HTTPException(
-            status_code=409,
-            detail={
-              'error': 'memory_candidate_id_collision',
-              'message': 'Review candidate documents cannot be replaced through the create endpoint',
-              'id': doc_id,
-              'review_status': review_status or None,
-            },
-          )
-    text = str(payload_dict.get("text") or "")
-    document, info = _prepare_new_memory(payload_dict, doc_id=doc_id, text=text)
-    if payload.dedupe:
-      candidates = await _run_dedupe_search(
-        text=text,
-        layer=str(info["layer"]),
-        scope=str(info["scope"]),
-        workspace_id=info["workspace_id"],
-        session_id=payload_dict.get("session_id"),
-        memory_role=str(info["memory_role"]),
-        threshold=_coerce_unit(payload.dedupe_threshold, 0.92),
-      )
-      if candidates:
-        return {"status": "duplicate_candidates", "skipped": True, "id": doc_id, "duplicate_candidates": candidates}
-    await _write_memory_document(document)
-    return {"status": "ok", "id": doc_id, **_write_effects(doc_id)}
+  add_doc = register_memory_create_routes(
+    router,
+    list_documents=lambda: _run_store_call(state.store.list_documents),
+    ensure_doc_scope_access=_ensure_doc_scope_access,
+    serialize_mutation=_serialized_mutation,
+    validate_write_scope=_validate_write_scope,
+    payload_to_dict=_payload_dict,
+    prepare_new_memory=_prepare_new_memory,
+    run_dedupe_search=_run_dedupe_search,
+    coerce_unit=_coerce_unit,
+    coerce_importance=_coerce_importance,
+    write_memory_document=_write_memory_document,
+    write_effects=_write_effects,
+  )
 
   async def _update_doc_impl(
     doc_id: str,
@@ -725,51 +692,6 @@ def create_memory_router(
     append_audit=_append_audit,
     serialize_mutation=_serialized_mutation,
   )
-
-  @router.post("/memory/add")
-  @_serialized_mutation
-  async def add_memory(payload: MemoryAddPayload) -> dict[str, Any]:
-    """Add typed memory with importance filtering (Week 1 Task 1.3)"""
-    try:
-      _validate_write_scope(payload.scope, payload.session_id)
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    payload_dict = _payload_dict(payload)
-    text = payload.text.strip()
-    if not text:
-      raise HTTPException(status_code=400, detail="text is required")
-
-    importance = _coerce_importance(payload_dict.get("importance", 0.5))
-
-    # Filter low-importance memories
-    if importance < 0.3:
-      return {"skipped": True, "reason": "low_importance", "threshold": 0.3}
-
-    document, info = _prepare_new_memory(payload_dict, doc_id=str(uuid4()), text=str(text))
-    if payload.dedupe:
-      candidates = await _run_dedupe_search(
-        text=str(text),
-        layer=str(info['layer']),
-        scope=str(info['scope']),
-        workspace_id=info['workspace_id'],
-        session_id=payload_dict.get('session_id'),
-        memory_role=str(info['memory_role']),
-        threshold=_coerce_unit(payload.dedupe_threshold, 0.92),
-      )
-      if candidates:
-        return {
-          "status": "duplicate_candidates",
-          "skipped": True,
-          "reason": "similar_memory_exists",
-          "duplicate_candidates": candidates,
-          "layer": info['layer'],
-          "scope": info['scope'],
-          "importance": importance,
-        }
-
-    await _write_memory_document(document)
-
-    return {"status": "ok", "id": document.id, "type": info['type'], "memory_role": info['memory_role'], "layer": info['layer'], "scope": info['scope'], "importance": info['importance'], **_write_effects(document.id)}
 
   soft_forget_doc = register_memory_lifecycle_routes(
     router,
