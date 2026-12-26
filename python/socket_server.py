@@ -9,13 +9,12 @@ handlers remain only behind an explicit compatibility flag.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import asdict, dataclass, is_dataclass
+from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Protocol, TypeVar, cast, overload, runtime_checkable
 
@@ -42,16 +41,14 @@ from modules.agent.context import (
     AgentPipelineResult,
     AgentRequestContext,
     AutonomyMode,
-    coerce_autonomy_mode,
 )
 from modules.agent.electron_perception import ElectronPerceptionCollector
 from modules.agent.mcp_manager import MCPManager
+from modules.agent.message_metadata import normalize_visible_message_metadata
 from modules.agent.pipeline import AgentPipeline, classify_visual_context_request
 from modules.agent.policy_engine import PolicyEngine
 from modules.agent.prompt_assembly import PromptBlock, neutralize_prompt_markers
 from modules.agent.response_profile import (
-    ResponseMode,
-    normalize_response_mode,
     resolve_reasoning_effort,
     resolve_thinking_mode,
 )
@@ -76,6 +73,15 @@ from modules.pet_control import legacy_pet_control_to_avatar_command
 from modules.svc.converter import SVCClient
 from modules.system.experience_metrics import ExperienceMetricsStore
 from socket_server_security import _parse_socket_allowed_origins, _socket_auth_allowed
+from socket_server_voice import _translate_tts_text, _translate_tts_text_to_japanese, _tts_language_name
+from socket_server_payloads import (
+    _agent_result_payload, _as_float, _as_int, _as_json_dict, _as_messages, _as_text,
+    _coerce_autonomy_mode, _event_payload, _generation_identity, _optional_bool,
+    _optional_float, _optional_int, _prompt_mode, _proactive_session_id,
+    _request_identity, _request_option, _request_prompt_profile,
+    _request_response_mode, _request_tts_enabled,
+)
+from socket_server_screenshots import register_screenshot_handler
 from modules.system.memory_write_pipeline import build_user_signal_event
 from modules.tts.synthesizer import StreamingSentenceBuffer, TTSClient
 from modules.tts.visemes import normalize_viseme_cues
@@ -100,7 +106,6 @@ from socket_events import (
 )
 from socket_handlers.audio import build_audio_chunk_handler
 from socket_handlers.llm import LLMRequestSupport
-from socket_handlers.perception import build_ocr_request_handler
 from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp
 
@@ -115,7 +120,6 @@ ActiveWorkspaceProvider = Callable[[], str]
 _SocketHandlerT = TypeVar("_SocketHandlerT", bound=Callable[..., Awaitable[None]])
 
 _DEFAULT_RAG_LAYERS = ['profile', 'working', 'episodic', 'relationship', 'reflective', 'semantic']
-_VISUAL_FRAME_MODES = {"observe", "frame", "vision"}
 _VISUAL_CONTEXT_TTL_SECONDS = 15.0
 _MAX_VISUAL_FRAME_BYTES = MAX_OCR_IMAGE_BYTES
 _VISUAL_ANALYSIS_MIN_INTERVAL_SECONDS = 2.0
@@ -201,250 +205,6 @@ class SocketIOModule(Protocol):
 socketio = cast(SocketIOModule, cast(object, import_module("socketio")))
 
 
-def _coerce_autonomy_mode(value: object) -> AutonomyMode:
-    return coerce_autonomy_mode(value)
-
-
-def _as_text(value: object, default: str = "") -> str:
-    return value if isinstance(value, str) else default
-
-
-def _tts_language_name(client: TTSClient) -> str:
-    configured = _as_text(client.status_snapshot().get("configured_language"), "ja").strip().lower()
-    return {
-        "zh": "Chinese",
-        "cn": "Chinese",
-        "ja": "Japanese",
-        "jp": "Japanese",
-        "en": "English",
-        "ko": "Korean",
-        "auto": "Japanese",
-    }.get(configured, configured or "Japanese")
-
-
-async def _translate_tts_text(
-    llm_client: LLMClient | None,
-    text: str,
-    *,
-    target_language: str,
-    model: str | None = None,
-) -> str:
-    source = text.strip()
-    if not source:
-        return ""
-    if llm_client is None:
-        raise RuntimeError("LLM client is unavailable for TTS translation")
-
-    result = await asyncio.wait_for(
-        llm_client.complete_chat(
-            [
-                {
-                    "role": "system",
-                    "content": (
-                        f"You are a speech translation engine. Translate the entire input into natural, accurate {target_language}. "
-                        "Do not summarize or explain. Preserve text that is already in the target language. "
-                        "人名、製品名、数字、URL、コードは必要以上に変更せず、翻訳結果だけを出力してください。"
-                    ),
-                },
-                {"role": "user", "content": source},
-            ],
-            max_output_tokens=min(8192, max(512, len(source) * 2)),
-            model=model,
-            temperature=0.1,
-        ),
-        timeout=45,
-    )
-    translated = _as_text(result.get("reply") if isinstance(result, Mapping) else None).strip()
-    if not translated:
-        raise RuntimeError("TTS translation returned empty text")
-    return translated
-
-
-async def _translate_tts_text_to_japanese(
-    llm_client: LLMClient | None,
-    text: str,
-    *,
-    model: str | None = None,
-) -> str:
-    return await _translate_tts_text(
-        llm_client,
-        text,
-        target_language="Japanese",
-        model=model,
-    )
-
-
-def _as_int(value: object, default: int) -> int:
-    if not isinstance(value, (str, int, float)):
-        return default
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _optional_int(value: object) -> int | None:
-    if value is None:
-        return None
-    if not isinstance(value, (str, int, float)):
-        return None
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _optional_float(value: object) -> float | None:
-    if value is None:
-        return None
-    if not isinstance(value, (str, int, float)):
-        return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def _as_float(value: object, default: float) -> float:
-    if not isinstance(value, (str, int, float)):
-        return default
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return default
-
-
-def _as_json_dict(value: object) -> JsonDict:
-    if not isinstance(value, Mapping):
-        return {}
-    return {str(key): item for key, item in cast(Mapping[object, object], value).items()}
-
-
-def _request_option(data: JsonDict, key: str) -> object:
-    chat_options = _as_json_dict(data.get("chat_options"))
-    if key in chat_options:
-        return chat_options.get(key)
-    return data.get(key)
-
-
-def _request_prompt_profile(data: JsonDict) -> JsonDict | None:
-    profile = _as_json_dict(_request_option(data, "prompt_profile"))
-    prompt_mode = _as_text(_request_option(data, "prompt_mode")).strip()
-    profile_mode = _as_text(profile.get("mode")).strip()
-    if profile_mode not in {"auto", "work", "daily"} and prompt_mode in {"auto", "work", "daily"}:
-        profile = dict(profile)
-        profile["mode"] = prompt_mode
-    return profile or None
-
-
-def _optional_bool(value: object) -> bool | None:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        lowered = value.strip().lower()
-        if lowered in {"1", "true", "yes", "on", "enable", "enabled"}:
-            return True
-        if lowered in {"0", "false", "no", "off", "disable", "disabled"}:
-            return False
-    return None
-
-
-def _request_tts_enabled(data: JsonDict) -> bool:
-    return _optional_bool(_request_option(data, "tts_enabled")) is not False
-
-
-def _request_response_mode(data: JsonDict) -> ResponseMode:
-    return normalize_response_mode(_request_option(data, "response_mode"))
-
-
-def _prompt_mode(profile: JsonDict | None) -> str | None:
-    if not profile:
-        return None
-    mode = _as_text(profile.get("mode")).strip().lower()
-    return mode if mode in {"auto", "work", "daily"} else None
-
-
-def _as_messages(value: object) -> list[dict[str, str]]:
-    if not isinstance(value, list):
-        return []
-    messages: list[dict[str, str]] = []
-    for item in cast(list[object], value):
-        if not isinstance(item, Mapping):
-            continue
-        raw_item = cast(Mapping[object, object], item)
-        role = raw_item.get("role")
-        content = raw_item.get("content")
-        if isinstance(role, str) and isinstance(content, str):
-            messages.append({"role": role, "content": content})
-    return messages
-
-
-def _event_payload(data: object) -> JsonDict:
-    if isinstance(data, Mapping):
-        return {str(key): value for key, value in cast(Mapping[object, object], data).items()}
-    if is_dataclass(data) and not isinstance(data, type):
-        return {
-            str(key): value
-            for key, value in cast(Mapping[str, object], asdict(data)).items()
-            if value is not None
-        }
-    return {}
-
-
-def _generation_identity(generation: object | None) -> JsonDict:
-    if generation is None:
-        return {}
-    return {
-        "generation_id": _as_text(getattr(generation, "generation_id", "")),
-        "turn_id": _as_text(getattr(generation, "turn_id", "")),
-        "request_id": _as_text(getattr(generation, "request_id", "")),
-        **({"conversation_id": _as_text(getattr(generation, "conversation_id", ""))} if _as_text(getattr(generation, "conversation_id", "")) else {}),
-        **({"operation_id": _as_text(getattr(generation, "operation_id", ""))} if _as_text(getattr(generation, "operation_id", "")) else {}),
-        **({"run_id": _as_text(getattr(generation, "run_id", ""))} if _as_text(getattr(generation, "run_id", "")) else {}),
-        "step_index": max(0, _as_int(getattr(generation, "step_index", 0), 0)),
-        "interruption_epoch": _as_int(getattr(generation, "interruption_epoch", 0), 0),
-        "version": _as_int(getattr(generation, "envelope_version", 1), 1),
-    }
-
-
-def _request_identity(data: Mapping[str, object], session_id: str) -> JsonDict:
-    identity = {
-        "session_id": session_id,
-        "generation_id": _as_text(data.get("generation_id")),
-        "turn_id": _as_text(data.get("turn_id")),
-        "request_id": _as_text(data.get("request_id")),
-        "interruption_epoch": _as_int(data.get("interruption_epoch"), 0),
-        "version": _as_int(data.get("version"), 1),
-    }
-    for source_key, target_key in (("conversation_id", "conversation_id"), ("operation_id", "operation_id"), ("run_id", "run_id")):
-        value = _as_text(data.get(source_key)).strip()
-        if value:
-            identity[target_key] = value
-    step_index = data.get("step_index")
-    if isinstance(step_index, int) and step_index >= 0:
-        identity["step_index"] = step_index
-    return identity
-
-
-def _agent_result_payload(
-    envelope: object,
-    session_id: str,
-    identity: Mapping[str, object] | None = None,
-) -> JsonDict:
-    return {**_event_payload(envelope), "session_id": session_id, **(identity or {})}
-
-
-def _proactive_session_id(
-    workspace_id: str,
-    plugin_id: str,
-    caller_session_id: str,
-) -> str:
-    digest = hashlib.sha256()
-    for component in (workspace_id, plugin_id, caller_session_id):
-        encoded = component.strip().encode("utf-8")
-        digest.update(len(encoded).to_bytes(8, "big"))
-        digest.update(encoded)
-    return f"plugin:{digest.hexdigest()}"
 
 
 def _chat_task_error_message(exc: BaseException) -> str:
@@ -1129,59 +889,7 @@ class DesktopPetSocketServer:
 
     @staticmethod
     def _visible_message_metadata(action_envelope: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        if not isinstance(action_envelope, dict):
-            return [], []
-        tool_steps: list[dict[str, Any]] = []
-        memory_sources: list[dict[str, Any]] = []
-        actions = action_envelope.get("actions")
-        for action in actions if isinstance(actions, list) else []:
-            if not isinstance(action, dict) or not isinstance(action.get("payload"), list):
-                continue
-            payload = action["payload"]
-            if action.get("type") == "tool_trace":
-                raw_steps: list[Any] = []
-                for entry in payload:
-                    if not isinstance(entry, dict):
-                        continue
-                    nested_steps = entry.get("step_results")
-                    if isinstance(nested_steps, list):
-                        raw_steps.extend(nested_steps)
-                    elif entry.get("title") or entry.get("tool") or entry.get("name"):
-                        raw_steps.append(entry)
-                for index, step in enumerate(raw_steps):
-                    if not isinstance(step, dict):
-                        continue
-                    tool = str(step.get("tool") or step.get("name") or "").strip()
-                    title = str(step.get("title") or step.get("description") or tool or f"Step {index + 1}").strip()
-                    success = step.get("success")
-                    status = str(step.get("status") or ("failed" if success is False else "completed" if success is True else "recorded")).strip()
-                    error = str(step.get("error") or "").strip()
-                    tool_steps.append({
-                        "id": str(step.get("id") or step.get("step_id") or f"step-{index + 1}"),
-                        "title": title,
-                        "status": status,
-                        **({"tool": tool} if tool else {}),
-                        **({"error": error} if error else {}),
-                    })
-            elif action.get("type") == "memory_trace":
-                for source in payload:
-                    if not isinstance(source, dict):
-                        continue
-                    source_id = str(source.get("id") or "").strip()
-                    text = str(source.get("text") or "").strip()
-                    if not source_id or not text:
-                        continue
-                    layer = str(source.get("layer") or "").strip()
-                    origin = str(source.get("source") or "").strip()
-                    score = source.get("score")
-                    memory_sources.append({
-                        "id": source_id,
-                        "text": text,
-                        **({"layer": layer} if layer else {}),
-                        **({"source": origin} if origin else {}),
-                        **({"score": float(score)} if isinstance(score, (int, float)) else {}),
-                    })
-        return tool_steps, memory_sources
+        return normalize_visible_message_metadata(action_envelope)
 
     def _persist_message_metadata(self, message_id: int | None, action_envelope: dict[str, Any] | None) -> None:
         db_repo = self.runtime_context.db_repo
@@ -2729,147 +2437,7 @@ class DesktopPetSocketServer:
 
         # ─── Pet 状态 ──────────────────────────
 
-        handle_ocr_request = build_ocr_request_handler(
-            sio=self.sio,
-            ocr_client_provider=lambda: self.ocr_client,
-            max_image_bytes=MAX_OCR_IMAGE_BYTES,
-            logger=logger,
-        )
-
-        async def on_screenshot_request(sid: str, data: JsonDict) -> None:
-            logger.info("[SIO] screenshot:request from %s", sid)
-
-            image_b64 = _as_text(data.get("image"))
-            mode = (_as_text(data.get("mode"), "observe").strip().lower() or "observe")
-            request_frame_id = _as_text(data.get("frame_id")).strip()
-            correlation = {"frame_id": request_frame_id} if request_frame_id else {}
-
-            if mode == 'discard':
-                job_id = _as_text(data.get('job_id')).strip()
-                request = self._visual_capture_requests.get(job_id)
-                if request is None or not self._visual_capture_identity_matches(request, sid, data):
-                    await self.sio.emit(ScreenshotEvents.RESULT, {
-                        **correlation,
-                        'job_id': job_id,
-                        'error': 'CAPTURE_REQUEST_STALE',
-                        'message': 'Visual capture request is no longer active',
-                    }, to=sid)
-                    return
-                reason = _as_text(data.get('reason'), 'capture_discarded')
-                self._complete_visual_job(request, status='cancelled', phase='discarded', reason=reason)
-                self._resolve_visual_capture_request(sid, job_id, None)
-                await self.sio.emit(ScreenshotEvents.RESULT, {
-                    **correlation,
-                    'job_id': job_id,
-                    'request_id': request.get('request_id'),
-                    'error': 'CAPTURE_DISCARDED',
-                    'message': reason,
-                }, to=sid)
-                return
-
-            if mode == "clear":
-                self._clear_visual_context(sid)
-                await self.sio.emit(ScreenshotEvents.RESULT, {
-                    "status": "ok",
-                    "mode": "clear",
-                }, to=sid)
-                return
-
-            if await handle_ocr_request(sid, data):
-                return
-
-            if not image_b64:
-                await self.sio.emit(ScreenshotEvents.RESULT, {
-                    **correlation,
-                    "error": "NO_IMAGE",
-                    "message": "image field is required",
-                }, to=sid)
-                return
-
-            estimated_bytes = estimate_base64_decoded_bytes(image_b64)
-            if mode in _VISUAL_FRAME_MODES:
-                if estimated_bytes > _MAX_VISUAL_FRAME_BYTES:
-                    await self.sio.emit(ScreenshotEvents.RESULT, {
-                        **correlation,
-                        "error": "IMAGE_TOO_LARGE",
-                        "message": "image payload exceeds visual frame limit",
-                        "max_bytes": _MAX_VISUAL_FRAME_BYTES,
-                        "estimated_bytes": estimated_bytes,
-                    }, to=sid)
-                    return
-                job_id = _as_text(data.get('job_id')).strip()
-                pending = self._visual_capture_requests.get(job_id)
-                identity_matches = pending is not None and self._visual_capture_identity_matches(pending, sid, data)
-                if not job_id or not identity_matches:
-                    await self.sio.emit(ScreenshotEvents.RESULT, {
-                        **correlation,
-                        'job_id': job_id,
-                        'request_id': _as_text(data.get('request_id')),
-                        'error': 'CAPTURE_REQUEST_STALE',
-                        'message': 'Visual frame does not match an active capture request',
-                    }, to=sid)
-                    return
-                previous = self._latest_visual_frames.get(sid)
-                previous_job_id = _as_text(previous.get('job_id')).strip() if previous is not None else ''
-                if (
-                    previous is not None
-                    and previous_job_id in self.job_events.active_job_ids()
-                    and _as_text(previous.get('frame_id')) != request_frame_id
-                ):
-                    await self.sio.emit(ScreenshotEvents.RESULT, {
-                        'frame_id': previous.get('frame_id'),
-                        'job_id': previous.get('job_id'),
-                        'request_id': previous.get('request_id'),
-                        'error': 'FRAME_SUPERSEDED',
-                        'message': 'Visual frame was superseded by a newer explicit request',
-                    }, to=sid)
-                frame = self._record_visual_frame(sid, image_b64, data, estimated_bytes=estimated_bytes)
-                self._start_visual_job(frame)
-                self._resolve_visual_capture_request(
-                    sid,
-                    _as_text(frame.get('job_id')),
-                    _as_text(frame.get('frame_id')) or None,
-                )
-                analysis_status = "unavailable"
-                stored_frame = self._latest_visual_frames.get(sid)
-                if stored_frame is not None:
-                    explicit_vision = mode == "vision" or _optional_bool(data.get("vision_requested")) is True
-                    if not explicit_vision:
-                        analysis_status = "stored"
-                        stored_frame["analysis_status"] = analysis_status
-                        stored_frame["analysis_reason"] = "awaiting_agent_turn"
-                    elif self.vision_llm_client is not None:
-                        analysis_status = self._schedule_visual_frame_analysis(
-                            sid,
-                            dict(stored_frame),
-                            force=True,
-                            force_reason="explicit_vision_request",
-                        )
-                    else:
-                        await self._run_visual_ocr(sid, stored_frame)
-                        analysis_status = "ocr_ready" if _as_text(stored_frame.get("ocr_text")).strip() else "ocr_empty"
-                        stored_frame["analysis_reason"] = "vision_unavailable_ocr_fallback"
-                        if analysis_status == 'ocr_ready':
-                            self._complete_visual_job(stored_frame, status='completed', phase='completed')
-                    frame = dict(stored_frame)
-                frame["analysis_status"] = analysis_status
-                self.experience_metrics.record_visual_frame(
-                    analysis_status=analysis_status,
-                    analysis_reason=_as_text(frame.get("analysis_reason"), "vision_client_unavailable"),
-                    capture_reason=_as_text(frame.get("capture_reason"), "unknown"),
-                    change_score=frame.get("change_score"),
-                )
-                await self.sio.emit(ScreenshotEvents.RESULT, self._visual_result_payload(sid, frame), to=sid)
-                return
-
-            # OCR is handled by the narrow perception port above. This branch
-            # only remains as a guard for future screenshot modes.
-            await self.sio.emit(ScreenshotEvents.RESULT, {
-                **correlation,
-                "error": "UNSUPPORTED_MODE",
-                "message": f"mode '{mode}' not implemented",
-            }, to=sid)
-        self.sio.on(ScreenshotEvents.REQUEST, handler=on_screenshot_request)
+        register_screenshot_handler(self)
 
         async def on_pet_state(sid: str, data: JsonDict) -> None:
             """接收桌宠状态更新 → 广播给所有客户端"""
@@ -3258,6 +2826,7 @@ class DesktopPetSocketServer:
                             if sequence > 0 and self_server._generation_is_current(gen):
                                 await client.complete_stream(adapter, gen, sequence)
                             return
+                        target_language = "目标语言"
                         try:
                             target_language = _tts_language_name(client)
                             translated_text = await _translate_tts_text(
@@ -3270,7 +2839,7 @@ class DesktopPetSocketServer:
                             raise
                         except Exception as exc:  # noqa: BLE001 - provider translation boundary
                             logger.warning(
-                                "[%s/%s] Japanese TTS translation failed: %s",
+                                "[%s/%s] TTS translation failed: %s",
                                 session_id,
                                 gen.generation_id,
                                 exc,

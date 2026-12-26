@@ -720,6 +720,7 @@ import type { ManagedModelResourceId, ManagedResourceMetadata, ModelResourceStat
 import { DEFAULT_VAD_MIN_SILENCE_MS } from '@/../shared/runtime-defaults'
 import { findKeyboardBindingConflicts, keyboardEventToAccelerator, normalizeKeyboardAccelerator, type InputBindingSettingsPatch, type KeyboardShortcutAction, type MouseSideButton } from '@/../shared/input-bindings'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
+import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import { openOnboarding } from '@/domains/onboarding/onboardingEvents'
@@ -3709,46 +3710,44 @@ const refreshActivatedSettings = async () => {
   hydratePreservingDraft(before, loaded)
 }
 
-// Only the visible subpage starts auxiliary requests. Deduplicate overlapping
-// mount/route/activation notifications without serializing unrelated subpages.
-const sectionRequests = new Map<SettingSectionId, Promise<unknown>>()
-const refreshActiveSection = (): Promise<unknown> => {
-  const section = activeSection.value
-  if (!settings.value || settingsRequest.loading || !isSectionVisible(section)) return Promise.resolve()
-  const existing = sectionRequests.get(section)
-  if (existing) return existing
-  const request = (async () => {
-    switch (section) {
-      case 'access':
-        await refreshBackendTokenStatus()
-        break
-      case 'llm':
-        scheduleLlmModelDiscovery({ manual: false })
-        await Promise.all([refreshRuntimeApplication(), loadLlmStatus()])
-        break
-      case 'voice':
-        await Promise.all([refreshRuntimeApplication(), loadTtsStatus(), loadGenieCharacters()])
-        if (isSectionVisible('voice')) await queueTtsWarmup()
-        break
-      case 'memory':
-        await Promise.all([refreshMemoryIndexStatus(), memoryIndexWorking.value ? refreshMemoryRebuild() : undefined])
-        break
-      case 'resources':
-        await refreshResourcePanel()
-        break
-      case 'system':
-        await Promise.all([inputBindingsStore.load(), adminCollapseNames.value.includes('metadata') ? loadSettingsAdmin() : undefined])
-        break
-      case 'svc':
-      case 'runtime-guide':
-        await refreshRuntimeApplication()
-        break
-    }
-  })().catch((error) => console.info('[Settings] Section refresh unavailable:', error))
-    .finally(() => { sectionRequests.delete(section) })
-  sectionRequests.set(section, request)
-  return request
+// Only the visible subpage starts auxiliary requests. The coordinator deduplicates
+// overlapping mount, route, and activation notifications per section.
+const refreshSettingsSection = async (section: SettingSectionId): Promise<void> => {
+  switch (section) {
+    case 'access':
+      await refreshBackendTokenStatus()
+      break
+    case 'llm':
+      scheduleLlmModelDiscovery({ manual: false })
+      await Promise.all([refreshRuntimeApplication(), loadLlmStatus()])
+      break
+    case 'voice':
+      await Promise.all([refreshRuntimeApplication(), loadTtsStatus(), loadGenieCharacters()])
+      if (isSectionVisible('voice')) await queueTtsWarmup()
+      break
+    case 'memory':
+      await Promise.all([refreshMemoryIndexStatus(), memoryIndexWorking.value ? refreshMemoryRebuild() : undefined])
+      break
+    case 'resources':
+      await refreshResourcePanel()
+      break
+    case 'system':
+      await Promise.all([inputBindingsStore.load(), adminCollapseNames.value.includes('metadata') ? loadSettingsAdmin() : undefined])
+      break
+    case 'svc':
+    case 'runtime-guide':
+      await refreshRuntimeApplication()
+      break
+  }
 }
+
+const refreshActiveSection = createSectionRefreshCoordinator<SettingSectionId>({
+  getSection: () => activeSection.value,
+  isReady: () => Boolean(settings.value) && !settingsRequest.loading,
+  isVisible: isSectionVisible,
+  refreshSection: refreshSettingsSection,
+  onError: (error) => console.info('[Settings] Section refresh unavailable:', error),
+})
 
 watch(saveQueue.completion, (result) => {
   if (!result || unmounted || result.owner === saveOwner) return
