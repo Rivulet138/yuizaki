@@ -74,6 +74,7 @@ from .delete_routes import register_memory_delete_routes
 from .pipeline_routes import create_memory_pipeline_router
 from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
+from .review_routes import register_memory_review_routes
 from .schema import MemorySearchFilters
 from .vector_store import Document, MemoryType, is_memory_recallable
 
@@ -707,6 +708,23 @@ def create_memory_router(
   async def update_doc(doc_id: str, payload: MemoryDocUpdatePayload) -> dict[str, Any]:
     return await _update_doc_impl(doc_id, payload, audit_action='update')
 
+  register_memory_review_routes(
+    router,
+    state,
+    normalize_session_id=_normalize_optional_session_id,
+    require_session_id=_require_session_id,
+    validate_scope=_validate_scope,
+    resolve_request_workspace_id=_resolve_request_workspace_id,
+    run_store_call=_run_store_call,
+    ensure_doc_scope_access=_ensure_doc_scope_access,
+    record_operation=_record_operation,
+    update_doc_impl=_update_doc_impl,
+    write_memory_document=_write_memory_document,
+    doc_matches_scope=_doc_matches_scope,
+    append_audit=_append_audit,
+    serialize_mutation=_serialized_mutation,
+  )
+
   @router.post("/memory/add")
   @_serialized_mutation
   async def add_memory(payload: MemoryAddPayload) -> dict[str, Any]:
@@ -751,131 +769,6 @@ def create_memory_router(
     await _write_memory_document(document)
 
     return {"status": "ok", "id": document.id, "type": info['type'], "memory_role": info['memory_role'], "layer": info['layer'], "scope": info['scope'], "importance": info['importance'], **_write_effects(document.id)}
-
-  @router.post("/docs/{doc_id:path}/feedback")
-  @_serialized_mutation
-  async def feedback_doc(doc_id: str, payload: MemoryFeedbackPayload) -> dict[str, Any]:
-    """Record recall feedback without changing memory text or revision."""
-    documents = await _run_store_call(state.store.list_documents)
-    existing = next((doc for doc in documents if doc.id == doc_id), None)
-    if existing is None:
-      raise HTTPException(status_code=404, detail="memory document not found")
-    _ensure_doc_scope_access(existing, session_id=payload.session_id)
-    metadata = dict(existing.metadata or {})
-    summary = metadata.get('recall_feedback')
-    summary = dict(summary) if isinstance(summary, dict) else {}
-    counts = summary.get('summary') or summary.get('counts')
-    counts = dict(counts) if isinstance(counts, dict) else {}
-    counts[payload.feedback] = int(counts.get(payload.feedback, 0) or 0) + 1
-    summary['summary'] = {str(key): max(0, int(value or 0)) for key, value in counts.items()}
-    summary.pop('counts', None)
-    events = summary.get('events')
-    events = list(events) if isinstance(events, list) else []
-    events.append({'feedback': payload.feedback, 'at': datetime.now(UTC).isoformat()})
-    summary['events'] = events[-50:]
-    metadata['recall_feedback'] = summary
-    updater = getattr(state.store, 'update_metadata', None)
-    if not callable(updater):
-      raise HTTPException(status_code=501, detail='memory backend does not support metadata feedback')
-    await _run_store_call(updater, doc_id, metadata)
-    updated = Document(id=existing.id, text=existing.text, metadata=metadata)
-    await _record_operation(
-      operation='feedback',
-      document_id=doc_id,
-      document=updated,
-      previous=existing,
-      reason=f'recall_{payload.feedback}',
-      details={'feedback': payload.feedback},
-    )
-    return {'status': 'recorded', 'id': doc_id, 'feedback': payload.feedback, 'counts': summary['summary']}
-
-  @router.post("/docs/{doc_id:path}/correction")
-  @_serialized_mutation
-  async def correct_doc(doc_id: str, payload: MemoryCorrectionPayload) -> dict[str, Any]:
-    """Apply a conversational correction while retaining origin provenance and audit history."""
-    result = await _update_doc_impl(doc_id, MemoryDocUpdatePayload(
-      text=payload.text.strip(),
-      edit_reason=payload.reason or 'conversational_correction',
-      turn_id=payload.turn_id,
-      session_id=payload.session_id,
-      evidence=payload.evidence,
-      confidence=payload.confidence,
-    ), audit_action='correction')
-    result['action'] = 'correction'
-    return result
-
-  @router.post("/docs/{doc_id:path}/review")
-  @_serialized_mutation
-  async def review_doc(doc_id: str, payload: MemoryReviewPayload) -> dict[str, Any]:
-    """Approve or reject a review-only candidate without changing provenance."""
-    documents = await _run_store_call(state.store.list_documents)
-    existing = next((doc for doc in documents if doc.id == doc_id), None)
-    if existing is None:
-      raise HTTPException(status_code=404, detail="memory document not found")
-    _ensure_doc_scope_access(existing, session_id=payload.session_id)
-    metadata = dict(existing.metadata or {})
-    if not metadata.get('candidate'):
-      raise HTTPException(status_code=409, detail="memory document is not a review candidate")
-    review_status = str(metadata.get('review_status') or '').lower()
-    if metadata.get('candidate_deleted') or review_status in {'deleted', 'rejected'}:
-      detail = "deleted memory candidate cannot be reviewed" if review_status == 'deleted' or metadata.get('candidate_deleted') else "rejected memory candidate cannot be reviewed"
-      raise HTTPException(status_code=409, detail=detail)
-    now = datetime.now(UTC).isoformat()
-    metadata['review_status'] = 'approved' if payload.decision == 'approve' else 'rejected'
-    metadata['reviewed_at'] = now
-    metadata['review_reason'] = payload.reason
-    _append_audit(metadata, action=f"review_{payload.decision}", reason=payload.reason)
-    await _write_memory_document(Document(id=doc_id, text=existing.text, metadata=metadata))
-    return {'status': metadata['review_status'], 'id': doc_id}
-
-  @router.get("/candidates")
-  async def list_memory_candidates(
-    status: str | None = None,
-    scope: str | None = None,
-    workspace_id: str | None = None,
-    session_id: str | None = None,
-  ) -> dict[str, Any]:
-    """List review candidates for the active memory scope.
-
-    Candidates are separate from recallable documents. The UI must not infer
-    review state from confidence alone because low-quality active memories and
-    review-only candidates have different lifecycle rules.
-    """
-    session_id = _normalize_optional_session_id(session_id)
-    requested = str(status or 'pending').strip().lower()
-    if requested not in {'pending', 'approved', 'rejected', 'deleted', 'all'}:
-      raise HTTPException(status_code=400, detail='unsupported candidate status')
-    try:
-      resolved_scope = _validate_scope(scope) or 'workspace'
-      _require_session_id(resolved_scope, session_id)
-      resolved_workspace_id = _resolve_request_workspace_id(
-        workspace_id,
-        scope=resolved_scope,
-        default_for_workspace_scope=resolved_scope == 'workspace',
-      )
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    documents = await _run_store_call(state.store.list_documents)
-    items: list[dict[str, Any]] = []
-    for doc in documents:
-      metadata = dict(doc.metadata or {})
-      if not metadata.get('candidate'):
-        continue
-      if is_auto_admitted_candidate(metadata):
-        continue
-      review_status = str(metadata.get('review_status') or 'pending').lower()
-      if requested != 'all' and review_status != requested:
-        continue
-      if not _doc_matches_scope(
-          doc,
-          scope=resolved_scope,
-          workspace_id=resolved_workspace_id,
-          session_id=session_id,
-        ):
-          continue
-      items.append({'id': doc.id, 'text': doc.text, 'metadata': metadata})
-    return {'status': 'ok', 'candidates': items, 'count': len(items)}
 
   @router.post("/docs/{doc_id:path}/soft-forget")
   @_serialized_mutation
