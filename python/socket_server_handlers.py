@@ -7,7 +7,6 @@ import time
 import uuid
 
 from modules.agent.context import AgentRequestContext
-from modules.agent.pipeline import classify_visual_context_request
 from modules.system.memory_write_pipeline import build_user_signal_event
 from modules.tts.synthesizer import StreamingSentenceBuffer, TTSClient
 from modules.agent.response_profile import resolve_reasoning_effort, resolve_thinking_mode
@@ -39,6 +38,32 @@ JsonDict = dict[str, object]
 
 
 class SocketHandlerRegistrationMixin:
+    def _cancel_direct_tool_calls(self, sid: str, request_id: str | None = None) -> bool:
+        cancelled = False
+        for tool_sid, tool_request_id, signal in self._tool_cancellation_signals.values():
+            if tool_sid != sid or (request_id and tool_request_id != request_id):
+                continue
+            signal.set()
+            cancelled = True
+        return cancelled
+
+    def _clear_permission_requests(self, sid: str) -> None:
+        request_ids = [
+            request_id
+            for request_id, request_sid in self._permission_request_sid_map.items()
+            if request_sid == sid
+        ]
+        cancel_pending = getattr(self.policy_engine, "cancel_pending", None)
+        for request_id in request_ids:
+            if callable(cancel_pending):
+                cancel_pending(request_id)
+            self._permission_request_sid_map.pop(request_id, None)
+            self._permission_request_tool_map.pop(request_id, None)
+            self._permission_request_scope_map.pop(request_id, None)
+        for request_id, (request_sid, _ack) in list(self._permission_request_resolved_map.items()):
+            if request_sid == sid:
+                self._permission_request_resolved_map.pop(request_id, None)
+
     def _register_handlers(self):
         sio = self.sio
 

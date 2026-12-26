@@ -33,3 +33,33 @@ def build_turn_commit_fields(
     if isinstance(recovery, dict):
         fields["recovery"] = dict(recovery)
     return fields
+
+
+class SocketTurnLifecycleMixin:
+    def _active_turn_service(self):
+        """Return the turn service only while it targets the active pipeline."""
+        service = self.turn_service
+        runner = getattr(getattr(service, "ports", None), "run", None)
+        owner = getattr(runner, "__self__", None)
+        return service if service is not None and owner is self.agent_pipeline else None
+
+    def _semantic_turn_service(self):
+        service = self._active_turn_service()
+        if service is None and not self._allow_legacy_turn_pipeline:
+            raise RuntimeError("TurnService is required for semantic socket execution")
+        return service
+
+    def _bind_generation_to_sid(self, sid: str, generation: object) -> None:
+        session_id = _as_text(getattr(generation, "session_id", ""))
+        if session_id:
+            self._sid_generation_sessions.setdefault(sid, set()).add(session_id)
+
+    def _generation_is_current(self, generation: object) -> bool:
+        manager = self.generation_mgr
+        cancel_signal = getattr(generation, "cancel", None)
+        return bool(
+            manager is not None
+            and not bool(getattr(generation, "invalidated", False))
+            and not (cancel_signal is not None and bool(cancel_signal.is_set()))
+            and manager.get(_as_text(getattr(generation, "session_id", ""))) is generation
+        )

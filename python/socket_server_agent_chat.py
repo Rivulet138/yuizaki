@@ -6,13 +6,21 @@ import logging
 import uuid
 
 from modules.agent.context import AgentRequestContext
-from modules.agent.response_profile import resolve_reasoning_effort, resolve_thinking_mode
+from modules.agent.pipeline import classify_visual_context_request
+from modules.agent.response_profile import (
+    resolve_reasoning_effort,
+    resolve_thinking_mode,
+)
+from modules.system.memory_write_pipeline import build_user_signal_event
+from modules.tts.synthesizer import StreamingSentenceBuffer, TTSClient
 from socket_events import (
     SOCKET_PROTOCOL_VERSION,
     AgentEvents,
+    LLMDeltaData,
     LLMEvents,
     LLMFinalData,
     LLMRequestData,
+    PetEvents,
     SystemEvents,
     protocol_version_status,
 )
@@ -24,6 +32,7 @@ from socket_server_payloads import (
     _as_text,
     _coerce_autonomy_mode,
     _event_payload,
+    _generation_identity,
     _optional_bool,
     _optional_float,
     _prompt_mode,
@@ -33,6 +42,8 @@ from socket_server_payloads import (
     _request_response_mode,
     _request_tts_enabled,
 )
+from socket_server_voice import _translate_tts_text, _tts_language_name
+from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger("socket-server")
 JsonDict = dict[str, object]
@@ -145,7 +156,7 @@ def register_agent_chat_handler(server) -> None:
         llm_client = self.llm_client
         generation_mgr = self.generation_mgr
         if llm_client is None or generation_mgr is None:
-            await sio.emit(SystemEvents.ERROR, {
+            await self.sio.emit(SystemEvents.ERROR, {
                 "code": "AGENT_NOT_READY",
                 "message": "LLM or generation manager not initialized",
                 **request_identity,

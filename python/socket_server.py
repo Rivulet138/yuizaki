@@ -16,8 +16,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from starlette.types import ASGIApp
-
 from modules.agent import (
     AgentRuntime,
     PerceptionConsentAuthority,
@@ -69,7 +67,14 @@ from socket_server_desktop_actions import (
 )
 from socket_server_desktop_control import SocketDesktopControlMixin
 from socket_server_errors import SocketTaskErrorReportingMixin
-from socket_server_handlers import SocketHandlerRegistrationMixin
+from socket_server_handlers import (
+    SocketHandlerRegistrationMixin,
+    chat_composition,
+    memory_composition,
+    system_composition,
+    tool_composition,
+    voice_composition,
+)
 from socket_server_payloads import (
     _agent_result_payload,
     _as_int,
@@ -79,6 +84,7 @@ from socket_server_payloads import (
     _proactive_session_id,
 )
 from socket_server_perception import create_socket_perception_registry
+from socket_server_persistence import ChatPersistenceError
 from socket_server_plugin_runtime import SocketPluginRuntimeMixin
 from socket_server_proactive import dispatch_plugin_proactive_message
 from socket_server_runtime_context import (
@@ -89,9 +95,13 @@ from socket_server_schedule import build_schedule_context
 from socket_server_security import _parse_socket_allowed_origins
 from socket_server_transport import JsonDict, SocketIOAsyncServer, socketio
 from socket_server_tts import forward_tts_message, schedule_tts_for_generation
-from socket_server_turns import build_turn_commit_fields
+from socket_server_turns import SocketTurnLifecycleMixin, build_turn_commit_fields
 from socket_server_visual import VisualContextMixin
-from socket_server_voice import schedule_voice_turn_preparation
+from socket_server_voice import (
+    _translate_tts_text_to_japanese,
+    schedule_voice_turn_preparation,
+)
+from starlette.types import ASGIApp
 
 _DEFAULT_RAG_LAYERS = ['profile', 'working', 'episodic', 'relationship', 'reflective', 'semantic']
 
@@ -100,6 +110,7 @@ logger = logging.getLogger("socket-server")
 
 class DesktopPetSocketServer(
     SocketHandlerRegistrationMixin,
+    SocketTurnLifecycleMixin,
     VisualContextMixin,
     SocketPluginRuntimeMixin,
     SocketDesktopControlMixin,
@@ -210,65 +221,6 @@ class DesktopPetSocketServer(
         self.plugin_manager.set_proactive_dispatch(self._dispatch_plugin_proactive_message)
 
         self._register_handlers()
-
-    def _cancel_direct_tool_calls(self, sid: str, request_id: str | None = None) -> bool:
-        cancelled = False
-        for tool_sid, tool_request_id, signal in self._tool_cancellation_signals.values():
-            if tool_sid != sid or (request_id and tool_request_id != request_id):
-                continue
-            signal.set()
-            cancelled = True
-        return cancelled
-
-    def _clear_permission_requests(self, sid: str) -> None:
-        request_ids = [
-            request_id
-            for request_id, request_sid in self._permission_request_sid_map.items()
-            if request_sid == sid
-        ]
-        cancel_pending = getattr(self.policy_engine, "cancel_pending", None)
-        for request_id in request_ids:
-            if callable(cancel_pending):
-                cancel_pending(request_id)
-            self._permission_request_sid_map.pop(request_id, None)
-            self._permission_request_tool_map.pop(request_id, None)
-            self._permission_request_scope_map.pop(request_id, None)
-        for request_id, (request_sid, _ack) in list(self._permission_request_resolved_map.items()):
-            if request_sid == sid:
-                self._permission_request_resolved_map.pop(request_id, None)
-
-    def _active_turn_service(self):
-        """Use the shared facade only while its ports still target this pipeline.
-
-        Tests and embedding hosts historically replace ``agent_pipeline`` at runtime;
-        this guard preserves that supported seam without silently executing through a
-        stale facade bound to a different pipeline instance.
-        """
-        service = self.turn_service
-        runner = getattr(getattr(service, "ports", None), "run", None)
-        owner = getattr(runner, "__self__", None)
-        return service if service is not None and owner is self.agent_pipeline else None
-
-    def _semantic_turn_service(self):
-        service = self._active_turn_service()
-        if service is None and not self._allow_legacy_turn_pipeline:
-            raise RuntimeError("TurnService is required for semantic socket execution")
-        return service
-
-    def _bind_generation_to_sid(self, sid: str, generation: object) -> None:
-        session_id = _as_text(getattr(generation, "session_id", ""))
-        if session_id:
-            self._sid_generation_sessions.setdefault(sid, set()).add(session_id)
-
-    def _generation_is_current(self, generation: object) -> bool:
-        manager = self.generation_mgr
-        cancel_signal = getattr(generation, "cancel", None)
-        return bool(
-            manager is not None
-            and not bool(getattr(generation, "invalidated", False))
-            and not (cancel_signal is not None and bool(cancel_signal.is_set()))
-            and manager.get(_as_text(getattr(generation, "session_id", ""))) is generation
-        )
 
     @staticmethod
     def _turn_commit_fields(
