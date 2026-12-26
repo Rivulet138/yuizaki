@@ -38,6 +38,7 @@ import { mapAvatarBehaviorToPetBehavior } from "./pet-behavior-mapping";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
 import { PetGestureController } from "./pet-gesture-controller";
 import { PetAdjustmentController } from "./pet-adjustment-controller";
+import { PetPlacementPersistence } from "./pet-placement-persistence";
 import { registerPetRendererIpcListeners } from "./pet-renderer-ipc";
 import { PetModelLoadRecovery } from "./pet-model-load-recovery";
 import {
@@ -201,6 +202,7 @@ class PetRenderer {
 
 	private noticeEl: HTMLDivElement | null = null;
 	private readonly quickMenu: PetQuickMenuController;
+	private readonly placementPersistence: PetPlacementPersistence;
 	private adjustmentController: PetAdjustmentController | null = null;
 	private mousePassthrough = true;
 	private lastPassthroughSwitchAt = 0;
@@ -234,9 +236,7 @@ class PetRenderer {
 		deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
 	});
 
-	private scalePersistTimer: number | null = null;
 	private browserMode = false;
-	private positionPersistTimer: number | null = null;
 	private dragCooldownUntil = 0;
 	private interactionBounds: PetInteractionBoundsPayload | null = null;
 	private vrmRuntime: VrmRuntimeAdapterType | null = null;
@@ -281,6 +281,15 @@ class PetRenderer {
 				this.requestMousePassthrough(enabled, reason, force),
 			syncMouseCaptureFromLastPoint: (reason, force) =>
 				this.syncMouseCaptureFromLastPoint(reason, force),
+		});
+		this.placementPersistence = new PetPlacementPersistence({
+			getScale: () => this.config.scale,
+			getPosition: () =>
+				typeof this.config.positionX === "number" && typeof this.config.positionY === "number"
+					? { x: this.config.positionX, y: this.config.positionY }
+					: null,
+			saveScale: (scale) => window.live2dApi?.pet.saveScale?.(scale),
+			savePosition: (x, y) => window.live2dApi?.pet.savePosition?.(x, y),
 		});
 	}
 
@@ -1944,41 +1953,11 @@ class PetRenderer {
 	}
 
 	private schedulePersistScale(): void {
-		if (this.scalePersistTimer !== null) {
-			window.clearTimeout(this.scalePersistTimer);
-			this.scalePersistTimer = null;
-		}
-
-		this.scalePersistTimer = window.setTimeout(() => {
-			this.scalePersistTimer = null;
-			window.live2dApi?.pet.saveScale?.(this.config.scale);
-		}, 180);
+		this.placementPersistence.scheduleScale();
 	}
 
 	private schedulePersistPosition(): void {
-		if (this.positionPersistTimer !== null) {
-			window.clearTimeout(this.positionPersistTimer);
-			this.positionPersistTimer = null;
-		}
-		if (
-			typeof this.config.positionX !== "number" ||
-			typeof this.config.positionY !== "number"
-		) {
-			return;
-		}
-
-		this.positionPersistTimer = window.setTimeout(() => {
-			this.positionPersistTimer = null;
-			if (
-				typeof this.config.positionX === "number" &&
-				typeof this.config.positionY === "number"
-			) {
-				window.live2dApi?.pet.savePosition?.(
-					this.config.positionX,
-					this.config.positionY,
-				);
-			}
-		}, 180);
+		this.placementPersistence.schedulePosition();
 	}
 
 	private readonly handleWindowMouseDown = (event: MouseEvent): void => {
@@ -2402,15 +2381,7 @@ class PetRenderer {
 		this.clearPassthroughTimer();
 		this.clearDragFailsafe();
 
-		if (this.scalePersistTimer !== null) {
-			window.clearTimeout(this.scalePersistTimer);
-			this.scalePersistTimer = null;
-		}
-
-		if (this.positionPersistTimer !== null) {
-			window.clearTimeout(this.positionPersistTimer);
-			this.positionPersistTimer = null;
-		}
+		this.placementPersistence.destroy();
 
 		this.quickMenu.destroy();
 
