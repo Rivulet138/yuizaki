@@ -34,6 +34,7 @@ import type {
 import { validatePetControlDirective } from "../shared/pet-control-validator";
 import { logger } from "./logger";
 import { PetAvatarCommandController } from "./pet-avatar-command-controller";
+import { mapAvatarBehaviorToPetBehavior } from "./pet-behavior-mapping";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
 import {
 	resolveContextMenu,
@@ -821,14 +822,7 @@ class PetRenderer {
 	}
 
 	private mapAvatarBehavior(behavior: Extract<AvatarAction, { type: "behavior" }>['behavior']): PetEmbodimentBehavior {
-		switch (behavior) {
-			case "listen": return "focused";
-			case "think": return "thinking";
-			case "speak": return "speaking";
-			case "backchannel": return "curious";
-			case "react": return "reacting";
-			case "idle": return "idle";
-		}
+		return mapAvatarBehaviorToPetBehavior(behavior)
 	}
 
 	setCompanionIdleProfile(profile: PetCompanionIdleProfile): void {
