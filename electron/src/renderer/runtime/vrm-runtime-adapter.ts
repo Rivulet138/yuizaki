@@ -5,11 +5,13 @@ import {
   createAvatarCapabilityRevision,
   type AvatarAction,
   type AvatarActionExecutionResult,
+  type AvatarBehavior,
   type AvatarCapabilitySnapshot,
 } from '../../shared/avatar-command'
 import {
   PET_SCALE_DEFAULT,
   normalizePetLipSyncProfile,
+  type PetCompanionIdleProfile,
   type PetControlConfigPatch,
   type AvatarManifest,
   type PetEmotionPreset,
