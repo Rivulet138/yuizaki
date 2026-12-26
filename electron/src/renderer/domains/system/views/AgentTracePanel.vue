@@ -147,7 +147,7 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { t } from '@/i18n'
@@ -159,6 +159,7 @@ import TraceOverviewPanel from './TraceOverviewPanel.vue'
 import { useAgentTraceGroups } from '../composables/useAgentTraceGroups'
 import { runtimeStageOrder, stageLabel, useAgentTraceRuntimeProjection } from '../composables/useAgentTraceRuntimeProjection'
 import { useAgentTraceFilters } from '../composables/useAgentTraceFilters'
+import { useScheduleManagement } from '../composables/useScheduleManagement'
 import {
   companionJobDuration, companionJobEvidence, companionJobOutcome, companionJobProgress,
   companionJobResultSummary, companionJobStatusLabel, companionJobTagType, companionJobTitle,
@@ -191,6 +192,7 @@ import {
 } from '../agentTraceProjection'
 
 type TraceViewId = 'status' | 'jobs' | 'schedules' | 'traces'
+const systemDomain = useSystemDomain()
 const {
   schedules,
   agentTrace,
@@ -202,25 +204,21 @@ const {
   experienceMetricsRequest,
   createOnceScheduleRequest,
   createIntervalScheduleRequest,
-  removeScheduleRequest,
-  toggleScheduleRequest,
-  runScheduleNowRequest,
-  cancelScheduleRequest,
   loadSchedules,
-  createOnceSchedule,
-  createIntervalSchedule,
-  removeSchedule,
-  toggleSchedule,
-  runScheduleNow,
   cancelSchedule,
+  runScheduleNow,
   resolveCompanionOpportunity,
   cancelHeartbeatGoal,
   loadAgentTrace,
   loadCompanionRuntime,
   loadExperienceMetrics,
-} = useSystemDomain()
+} = systemDomain
 
-const scheduleForm = reactive({ name: '', prompt: '', run_after_seconds: 60, interval_seconds: 300 })
+const {
+  scheduleForm, removingScheduleIds, runningScheduleIds, cancellingScheduleIds,
+  isScheduleBusy, isScheduleActive, isScheduleRetryable, createScheduleLoading, scheduleMutationError,
+  submitOnceSchedule, submitIntervalSchedule, removeScheduleItem, toggleScheduleItem, runScheduleItemNow, cancelScheduleItem,
+} = useScheduleManagement(systemDomain)
 // Labels resolve at render time so a locale switch re-labels the tabs.
 const traceViews = computed<Array<{ id: TraceViewId; label: string }>>(() => [
   { id: 'status', label: t('trace.nav.status') },
@@ -229,10 +227,6 @@ const traceViews = computed<Array<{ id: TraceViewId; label: string }>>(() => [
   { id: 'traces', label: t('trace.nav.traces') },
 ])
 const activeTraceView = ref<TraceViewId>('jobs')
-const removingScheduleIds = ref(new Set<string>())
-const togglingScheduleIds = ref(new Set<string>())
-const runningScheduleIds = ref(new Set<string>())
-const cancellingScheduleIds = ref(new Set<string>())
 const cancellingJobIds = ref(new Set<string>())
 type CancellationPhase = 'waitingAck' | 'waitingTerminal' | 'unknown' | 'offline' | 'rejected' | 'notActive' | 'cancelled' | 'completed' | 'failed' | 'unknownEffect'
 const toolCancellations = ref<Record<string, { job: CompanionEventEnvelope; phase: CancellationPhase }>>({})
@@ -309,16 +303,6 @@ const removePending = (setRef: { value: Set<string> }, key: string) => {
   next.delete(key)
   setRef.value = next
 }
-
-const isScheduleBusy = (taskId: string) => (
-  removingScheduleIds.value.has(taskId)
-  || togglingScheduleIds.value.has(taskId)
-  || runningScheduleIds.value.has(taskId)
-  || cancellingScheduleIds.value.has(taskId)
-)
-
-const isScheduleActive = (status?: string | null) => status === 'queued' || status === 'running'
-const isScheduleRetryable = (status?: string | null) => Boolean(status && (status.startsWith('error:') || status.startsWith('interrupted:')))
 
 const { runtimeLoops, lastLoopStage, loopStagesDone, companionJobs, activeCompanionJobs } = useAgentTraceRuntimeProjection(agentTrace, companionRuntime)
 
@@ -557,10 +541,6 @@ const secondaryExperienceMetrics = computed(() => (
 
 const failedStepCount = computed(() => (agentTrace.value?.steps || []).filter(step => normalizeStatus(step.status) === 'error').length)
 const enabledScheduleCount = computed(() => schedules.value.filter(task => task.enabled).length)
-const createScheduleLoading = computed(() => (
-  createOnceScheduleRequest.loading
-  || createIntervalScheduleRequest.loading
-))
 const refreshLoading = computed(() => (
   schedulesRequest.loading
   || agentTraceRequest.loading
@@ -575,91 +555,6 @@ const refreshAll = async () => {
     loadCompanionRuntime(),
   ])
 }
-const scheduleMutationError = computed(() => (
-  createOnceScheduleRequest.error
-  || createIntervalScheduleRequest.error
-  || removeScheduleRequest.error
-  || toggleScheduleRequest.error
-  || runScheduleNowRequest.error
-  || cancelScheduleRequest.error
-))
-
-const submitOnceSchedule = async () => {
-  if (!scheduleForm.prompt.trim()) return
-  const result = await createOnceSchedule({ name: scheduleForm.name.trim() || 'once-task', prompt: scheduleForm.prompt.trim(), run_after_seconds: scheduleForm.run_after_seconds })
-  if (result?.ok) {
-    ElMessage.success(t('trace.message.onceCreated'))
-  }
-}
-
-const submitIntervalSchedule = async () => {
-  if (!scheduleForm.prompt.trim()) return
-  const result = await createIntervalSchedule({ name: scheduleForm.name.trim() || 'interval-task', prompt: scheduleForm.prompt.trim(), interval_seconds: scheduleForm.interval_seconds })
-  if (result?.ok) {
-    ElMessage.success(t('trace.message.intervalCreated'))
-  }
-}
-
-const removeScheduleItem = async (taskId: string) => {
-  const task = schedules.value.find((item) => item.id === taskId)
-  try {
-    await ElMessageBox.confirm(
-      t('trace.confirm.deleteBody', { name: task?.name || taskId }),
-      t('trace.confirm.deleteTitle'),
-      {
-        confirmButtonText: t('trace.confirm.deleteConfirm'),
-        cancelButtonText: t('trace.confirm.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  addPending(removingScheduleIds, taskId)
-  try {
-    const result = await removeSchedule(taskId)
-    if (result?.ok) ElMessage.success(t('trace.message.scheduleDeleted'))
-  } finally {
-    removePending(removingScheduleIds, taskId)
-  }
-}
-const toggleScheduleItem = async (taskId: string, enabled: boolean) => {
-  addPending(togglingScheduleIds, taskId)
-  try {
-    const result = await toggleSchedule(taskId, enabled)
-    if (result?.ok) {
-      ElMessage.success(enabled ? t('trace.message.scheduleEnabled') : t('trace.message.scheduleDisabled'))
-    }
-  } finally {
-    removePending(togglingScheduleIds, taskId)
-  }
-}
-const runScheduleItemNow = async (taskId: string) => {
-  addPending(runningScheduleIds, taskId)
-  try {
-    const result = await runScheduleNow(taskId)
-    if (result?.ok) {
-      ElMessage.success(t('trace.message.scheduleQueued'))
-      await loadAgentTrace()
-    }
-  } finally {
-    removePending(runningScheduleIds, taskId)
-  }
-}
-const cancelScheduleItem = async (taskId: string) => {
-  addPending(cancellingScheduleIds, taskId)
-  try {
-    const result = await cancelSchedule(taskId)
-    if (result?.ok) {
-      ElMessage.success(t('trace.message.scheduleStopped'))
-      await loadAgentTrace()
-    }
-  } finally {
-    removePending(cancellingScheduleIds, taskId)
-  }
-}
-
 watch(companionJobs, (jobs) => jobs.forEach(observeCancellationTerminal))
 
 onMounted(() => {
