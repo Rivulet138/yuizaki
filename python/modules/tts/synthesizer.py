@@ -8,18 +8,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
-import threading
 import time
 import weakref
-from collections import deque
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from modules.core.config import normalize_genie_model_dir
 from modules.core.paths import DEFAULT_AUDIO_CACHE_DIR, resolve_optional_backend_path
-from modules.system.experience_metrics import percentile
 from modules.system.voice_diagnostics import VoiceDiagnostics
+from modules.tts.latency_metrics import (
+    _CANCEL_LATENCY_SAMPLES,
+    _GENERATION_LATENCY_SAMPLES,
+    _LOAD_LATENCY_SAMPLES,
+    _READY_WAIT_LATENCY_SAMPLES,
+    _WARMUP_LATENCY_SAMPLES,
+    _latency_summary,
+    _record_latency,
+    _round_ms,
+)
 from modules.tts.capabilities import (
     TTSAlignmentMode,
     TTSOutputTransport,
@@ -52,54 +59,6 @@ GENIE_PCM_SAMPLE_WIDTH_BYTES = 2
 _GENIE_RUNTIME_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
     weakref.WeakKeyDictionary()
 )
-_LATENCY_LOCK = threading.Lock()
-_LOAD_LATENCY_SAMPLES: dict[str, deque[float]] = {
-    "total": deque(maxlen=64),
-    "queue": deque(maxlen=64),
-    "model": deque(maxlen=64),
-}
-_WARMUP_LATENCY_SAMPLES: dict[str, deque[float]] = {
-    "total": deque(maxlen=64),
-    "queue": deque(maxlen=64),
-    "inference": deque(maxlen=64),
-}
-_READY_WAIT_LATENCY_SAMPLES: dict[str, deque[float]] = {
-    "total": deque(maxlen=64),
-}
-_GENERATION_LATENCY_SAMPLES: dict[str, deque[float]] = {
-    "total": deque(maxlen=64),
-}
-_CANCEL_LATENCY_SAMPLES: dict[str, deque[float]] = {
-    "total": deque(maxlen=64),
-}
-
-
-def _record_latency(
-    target: dict[str, deque[float]],
-    **values: float | None,
-) -> None:
-    with _LATENCY_LOCK:
-        for key, value in values.items():
-            if value is not None:
-                target[key].append(value)
-
-
-def _latency_summary(
-    target: dict[str, deque[float]],
-) -> dict[str, dict[str, float | int | None]]:
-    with _LATENCY_LOCK:
-        samples = {key: list(values) for key, values in target.items()}
-    return {
-        key: {
-            "samples": len(values),
-            "latest_ms": _round_ms(values[-1]) if values else None,
-            "p50_ms": percentile(values, 0.5),
-            "p95_ms": percentile(values, 0.95),
-        }
-        for key, values in samples.items()
-    }
-
-
 def _genie_runtime_lock() -> asyncio.Lock:
     """Serialize access to Genie-TTS' process-global model, cache, and player state."""
     loop = asyncio.get_running_loop()
@@ -907,10 +866,6 @@ def _resolve_genie_character(
 
 def _task_running(task: asyncio.Task[Any] | None) -> bool:
     return task is not None and not task.done()
-
-
-def _round_ms(value: float | None) -> float | None:
-    return None if value is None else round(value, 1)
 
 
 def _test_text_for_language(language: str) -> str:
