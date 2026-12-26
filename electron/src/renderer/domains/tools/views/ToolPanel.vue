@@ -604,6 +604,7 @@ import { curatedSkillRecommendations } from '../skillRecommendations'
 import { useImportedSkills } from '../composables/useImportedSkills'
 import { useTwitchConfig } from '../composables/useTwitchConfig'
 import { useStreamControls } from '../composables/useStreamControls'
+import { useStreamExecution } from '../composables/useStreamExecution'
 import { describeFailure } from '@/shared/errors/describe-error'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
@@ -1529,153 +1530,54 @@ async function probeStream() {
   }
 }
 
-async function previewStream(kind: string, params: Record<string, unknown> = {}, loadingKey = kind) {
-  if (loadingStreamExecute.value || previewingStreamCapability.value || uncertainStreamRequest.value) return
-  previewingStreamCapability.value = loadingKey
-  streamPendingExecution.value = null
-  const generation = pageGeneration
-  try {
-    const result = await systemClient.previewStream(kind, params)
-    if (generation !== pageGeneration || !pageLifecycle.active.value) return
-    if (result.ok && result.preview?.requestId) {
-      streamSnapshot.value = { ...(streamSnapshot.value || { state: 'disconnected' }), state: 'preview', preview: result.preview }
-      streamExecution.value = null
-      streamPendingExecution.value = {
-        requestId: String(result.preview.requestId || ''),
-        action: String(result.preview.action || result.preview.kind || kind),
-        params: JSON.parse(JSON.stringify(result.preview.params || {})),
-      }
-    }
-    if (!result.ok) ElMessage.warning(result.error || t('tools.stream.previewUnavailable'))
-    else ElMessage.success(t('tools.stream.previewReady'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.previewError', { message }))
-  } finally {
-    previewingStreamCapability.value = ''
-  }
-}
-
-async function previewDraftSend(draft: StreamReplyDraft) {
-  if (!draft.reply || draft.sent || ['known_success', 'unknown_effect', 'sending'].includes(draft.sendStatus || '')) return
-  await previewStream('stream.chat_send', { text: draft.reply, draftId: draft.draftId }, `stream.chat_send:${draft.draftId}`)
-}
-
-
-async function reconcileStreamExecution() {
-  const generation = pageGeneration
-  const requestId = uncertainStreamRequest.value
-  if (!requestId || queryingStreamAction.value) return
-  queryingStreamAction.value = true
-  try {
-    const snapshot = await systemClient.streamAction(requestId)
-    if (generation !== pageGeneration || requestId !== uncertainStreamRequest.value) return
-    if (!snapshot.ok || snapshot.requestId !== requestId || typeof snapshot.terminal !== 'boolean') throw new Error(t('tools.recovery.missingStatus'))
-    uncertainStreamAction.value = snapshot
-    if (snapshot.terminal && snapshot.status === 'known_success') {
-      streamExecution.value = { ok: true, requestId, outcome: 'known_success', verificationStatus: snapshot.action?.verificationStatus }
-      uncertainStreamRequest.value = ''
-      streamPendingExecution.value = null
-      actionResult.value = t('tools.recovery.originalSucceeded', { requestId })
-    } else if (snapshot.terminal && snapshot.status === 'failed') {
-      uncertainStreamRequest.value = ''
-      streamPendingExecution.value = null
-      actionResult.value = t('tools.recovery.originalFailed', { requestId })
-    } else if (!snapshot.found) {
-      actionResult.value = t('tools.recovery.originalMissing', { requestId })
-    } else actionResult.value = t('tools.recovery.originalPending', { requestId, status: snapshot.reason === 'in_flight' ? t('tools.recovery.inFlight') : t('tools.recovery.effectsUnconfirmed') })
-    listSucceeded('actions')
-  } catch (error) { if (generation === pageGeneration) listFailed('actions', error) }
-  finally { if (generation === pageGeneration) queryingStreamAction.value = false }
-}
-
-async function takeOverStreamRecovery() {
-  if (resolvingStreamAction.value) return
-  resolvingStreamAction.value = true
-  try {
-    const result = await systemClient.setStreamTakeover(true)
-    if (!result.ok) throw new Error(result.error || t('tools.recovery.takeOverFailed'))
-    streamTakeoverEnabled.value = true
-    await Promise.allSettled([loadStream(), reconcileStreamExecution()])
-  } catch (error) { listFailed('actions', error) }
-  finally { resolvingStreamAction.value = false }
-}
-
-async function resolveUnknownStreamAction(outcome: 'known_success' | 'failed') {
-  const snapshot = uncertainStreamAction.value
-  if (resolvingStreamAction.value || !snapshot?.action || !snapshot.recovery.canResolve || !snapshot.recovery.humanTakeover) return
-  const requestId = uncertainStreamRequest.value
-  if (snapshot.requestId !== requestId) return
-  const action = snapshot.action.action
-  resolvingStreamAction.value = true
-  try {
-    try {
-      await ElMessageBox.confirm(
-        t('tools.recovery.confirmMessage', { requestId, action, outcome: outcome === 'known_success' ? t('tools.recovery.expectedSuccess') : t('tools.recovery.expectedFailure') }),
-        t('tools.recovery.confirmTitle'),
-        { type: 'warning', confirmButtonText: t('tools.recovery.confirmRecord'), cancelButtonText: t('tools.action.cancel') },
-      )
-    } catch { return }
-    if (requestId !== uncertainStreamRequest.value) return
-    const result = await systemClient.resolveStreamAction({ request_id: requestId, action, outcome, confirmed: true })
-    if (!result.ok || result.requestId !== requestId || !result.terminal || result.status !== outcome) throw new Error(t('tools.recovery.resolutionUnconfirmed'))
-    await reconcileStreamExecution()
-    await Promise.allSettled([loadStreamActions(), loadStreamDrafts()])
-    if (result.draftSyncError) listFailed('drafts', new Error(t('tools.recovery.draftSyncFailed', { error: result.draftSyncError })))
-  } catch (error) {
-    listFailed('actions', error)
-    await reconcileStreamExecution()
-  } finally { resolvingStreamAction.value = false }
-}
-
-async function confirmStreamExecution() {
-  if (loadingStreamExecute.value || uncertainStreamRequest.value) return
-  if (!streamActionsLoaded.value) { ElMessage.warning(t('tools.recovery.loadAuditFirst')); return }
-  const pending = streamPendingExecution.value
-  if (!pending?.requestId || !uiCapabilities.capability('hostHttp').available) {
-    ElMessage.warning(t('tools.stream.previewExpired'))
-    return
-  }
-  const frozen = JSON.parse(JSON.stringify(pending)) as typeof pending
-  loadingStreamExecute.value = true
-  try {
-    try {
-      await ElMessageBox.confirm(
-        t('tools.stream.confirmExecuteMessage', { action: streamActionLabel(frozen.action), risk: streamRiskLabel(streamSnapshot.value?.preview?.riskLevel) }),
-        t('tools.stream.confirmTitle'),
-        { type: 'warning', confirmButtonText: t('tools.stream.confirmExecute'), cancelButtonText: t('tools.action.cancel') },
-      )
-    } catch { return }
-    // Refresh authority after the confirmation dialog: another cached workspace may have acted.
-    await loadStreamActions()
-    if (!pageLifecycle.active.value || !streamActionsLoaded.value || uncertainStreamRequest.value) return
-    // Persist the original identity before dispatch, including navigation/reload during the request.
-    uncertainStreamRequest.value = frozen.requestId
-    try {
-      const result = await systemClient.executeStream({ ...frozen, confirmed: true })
-      if (result.requestId !== frozen.requestId) throw new Error(t('tools.recovery.requestMismatch'))
-      streamExecution.value = result
-      if (result.state && streamSnapshot.value) streamSnapshot.value = { ...streamSnapshot.value, state: result.state }
-      const terminal = result.outcome === 'known_success' || result.outcome === 'failed' || (!result.ok && result.externalSideEffects === false)
-      if (terminal && !['unknown_effect', 'sending'].includes(result.verificationStatus || '')) {
-        uncertainStreamRequest.value = ''
-        streamPendingExecution.value = null
-      }
-      actionResult.value = uncertainStreamRequest.value
-        ? t('tools.recovery.requestUnknown', { requestId: frozen.requestId })
-        : result.ok
-        ? t('tools.stream.executionDoneWith', { status: result.verificationStatus || result.outcome || t('tools.stream.submitted') })
-        : result.message || result.error || t('tools.stream.executionFailedHint')
-    } catch (error) {
-      uncertainStreamRequest.value = frozen.requestId
-      streamExecution.value = { ok: false, requestId: frozen.requestId, outcome: 'unknown_effect', externalSideEffects: true, message: describeFailure(error, t('tools.recovery.unknownFallback')) }
-      actionResult.value = t('tools.recovery.requestUnknown', { requestId: frozen.requestId })
-    }
-    // A refresh failure is displayed by its list; it never replaces the action result.
-    await Promise.allSettled([loadStream(), loadStreamEvents(), loadStreamActions(), loadStreamDraftConsumer()])
-    if (uncertainStreamRequest.value) await reconcileStreamExecution()
-  } finally { loadingStreamExecute.value = false }
-}
+const {
+  previewStream,
+  previewDraftSend,
+  reconcileStreamExecution,
+  takeOverStreamRecovery,
+  resolveUnknownStreamAction,
+  confirmStreamExecution,
+} = useStreamExecution({
+  state: {
+    actionResult,
+    snapshot: streamSnapshot,
+    execution: streamExecution,
+    pending: streamPendingExecution,
+    uncertainRequest: uncertainStreamRequest,
+    uncertainAction: uncertainStreamAction,
+    resolving: resolvingStreamAction,
+    querying: queryingStreamAction,
+    loading: loadingStreamExecute,
+    actionsLoaded: streamActionsLoaded,
+    takeoverEnabled: streamTakeoverEnabled,
+    previewing: previewingStreamCapability,
+  },
+  pageGeneration: () => pageGeneration,
+  pageIsActive: () => pageLifecycle.active.value,
+  canUseHostHttp: () => uiCapabilities.capability('hostHttp').available,
+  listSucceeded,
+  listFailed,
+  loadStream,
+  loadStreamActions,
+  loadStreamDrafts,
+  loadStreamEvents,
+  loadStreamDraftConsumer,
+  translate: t,
+  streamActionLabel,
+  streamRiskLabel,
+  confirm: async (message, title, confirmButtonText) => {
+    await ElMessageBox.confirm(
+      message,
+      title,
+      { type: 'warning', confirmButtonText, cancelButtonText: t('tools.action.cancel') },
+    )
+  },
+  notify: {
+    warning: (message) => ElMessage.warning(message),
+    success: (message) => ElMessage.success(message),
+    error: (message) => ElMessage.error(message),
+  },
+})
 
 async function refreshSnapshots() {
   await Promise.all([loadPlugins(), loadCapabilities(), loadToolTrace(), loadMcpServers(), loadStream(), loadTwitchConfigStatus(), loadStreamEvents(), loadStreamDrafts(), loadStreamActions(), loadStreamDraftConsumer()])

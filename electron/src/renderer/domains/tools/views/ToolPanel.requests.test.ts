@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { panelDeclarations } from '../tests/panel-script.mjs'
 import { useStreamControls } from '../composables/useStreamControls'
+import { useStreamExecution } from '../composables/useStreamExecution'
 
-const { obsProfiles } = vi.hoisted(() => ({ obsProfiles: vi.fn() }))
-vi.mock('@/api/client', () => ({ systemClient: { obsProfiles } }))
+const api = vi.hoisted(() => ({ obsProfiles: vi.fn(), executeStream: vi.fn(), streamAction: vi.fn() }))
+vi.mock('@/api/client', () => ({ systemClient: api }))
 
 const loaders = [
   ['loadStream', 'stream', 'loadingStream', { state: 'disconnected' }],
@@ -46,7 +47,7 @@ describe('tool list request ownership', () => {
 describe('OBS profile request ownership', () => {
   it('keeps the latest request loading state until the current response settles', async () => {
     const pending: Array<(value: unknown) => void> = []
-    obsProfiles.mockImplementation(() => new Promise(resolve => pending.push(resolve)))
+    api.obsProfiles.mockImplementation(() => new Promise(resolve => pending.push(resolve)))
     let sequence = 0
     const loading = ref(false)
     const controls = useStreamControls({
@@ -75,5 +76,35 @@ describe('OBS profile request ownership', () => {
     pending[1]!({ ok: true, profiles: [] })
     await current
     expect(loading.value).toBe(false)
+  })
+})
+
+
+describe('stream execution recovery', () => {
+  it('retains the request identity when the execute response is lost', async () => {
+    api.executeStream.mockRejectedValueOnce(new Error('connection lost'))
+    api.streamAction.mockResolvedValueOnce({
+      ok: true, requestId: 'request-1', terminal: false, found: true, reason: 'in_flight',
+    })
+    const request = ref('')
+    const execution = ref(null)
+    const controls = useStreamExecution({
+      state: {
+        actionResult: ref(''), snapshot: ref(null), execution, pending: ref({
+          requestId: 'request-1', action: 'stream.chat_send', params: { text: 'hello' },
+        }), uncertainRequest: request, uncertainAction: ref(null), resolving: ref(false), querying: ref(false),
+        loading: ref(false), actionsLoaded: ref(true), takeoverEnabled: ref(false), previewing: ref(''),
+      },
+      pageGeneration: () => 1, pageIsActive: () => true, canUseHostHttp: () => true,
+      listSucceeded: vi.fn(), listFailed: vi.fn(),
+      loadStream: vi.fn(), loadStreamActions: vi.fn(), loadStreamDrafts: vi.fn(),
+      loadStreamEvents: vi.fn(), loadStreamDraftConsumer: vi.fn(),
+      translate: (key) => key, streamActionLabel: (action) => action, streamRiskLabel: (risk) => risk || '',
+      confirm: vi.fn(), notify: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
+    })
+
+    await controls.confirmStreamExecution()
+    expect(request.value).toBe('request-1')
+    expect(execution.value).toMatchObject({ outcome: 'unknown_effect', externalSideEffects: true })
   })
 })
