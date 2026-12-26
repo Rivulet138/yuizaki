@@ -430,9 +430,38 @@ import ConnectorConfigPane from '../components/ConnectorConfigPane.vue'
 import { messageConnectorIds } from '../components/connector-pane'
 import type { ConnectorDraft, ConnectorPaneApi, MessageConnectorId } from '../components/connector-pane'
 import { usePluginDomain } from '../../plugin/composables/usePluginDomain'
-import type { ConnectorDeliveryLookup, ConnectorProbeSnapshot, ConnectorState, ConnectorStatus, MCPHistoryEntry, MCPInventoryItem, MCPServerConfigSnapshot, MCPServerPresetSnapshot, MCPServerStatusSnapshot, MessageConnectorConfigSnapshot, MessageConnectorConfigUpdate, PermissionAuditRecord, RuntimeContributionSummary } from '@/../shared/agent'
+import type { ConnectorDeliveryLookup, ConnectorStatus, MCPHistoryEntry, MCPInventoryItem, MCPServerConfigSnapshot, MCPServerPresetSnapshot, MCPServerStatusSnapshot, MessageConnectorConfigSnapshot, MessageConnectorConfigUpdate, RuntimeContributionSummary } from '@/../shared/agent'
 import type { PluginContributionSummary } from '@/../shared/plugin'
 import { countEnabledPlugins } from '../pluginStatus'
+import { createGovernancePresentation } from '../governancePresentation'
+
+
+const {
+  connectorStateLabel,
+  connectorReadinessLabel,
+  connectorDisplayName,
+  connectorTagType,
+  formatRecoveryTime,
+  connectorDeliveryStatusLabel,
+  connectorProbeStatusLabel,
+  connectorProbeTagType,
+  recentMcpHistory,
+  formatMcpTimestamp,
+  mcpHistoryTagType,
+  mcpHistoryStatusLabel,
+  formatInventoryNames,
+  transportLabel,
+  presetCategoryLabel,
+  serverTone,
+  mcpRowTagType,
+  mcpRowStatusLabel,
+  mcpEndpointLabel,
+  contributionCategoryLabel,
+  capabilityLabel,
+  riskLabel,
+  decisionLabel,
+  permissionAuditTitle,
+} = createGovernancePresentation(t)
 
 type GovernanceViewId = 'connectors' | 'mcp' | 'permissions' | 'extensions'
 
@@ -695,30 +724,6 @@ const mcpEmptyDescription = computed(() => {
   return t('governance.emptyMcpFiltered', { filter: selected?.label || t('governance.current') })
 })
 
-const connectorStateLabel = (state: ConnectorState) => {
-  const labels: Record<ConnectorState, string> = {
-    running: t('governance.state.running'),
-    disabled: t('governance.state.disabled'),
-    failure: t('governance.state.failure'),
-    uninstalled: t('governance.state.uninstalled'),
-  }
-  return labels[state]
-}
-
-const connectorReadinessLabel = (readiness: ConnectorStatus['readiness']) => {
-  if (!readiness) return t('governance.notProvided')
-  if (readiness.status === 'ready_for_staging') return readiness.requiresPublicHttps ? t('governance.readiness.publicHttps') : t('governance.readiness.bridgeReachable')
-  if (readiness.status === 'not_qualified') return readiness.reasons[0]?.detail || t('governance.readiness.notQualified')
-  return readiness.status
-}
-
-const connectorDisplayName = (connectorId: MessageConnectorId) => ({
-  telegram: 'Telegram',
-  discord: 'Discord',
-  qq: t('governance.connectorName.qq'),
-  wechat: t('governance.connectorName.wechat'),
-}[connectorId])
-
 const copyConnectorWebhookPath = async (connectorId: MessageConnectorId) => {
   const path = connectorConfigs[connectorId]?.webhookPath
   if (!path) return
@@ -731,13 +736,6 @@ const copyConnectorWebhookPath = async (connectorId: MessageConnectorId) => {
   }
 }
 
-const connectorTagType = (state: ConnectorState): 'success' | 'info' | 'warning' | 'danger' => {
-  if (state === 'running') return 'success'
-  if (state === 'failure') return 'danger'
-  if (state === 'disabled') return 'info'
-  return 'warning'
-}
-
 const connectorDeliveryRows = (connectorId: MessageConnectorId) => connectorDeliveries.value[connectorId] || []
 const connectorRecoverySnapshot = (connectorId: MessageConnectorId) => connectorRecovery.value[connectorId]
 const refreshConnectorState = async (connectorId: MessageConnectorId) => {
@@ -747,34 +745,7 @@ const refreshConnectorState = async (connectorId: MessageConnectorId) => {
     loadConnectors(),
   ])
 }
-const formatRecoveryTime = (timestamp: number | null | undefined) => {
-  if (!timestamp || !Number.isFinite(timestamp)) return t('governance.notScanned')
-  return new Date(timestamp * 1000).toLocaleString()
-}
-const connectorDeliveryStatusLabel = (status: string) => ({
-  delivered: t('governance.delivery.delivered'),
-  processing: t('governance.delivery.processing'),
-  sending: t('governance.delivery.sending'),
-  failed: t('governance.delivery.failed'),
-  unknown_effect: t('governance.delivery.unknownEffect'),
-}[status] || status)
-
 const connectorProbeSnapshot = (connectorId: MessageConnectorId) => connectorProbes.value[connectorId]
-const connectorProbeStatusLabel = (snapshot: ConnectorProbeSnapshot) => {
-  if (snapshot.status === 'reachable') return t('governance.probe.reachable')
-  if (snapshot.status === 'signature_ready') return t('governance.probe.signatureReady')
-  if (snapshot.status === 'bridge_reachable') return t('governance.probe.bridgeReachable')
-  if (snapshot.status === 'provider_rejected') return t('governance.probe.providerRejected')
-  if (snapshot.status === 'unreachable') return t('governance.probe.unreachable')
-  return snapshot.status
-}
-const connectorProbeTagType = (snapshot: ConnectorProbeSnapshot): 'success' | 'info' | 'warning' | 'danger' => {
-  if (snapshot.ok) return 'success'
-  if (snapshot.status === 'signature_ready') return 'info'
-  if (snapshot.status === 'provider_rejected') return 'warning'
-  return 'danger'
-}
-
 const cancellingEventIds = ref(new Set<string>())
 const resolvingEventIds = ref(new Set<string>())
 
@@ -979,38 +950,6 @@ const extensionHosts = computed(() => [
   },
 ])
 
-const recentMcpHistory = (history: MCPHistoryEntry[]) => [...history].reverse()
-const formatMcpTimestamp = (timestamp: string) => timestamp.replace('T', ' ').slice(0, 19)
-
-const mcpHistoryTagType = (status: string): 'success' | 'warning' | 'danger' | 'info' | 'primary' => {
-  if (status === 'ok' || status === 'enabled') return 'success'
-  if (status === 'started' || status === 'pending' || status === 'closing') return 'warning'
-  if (status === 'error' || status === 'failed') return 'danger'
-  if (status === 'disabled' || status === 'closed' || status === 'removed') return 'info'
-  return 'primary'
-}
-
-const mcpHistoryStatusLabel = (status: string) => {
-  const labels: Record<string, string> = {
-    ok: t('governance.history.ok'),
-    enabled: t('governance.history.enabled'),
-    started: t('governance.history.started'),
-    pending: t('governance.history.pending'),
-    closing: t('governance.history.closing'),
-    error: t('governance.history.error'),
-    failed: t('governance.history.failed'),
-    disabled: t('governance.history.disabled'),
-    closed: t('governance.history.closed'),
-    removed: t('governance.history.removed'),
-  }
-  return labels[status] || status
-}
-
-const formatInventoryNames = (items?: MCPInventoryItem[] | null) => {
-  if (!items?.length) return t('governance.inventoryEmpty')
-  return items.map((item) => item.description ? `${item.name}: ${item.description}` : item.name).join('\n')
-}
-
 const permissionRows = computed(() => {
   const remembered = permissions.value?.remembered || {}
   const audit = permissions.value?.audit || []
@@ -1026,47 +965,6 @@ const permissionRows = computed(() => {
   })
 })
 
-const transportLabel = (transport: string) => {
-  const labels: Record<string, string> = { http: 'HTTP', sse: 'SSE', stdio: 'STDIO', streamable_http: 'Streamable HTTP' }
-  return labels[transport] || transport.toUpperCase()
-}
-
-const presetCategoryLabel = (category: string) => {
-  const labels: Record<string, string> = {
-    companion: t('governance.preset.companion'),
-    daily: t('governance.preset.daily'),
-    diagnostics: t('governance.preset.diagnostics'),
-    browser: t('governance.preset.browser'),
-    research: t('governance.preset.research'),
-    web: t('governance.preset.web'),
-    docs: t('governance.preset.docs'),
-    code: t('governance.preset.code'),
-  }
-  return labels[category] || category
-}
-
-const serverTone = (row: MCPRow) => {
-  if (!row.enabled) return 'muted'
-  if (row.connected) return 'healthy'
-  return 'broken'
-}
-
-const mcpRowTagType = (row: MCPRow): 'success' | 'warning' | 'danger' | 'info' => {
-  if (!row.enabled) return 'info'
-  if (row.connected) return 'success'
-  if (row.inventory_error) return 'warning'
-  return 'danger'
-}
-
-const mcpRowStatusLabel = (row: MCPRow) => {
-  if (!row.enabled) return t('governance.mcpRow.disabled')
-  if (row.connected) return t('governance.mcpRow.connected')
-  if (row.inventory_error) return t('governance.inventoryError')
-  return t('governance.mcpRow.offline')
-}
-
-const mcpEndpointLabel = (row: MCPRow) => row.transport === 'stdio' ? `${row.command || 'stdio'} ${(row.args || []).join(' ')}`.trim() : row.base_url
-
 const isHttpMcpUrl = (value: string) => {
   try {
     const parsed = new URL(value)
@@ -1081,36 +979,6 @@ const canSubmitMcp = computed(() => {
   if (mcpForm.transport === 'stdio') return Boolean(mcpForm.command.trim())
   return isHttpMcpUrl(mcpForm.base_url.trim())
 })
-
-const contributionCategoryLabel = (category: ContributionCategory) => {
-  const labels: Record<ContributionCategory, string> = {
-    ui: t('governance.contribution.ui'),
-    capability: t('governance.contribution.capability'),
-    event: t('governance.contribution.event'),
-    policy: t('governance.contribution.policy'),
-  }
-  return labels[category]
-}
-
-const capabilityLabel = (type: string, kind: string) => `${type || 'tool'} / ${kind || 'tool'}`
-const riskLabel = (risk?: string | null) => risk || t('governance.riskUnknown')
-
-const decisionLabel = (decision: string) => {
-  const labels: Record<string, string> = {
-    approved: t('governance.decision.approved'),
-    allowed: t('governance.decision.approved'),
-    denied: t('governance.decision.denied'),
-    auto_allow: t('governance.decision.autoAllow'),
-    remembered_allow: t('governance.decision.rememberedAllow'),
-    remembered_deny: t('governance.decision.rememberedDeny'),
-    remembered: t('governance.decision.remembered'),
-    revoked: t('governance.decision.revoked'),
-    cleared: t('governance.decision.cleared'),
-  }
-  return labels[decision] || decision
-}
-
-const permissionAuditTitle = (item: PermissionAuditRecord) => item.capability_id || item.tool_name || item.capability_kind || t('governance.unnamedCapability')
 
 const refreshGovernance = async () => {
   await Promise.all([
