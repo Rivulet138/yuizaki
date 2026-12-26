@@ -604,6 +604,7 @@ import { useSettingsDomain } from '../composables/useSettingsDomain'
 import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
 import { useResourceProgressPolling } from '../composables/useResourceProgressPolling'
 import { useSettingsResourceActions } from '../composables/useSettingsResourceActions'
+import { useMemoryIndexRebuild } from '../composables/useMemoryIndexRebuild'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
@@ -889,15 +890,11 @@ const memoryRebuildRequest = useDomainRequest<Awaited<ReturnType<typeof memoryCl
 const memoryIndexStatus = ref<MemoryIndexStatus | null>(null)
 const memoryIndexStatusLoading = ref(false)
 const memoryIndexStatusError = ref('')
-let memoryIndexStatusSequence = 0
 const memoryRebuildJob = ref<MemoryIndexRebuildJob | null>(null)
 const memoryRebuildError = ref('')
 const memoryRebuildStarting = ref(false)
 const memoryRebuildCancelling = ref(false)
 const memoryRebuildRefreshing = ref(false)
-const memoryIndexWorking = computed(() => memoryRebuildStarting.value || Boolean(memoryRebuildJob.value && ['queued', 'running', 'cancelling'].includes(memoryRebuildJob.value.state)))
-let memoryRebuildPollTimer: ReturnType<typeof window.setTimeout> | null = null
-let memoryRebuildPollStartedAt = 0
 const rollbackSteps = ref(1)
 const deleteKey = ref('')
 const lookupKey = ref('')
@@ -1881,126 +1878,37 @@ const handleMemoryBackendChange = (value: string | number | boolean) => {
   setMemoryBackend(String(value))
 }
 
-const refreshMemoryIndexStatus = async () => {
-  const sequence = ++memoryIndexStatusSequence
-  memoryIndexStatusLoading.value = true
-  memoryIndexStatusError.value = ''
-  try {
-    const status = await memoryClient.getIndexStatus()
-    if (unmounted || sequence !== memoryIndexStatusSequence) return
-    memoryIndexStatus.value = status
-    if (status.job && !memoryRebuildJob.value) {
-      memoryRebuildPollStartedAt = Date.now()
-      applyMemoryRebuildJob(status.job, false)
-    }
-  } catch (error) {
-    if (!unmounted && sequence === memoryIndexStatusSequence) {
-      memoryIndexStatusError.value = describeFailure(error, t('settings.memory.statusFailed'))
-    }
-  } finally {
-    if (sequence === memoryIndexStatusSequence) memoryIndexStatusLoading.value = false
-  }
-}
-
-const waitForMemoryBackend = async (expectedBackend: string) => {
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (unmounted || form.memory.backend !== expectedBackend) return false
-    const status = await memoryClient.getIndexStatus()
-    if (unmounted || form.memory.backend !== expectedBackend) return false
-    memoryIndexStatus.value = status
-    if (status.backend === expectedBackend) return true
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 100))
-  }
-  return false
-}
-
-const stopMemoryRebuildPolling = () => {
-  if (memoryRebuildPollTimer !== null) window.clearTimeout(memoryRebuildPollTimer)
-  memoryRebuildPollTimer = null
-}
-
-const applyMemoryRebuildJob = (job: MemoryIndexRebuildJob, notifyCompletion = true) => {
-  const previous = memoryRebuildJob.value
-  memoryRebuildJob.value = job
-  memoryRebuildError.value = ''
-  stopMemoryRebuildPolling()
-  if (job.state === 'completed') {
-    if (notifyCompletion && (previous?.job_id !== job.job_id || previous.state !== 'completed')) {
-      ElMessage.success(t('settings.messages.memoryRebuildOk', {
-        count: Number(job.result?.indexed_count ?? job.processed_count ?? 0),
-        skipped: Number(job.result?.skipped_count ?? 0),
-      }))
-    }
-  } else if (['failed', 'interrupted'].includes(job.state)) {
-    memoryRebuildError.value = job.last_error || t('settings.messages.memoryRebuildFailed')
-  } else if (!['cancelled'].includes(job.state) && isSectionVisible('memory')) {
-    if (Date.now() - memoryRebuildPollStartedAt >= 10 * 60 * 1000) {
-      memoryRebuildError.value = t('settings.memory.rebuildPollStopped')
-    } else {
-      memoryRebuildPollTimer = window.setTimeout(() => void refreshMemoryRebuild(), 1500)
-    }
-  }
-}
-
-const refreshMemoryRebuild = async () => {
-  const jobId = memoryRebuildJob.value?.job_id
-  if (!jobId || memoryRebuildRefreshing.value || memoryRebuildCancelling.value || unmounted) return
-  stopMemoryRebuildPolling()
-  memoryRebuildRefreshing.value = true
-  try {
-    const result = await memoryClient.getIndexRebuildJob(jobId)
-    if (!unmounted && memoryRebuildJob.value?.job_id === jobId) applyMemoryRebuildJob(result.job)
-  } catch (error) {
-    if (!unmounted) memoryRebuildError.value = describeFailure(error, t('settings.messages.memoryRebuildFailed'))
-  } finally {
-    memoryRebuildRefreshing.value = false
-  }
-}
-
-const cancelMemoryRebuild = async () => {
-  const jobId = memoryRebuildJob.value?.job_id
-  if (!jobId || !memoryIndexWorking.value || memoryRebuildRefreshing.value || memoryRebuildCancelling.value || unmounted) return
-  stopMemoryRebuildPolling()
-  memoryRebuildCancelling.value = true
-  try {
-    const result = await memoryClient.cancelIndexRebuild(jobId)
-    if (!unmounted && memoryRebuildJob.value?.job_id === jobId) applyMemoryRebuildJob(result.job)
-  } catch (error) {
-    if (!unmounted) memoryRebuildError.value = describeFailure(error, t('settings.messages.memoryRebuildFailed'))
-  } finally {
-    memoryRebuildCancelling.value = false
-  }
-}
-
-const handleRebuildMemoryIndex = async () => {
-  if (memoryIndexWorking.value) return
-  if (form.memory.backend === 'inmemory') {
-    ElMessage.warning(t('settingsPanel.message.inMemoryNoIndex'))
-    return
-  }
-  memoryRebuildStarting.value = true
-  memoryRebuildError.value = ''
-  try {
-    if (!(await flushPendingSave()) || unmounted) return
-    const backend = form.memory.backend
-    if (!(await waitForMemoryBackend(backend))) {
-      memoryRebuildError.value = t('settingsPanel.message.memoryBackendSwitching')
-      return
-    }
-    const result = await memoryRebuildRequest.execute(() => memoryClient.rebuildIndex())
-    if (unmounted) return
-    if (!result) {
-      memoryRebuildError.value = memoryRebuildRequest.error || t('settings.messages.memoryRebuildFailed')
-      return
-    }
-    memoryRebuildPollStartedAt = Date.now()
-    applyMemoryRebuildJob(result.job)
-  } catch (error) {
-    if (!unmounted) memoryRebuildError.value = describeFailure(error, t('settings.messages.memoryRebuildFailed'))
-  } finally {
-    memoryRebuildStarting.value = false
-  }
-}
+const {
+  memoryIndexWorking,
+  refreshMemoryIndexStatus,
+  stopMemoryRebuildPolling,
+  applyMemoryRebuildJob,
+  refreshMemoryRebuild,
+  cancelMemoryRebuild,
+  handleRebuildMemoryIndex,
+} = useMemoryIndexRebuild({
+  state: {
+    indexStatus: memoryIndexStatus,
+    indexStatusLoading: memoryIndexStatusLoading,
+    indexStatusError: memoryIndexStatusError,
+    rebuildJob: memoryRebuildJob,
+    rebuildError: memoryRebuildError,
+    rebuildStarting: memoryRebuildStarting,
+    rebuildCancelling: memoryRebuildCancelling,
+    rebuildRefreshing: memoryRebuildRefreshing,
+  },
+  isUnmounted: () => unmounted,
+  isSectionVisible: (section) => isSectionVisible(section),
+  getBackend: () => form.memory.backend,
+  flushPendingSave: () => flushPendingSave(),
+  executeRebuild: () => memoryRebuildRequest.execute(() => memoryClient.rebuildIndex()),
+  getRebuildRequestError: () => memoryRebuildRequest.error,
+  translate: t,
+  notifySuccess: (message) => ElMessage.success(message),
+  notifyWarning: (message) => ElMessage.warning(message),
+  describeFailure,
+})
+void applyMemoryRebuildJob
 
 const handleSystemThemeChange = (value: string | number | boolean) => {
   const rawTheme = String(value || 'light')
