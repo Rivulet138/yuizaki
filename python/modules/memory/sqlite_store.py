@@ -28,17 +28,6 @@ AuthorityRevisionMismatchError = _sqlite_operation_store.AuthorityRevisionMismat
 
 logger = logging.getLogger(__name__)
 
-_APPEND_ONLY_HISTORY_LIMITS = {
-    "audit": 100,
-    "confidence_history": 50,
-    "correction_history": 25,
-}
-
-
-
-
-
-
 class SQLiteMemoryStore(SQLiteMemoryOperationMixin, VectorStore):
     """SQLite is authoritative; embeddings are a rebuildable in-process index."""
 
