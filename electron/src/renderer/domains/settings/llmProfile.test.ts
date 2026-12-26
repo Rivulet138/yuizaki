@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { defaultLlmProfile, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile } from './llmProfile'
+import { defaultLlmProfile, llmProfileNeedsApiKey, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile } from './llmProfile'
 
 describe('llm profile helpers', () => {
+  it('recognizes local and keyless providers without requiring credentials', () => {
+    expect(llmProfileNeedsApiKey({ provider: 'ollama', base_url: 'http://localhost:11434/v1' })).toBe(false)
+    expect(llmProfileNeedsApiKey({ provider: 'custom', base_url: 'http://localhost:11434/v1' })).toBe(false)
+    expect(llmProfileNeedsApiKey({ provider: 'custom', base_url: 'https://api.example.com/v1' })).toBe(true)
+  })
+
   it('normalizes provider aliases and local keyless profiles', () => {
     expect(normalizeLlmProviderValue('openai')).toBe('chatgpt')
     expect(normalizeLlmProviderValue(undefined, 'http://localhost:11434/v1')).toBe('ollama')

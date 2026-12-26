@@ -736,7 +736,7 @@ import SettingsResourcesSection from '../components/SettingsResourcesSection.vue
 import { isGpt61SolModel, isLocalLlmEndpoint, migrateLegacyLlmDefaults, normalizeOpenAiBaseUrl, shouldAutoDiscoverLlmModels } from '../llmDiscovery'
 import { LLM_PROVIDER_BASE_URLS, choosePreferredLlmModel, getLlmProviderOptions, inferLlmProviderPreset } from '../llmProviders'
 import type { LlmProviderPreset } from '../llmProviders'
-import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
+import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmProfileNeedsApiKey, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
 import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '../resourceStatus'
 import { formatResourceDownloadBytes, formatStorageBytes, storageCategoryLabel } from '../resourcePresentation'
 import { describeFailure } from '@/shared/errors/describe-error'
@@ -791,9 +791,6 @@ type TtsProfile = {
 }
 type TtsProfileField = keyof TtsProfile
 
-const llmProfileNeedsApiKey = (profile: Pick<LlmProfile, 'provider' | 'base_url'>): boolean => {
-  return !KEYLESS_LLM_PROVIDERS.has(profile.provider) && !isLocalLlmEndpoint(normalizeOpenAiBaseUrl(profile.base_url))
-}
 const TTS_PROVIDER: TtsProviderPreset = 'genie-tts'
 
 const {

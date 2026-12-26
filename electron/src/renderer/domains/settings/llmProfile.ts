@@ -1,5 +1,5 @@
 import { DEFAULT_LLM_CONTEXT_MAX_TOKENS, DEFAULT_LLM_FREQUENCY_PENALTY, DEFAULT_LLM_MAX_OUTPUT_TOKENS, DEFAULT_LLM_MIN_P, DEFAULT_LLM_PRESENCE_PENALTY, DEFAULT_LLM_REPETITION_PENALTY, DEFAULT_LLM_TEMPERATURE, DEFAULT_LLM_TIMEOUT_SECONDS, DEFAULT_LLM_TOP_K, DEFAULT_LLM_TOP_P } from '@/../shared/runtime-defaults'
-import { normalizeOpenAiBaseUrl } from './llmDiscovery'
+import { isLocalLlmEndpoint, normalizeOpenAiBaseUrl } from './llmDiscovery'
 import { LLM_PROVIDER_BASE_URLS, inferLlmProviderPreset, type LlmProviderPreset } from './llmProviders'
 
 export type LlmProfile = {
@@ -20,6 +20,10 @@ export type LlmProfile = {
 }
 
 export const KEYLESS_LLM_PROVIDERS = new Set<LlmProviderPreset>(['ollama', 'lmstudio'])
+
+export const llmProfileNeedsApiKey = (profile: Pick<LlmProfile, 'provider' | 'base_url'>): boolean => (
+  !KEYLESS_LLM_PROVIDERS.has(profile.provider) && !isLocalLlmEndpoint(normalizeOpenAiBaseUrl(profile.base_url))
+)
 
 const numberValue = (value: unknown, fallback: number): number => {
   const next = Number(value)
