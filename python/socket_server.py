@@ -62,6 +62,10 @@ from socket_server_avatar import SocketAvatarCommandBuilder
 from socket_server_security import _parse_socket_allowed_origins
 from socket_server_voice import _translate_tts_text_to_japanese, schedule_voice_turn_preparation
 from socket_server_tts import GenerationTTSMessageAdapter, TranslatedGeneration
+from socket_server_desktop_actions import (
+    desktop_action_status, disable_desktop_actions, discover_desktop_actions, enable_desktop_actions,
+    emergency_stop_desktop_actions, grant_desktop_app, heartbeat_desktop_actions, rearm_desktop_actions,
+)
 from socket_server_payloads import (
     _agent_result_payload, _as_int, _as_text, _event_payload, _generation_identity,
     _optional_int, _proactive_session_id,
@@ -382,37 +386,23 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         }
 
     def desktop_action_status(self) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.status())
+        return desktop_action_status(self.runtime)
 
     def enable_desktop_actions(self, *, lease_ttl_seconds: float = 5.0) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.set_enabled(True, lease_ttl_seconds=lease_ttl_seconds))
+        return enable_desktop_actions(self.runtime, lease_ttl_seconds=lease_ttl_seconds)
 
     def disable_desktop_actions(self) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.set_enabled(False))
+        return disable_desktop_actions(self.runtime)
 
     def rearm_desktop_actions(self, *, lease_ttl_seconds: float = 5.0) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.rearm(lease_ttl_seconds=lease_ttl_seconds))
+        return rearm_desktop_actions(self.runtime, lease_ttl_seconds=lease_ttl_seconds)
 
     def heartbeat_desktop_actions(self, *, lease_epoch: int, lease_ttl_seconds: float = 5.0) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.heartbeat(
+        return heartbeat_desktop_actions(
+            self.runtime,
             lease_epoch=lease_epoch,
             lease_ttl_seconds=lease_ttl_seconds,
-        ))
+        )
 
     def discover_desktop_actions(
         self,
@@ -420,13 +410,11 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         ttl_seconds: float = 15.0,
         identity_secret: str | None = None,
     ) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.host_discover(
+        return discover_desktop_actions(
+            self.runtime,
             ttl_seconds=ttl_seconds,
             identity_secret=identity_secret,
-        ))
+        )
 
     def grant_desktop_app(
         self,
@@ -436,21 +424,16 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         allowed_actions: list[str],
         ttl_seconds: float = 30.0,
     ) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.grant_app(
+        return grant_desktop_app(
+            self.runtime,
             app_id=app_id,
             discovery_revision=discovery_revision,
             allowed_actions=allowed_actions,
             ttl_seconds=ttl_seconds,
-        ))
+        )
 
     def emergency_stop_desktop_actions(self) -> JsonDict:
-        controller = getattr(self.runtime, "desktop_action_controller", None)
-        if controller is None:
-            raise RuntimeError("desktop action controller unavailable")
-        return cast(JsonDict, controller.emergency_stop())
+        return emergency_stop_desktop_actions(self.runtime)
 
     def emergency_stop_computer_use(self) -> JsonDict:
         targets = set(self.sessions)

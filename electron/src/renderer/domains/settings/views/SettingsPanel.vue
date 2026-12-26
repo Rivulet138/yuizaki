@@ -710,7 +710,7 @@ import {
   DEFAULT_LLM_TIMEOUT_SECONDS,
   DEFAULT_QDRANT_DOCKER_IMAGE,
 } from '@/../shared/runtime-defaults'
-import { normalizeGenerationValue, resolveGenerationCapabilities, type GenerationParameter } from '@/../shared/llm-generation-parameters'
+import { resolveGenerationCapabilities } from '@/../shared/llm-generation-parameters'
 import { useInputBindingsStore } from '@/state/inputBindingsStore'
 import { settingsClient, type BackendTokenMutationResponse, type BackendTokenStatusResponse, type GenieCharacterResource, type GenieCharacterResourcesResponse, type LocalRuntimeCandidate, type LocalRuntimeDiscoveryResponse, type TtsRuntimeStatusResponse, type SettingsMutationResponse, type SettingsResponse } from '@/api/clients/settings-client'
 import { resourceClient } from '@/api/clients/resource-client'
@@ -733,7 +733,7 @@ import SettingsSvcSection, { type SvcSettings } from '../components/SettingsSvcS
 import SettingsDesktopInputSection from '../components/SettingsDesktopInputSection.vue'
 import SettingsInterfaceSection from '../components/SettingsInterfaceSection.vue'
 import SettingsResourcesSection from '../components/SettingsResourcesSection.vue'
-import { isGpt61SolModel, isLocalLlmEndpoint, migrateLegacyLlmDefaults, normalizeOpenAiBaseUrl, shouldAutoDiscoverLlmModels } from '../llmDiscovery'
+import { isLocalLlmEndpoint, migrateLegacyLlmDefaults, normalizeOpenAiBaseUrl, shouldAutoDiscoverLlmModels } from '../llmDiscovery'
 import { LLM_PROVIDER_BASE_URLS, choosePreferredLlmModel, getLlmProviderOptions, inferLlmProviderPreset } from '../llmProviders'
 import type { LlmProviderPreset } from '../llmProviders'
 import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmProfileNeedsApiKey, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
@@ -741,6 +741,7 @@ import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '
 import { formatResourceDownloadBytes, formatStorageBytes, storageCategoryLabel } from '../resourcePresentation'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
+import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
 
 type SaveTimeout = ReturnType<typeof window.setTimeout>
 type SettingSectionId = 'access' | 'llm' | 'voice' | 'asr' | 'memory' | 'summary' | 'svc' | 'resources' | 'system' | 'runtime-guide'
@@ -1028,13 +1029,11 @@ const localDiscoveryRequest = useDomainRequest<LocalRuntimeDiscoveryResponse>()
 const svcTestResult = ref<{ ok: boolean; message?: string } | null>(null)
 const llmProviderPreset = ref<LlmProviderPreset>('custom')
 const llmGenerationCapabilities = computed(() => resolveGenerationCapabilities(llmProviderPreset.value, form.llm.model))
-const llmParameterValue = (parameter: GenerationParameter) => {
-  const value = form.llm[parameter]
-  const bounds = llmGenerationCapabilities.value.parameters[parameter]
-  return bounds && !(parameter === 'top_k' && value === 0) ? normalizeGenerationValue(value, bounds) : value
-}
-const updateLlmParameter = (parameter: GenerationParameter, value: unknown) => {
-  if (typeof value === 'number' && Number.isFinite(value)) form.llm[parameter] = value
+const llmParameterValue = (parameter: Parameters<typeof readLlmGenerationParameter>[2]) => (
+  readLlmGenerationParameter(form.llm, llmGenerationCapabilities.value, parameter)
+)
+const updateLlmParameter = (parameter: Parameters<typeof updateLlmGenerationParameter>[1], value: unknown) => {
+  updateLlmGenerationParameter(form.llm, parameter, value)
 }
 
 const llmProfiles = reactive<LlmProfiles>({})
@@ -1391,25 +1390,7 @@ const saveActiveLlmPatch = (patch: SettingsPatch) => {
 }
 
 const applyRecommendedLlmSettings = () => {
-  const isGpt61Sol = isGpt61SolModel(form.llm.model)
-  const numericDefaults: Record<GenerationParameter, number> = {
-    temperature: DEFAULT_LLM_TEMPERATURE,
-    top_p: DEFAULT_LLM_TOP_P,
-    top_k: DEFAULT_LLM_TOP_K,
-    min_p: DEFAULT_LLM_MIN_P,
-    frequency_penalty: DEFAULT_LLM_FREQUENCY_PENALTY,
-    presence_penalty: DEFAULT_LLM_PRESENCE_PENALTY,
-    repetition_penalty: DEFAULT_LLM_REPETITION_PENALTY,
-  }
-  const recommended: Partial<Record<GenerationParameter, number>> & Pick<LlmProfile, 'timeout' | 'context_max_tokens' | 'default_max_output_tokens'> = {
-    timeout: DEFAULT_LLM_TIMEOUT_SECONDS,
-    context_max_tokens: isGpt61Sol ? 500_000 : DEFAULT_LLM_CONTEXT_MAX_TOKENS,
-    default_max_output_tokens: isGpt61Sol ? 16_384 : DEFAULT_LLM_MAX_OUTPUT_TOKENS,
-  }
-  for (const parameter of Object.keys(numericDefaults) as GenerationParameter[]) {
-    const bounds = llmGenerationCapabilities.value.parameters[parameter]
-    if (bounds) recommended[parameter] = parameter === 'top_k' ? 0 : normalizeGenerationValue(numericDefaults[parameter], bounds)
-  }
+  const recommended = buildRecommendedLlmSettings(llmGenerationCapabilities.value, form.llm.model)
   Object.assign(form.llm, recommended)
   saveActiveLlmPatch(recommended)
 }
