@@ -71,6 +71,7 @@ from socket_server_payloads import (
     _optional_int, _proactive_session_id,
 )
 from socket_server_handlers import SocketHandlerRegistrationMixin
+from socket_server_plugin_runtime import SocketPluginRuntimeMixin
 from socket_server_proactive import dispatch_plugin_proactive_message
 from socket_server_tts import forward_tts_message
 from socket_server_turns import build_turn_commit_fields
@@ -202,7 +203,7 @@ class SocketRuntimeContext:
     active_workspace_provider: ActiveWorkspaceProvider | None = None
 
 
-class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin):
+class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin, SocketPluginRuntimeMixin):
     """
     Socket.IO 服务器
     - 管理客户端连接会话
@@ -899,55 +900,6 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
             "session_id": session_id,
             **_generation_identity(generation),
         }, to=sid)
-
-    def _schedule_socket_tool_bridge_refresh(self) -> None:
-        task = self._plugin_refresh_task
-        if task is not None and not task.done():
-            return
-        self._plugin_refresh_task = asyncio.create_task(
-            self._refresh_socket_tool_bridge(),
-            name="socket-tool-bridge-refresh",
-        )
-        self._plugin_refresh_task.add_done_callback(self._log_socket_tool_bridge_refresh_failure)
-
-    def _log_socket_tool_bridge_refresh_failure(self, task: asyncio.Task[None]) -> None:
-        try:
-            task.result()
-        except asyncio.CancelledError:
-            return
-        except Exception:
-            logger.exception("[SIO] socket tool bridge refresh task failed")
-
-    async def ensure_plugins_loaded(self) -> None:
-        """Load agent plugins once, regardless of transport or client presence.
-
-        The socket bridge refresh used to be the only trigger, so HTTP-only
-        callers (``/v1/chat/completions``) ran without plugin tools and a
-        headless client could never reach them. Loading here keeps the plugin
-        set identical for every transport. It is idempotent, and it leaves MCP
-        status refresh and scheduler start-up to their original owners.
-        """
-        async with self._plugin_init_lock:
-            if self._plugins_initialized:
-                return
-            await self.plugin_manager.discover_and_load(self.tool_registry)
-            self._plugins_initialized = True
-
-    async def _refresh_socket_tool_bridge(self) -> None:
-        async with self._plugin_init_lock:
-            try:
-                await self.mcp_manager.refresh_status()
-                snapshot = await fetch_plugin_snapshot()
-                register_plugin_tools(self.tool_registry, snapshot)
-            except Exception as exc:
-                logger.debug("[SIO] plugin tool bridge refresh failed: %s", exc)
-
-            if not self._plugins_initialized:
-                await self.plugin_manager.discover_and_load(self.tool_registry)
-                self._plugins_initialized = True
-            # The scheduler is idempotent and must start even when plugins were
-            # already loaded during startup.
-            await self.scheduler.start()
 
     async def _dispatch_plugin_proactive_message(
         self,
