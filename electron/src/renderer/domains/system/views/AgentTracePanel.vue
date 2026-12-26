@@ -157,6 +157,7 @@ import CompanionJobsPanel from './CompanionJobsPanel.vue'
 import TraceRunListPanel from './TraceRunListPanel.vue'
 import TraceOverviewPanel from './TraceOverviewPanel.vue'
 import { useAgentTraceGroups } from '../composables/useAgentTraceGroups'
+import { useAgentTraceFilters } from '../composables/useAgentTraceFilters'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
 import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
@@ -179,14 +180,10 @@ import {
   formatDateTime,
   formatStepCondition,
   formatTime,
-  groupSearchText,
   normalizeStatus,
   statusLabel,
   statusTagType,
-  traceGroupCount,
-  type StatusFilter,
   type TagType,
-  type TraceFilter,
 } from '../agentTraceProjection'
 
 type TraceViewId = 'status' | 'jobs' | 'schedules' | 'traces'
@@ -228,10 +225,6 @@ const traceViews = computed<Array<{ id: TraceViewId; label: string }>>(() => [
   { id: 'traces', label: t('trace.nav.traces') },
 ])
 const activeTraceView = ref<TraceViewId>('jobs')
-const traceSearch = ref('')
-const traceFilter = ref<TraceFilter>('all')
-const statusFilter = ref<StatusFilter>('all')
-const selectedTraceId = ref('')
 const removingScheduleIds = ref(new Set<string>())
 const togglingScheduleIds = ref(new Set<string>())
 const runningScheduleIds = ref(new Set<string>())
@@ -615,27 +608,7 @@ const cancelCompanionJob = async (job: CompanionEventEnvelope) => {
 }
 const { unlinkedTraceCount, traceGroups } = useAgentTraceGroups(agentTrace)
 
-const filteredTraceGroups = computed(() => {
-  const query = traceSearch.value.trim().toLowerCase()
-  return traceGroups.value.filter((group) => {
-    if (traceFilter.value !== 'all' && traceGroupCount(group, traceFilter.value) <= 0) return false
-    if (statusFilter.value !== 'all' && normalizeStatus(group.status) !== statusFilter.value) return false
-    if (!query) return true
-    return groupSearchText(group).includes(query)
-  })
-})
-
-const selectedTrace = computed(() => {
-  const selected = filteredTraceGroups.value.find(group => group.requestId === selectedTraceId.value)
-  return selected ?? filteredTraceGroups.value[0] ?? null
-})
-
-const activeTraceFilterLabel = computed(() => {
-  const typeLabel: Record<TraceFilter, string> = { all: t('trace.filterSummary.all'), planner: t('trace.filterSummary.planner'), steps: t('trace.filterSummary.steps'), scheduler: t('trace.filterSummary.scheduler'), runtime_loop: t('trace.filterSummary.runtimeLoop') }
-  const statusLabelText: Record<StatusFilter, string> = { all: t('trace.filter.statusAll'), ok: t('trace.filter.statusOk'), error: t('trace.status.failed'), partial: t('trace.filter.statusPartial') }
-  const search = traceSearch.value.trim()
-  return `${typeLabel[traceFilter.value]} · ${statusLabelText[statusFilter.value]}${search ? ` · ${t('trace.filterSummary.search', { query: search })}` : ''}`
-})
+const { traceSearch, traceFilter, statusFilter, selectedTraceId, filteredTraceGroups, selectedTrace, activeTraceFilterLabel } = useAgentTraceFilters(traceGroups)
 
 const traceMetrics = computed(() => [
   { label: t('trace.metric.runs'), value: traceGroups.value.length, desc: t('trace.metric.matched', { count: filteredTraceGroups.value.length }), tone: 'blue' as const },
