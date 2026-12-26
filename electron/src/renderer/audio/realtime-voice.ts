@@ -1,6 +1,7 @@
 import { API_ORIGIN, requestJson } from '@/api/clients/http-client'
 import type { CompanionEventEnvelope, CompanionJobStatus } from '@/../shared/companion-event'
 import type { PetControlContextPayload } from '@/../shared/types'
+import { RealtimeOutputAudioController } from './realtime-output-audio'
 
 export type RealtimeVoiceStatus =
   | 'idle'
@@ -149,9 +150,6 @@ const CONTINUOUS_BARGE_IN_CONFIRM_MS = 160
 const ICE_GATHER_TIMEOUT_MS = 2_000
 const DISCONNECT_GRACE_MS = 5_000
 const MAX_REUSABLE_SESSION_MS = 55 * 60 * 1_000
-const OUTPUT_ANALYSIS_INTERVAL_MS = 33
-const OUTPUT_ANALYSIS_KEEPALIVE_MS = 120
-const OUTPUT_ANALYSIS_FFT_SIZE = 256
 const REALTIME_AGENT_TOOL_NAME = 'delegate_to_agent'
 const REALTIME_AGENT_TIMEOUT_MS = 120_000
 const MAX_COMPLETED_TOOL_CALL_IDS = 128
@@ -223,16 +221,13 @@ export class RealtimeVoiceSession {
   private dataChannel: RTCDataChannel | null = null
   private mediaStream: MediaStream | null = null
   private audioElement: HTMLAudioElement | null = null
-  private outputAudioContext: AudioContext | null = null
-  private outputAudioSource: MediaStreamAudioSourceNode | null = null
-  private outputAnalyser: AnalyserNode | null = null
-  private outputSamples: Float32Array<ArrayBuffer> | null = null
-  private outputAnalysisFrame: number | null = null
-  private outputLipSyncActive = false
-  private outputLevelReportedAt = 0
-  private outputLevelReported = 0
-  private outputSampledAt = 0
-  private playbackRecoveryInFlight = false
+  private readonly outputAudio = new RealtimeOutputAudioController({
+    currentScope: () => this.currentScope(),
+    currentOperationEpoch: () => this.operationEpoch,
+    emitLipSyncLevel: (payload) => this.emit('lip-sync-level', payload),
+    emitPlaybackEnd: () => this.emit('playback-end', {}),
+    emitPlaybackRecovery: (payload) => this.emit('playback-recovery', payload),
+  })
   private connectionPromise: Promise<void> | null = null
   private listeners = new Map<keyof RealtimeVoiceEventMap, Set<(payload: never) => void>>()
   private pressStartedAt: number | null = null
@@ -381,7 +376,7 @@ export class RealtimeVoiceSession {
 
   async startPushToTalk(options: RealtimeVoiceSessionOptions): Promise<void> {
     await this.connect(options)
-    void this.outputAudioContext?.resume().catch(() => undefined)
+    this.outputAudio.resume()
     if (this.responseActive) {
       this.interrupt()
     }
@@ -484,7 +479,7 @@ export class RealtimeVoiceSession {
     this.responseActive = false
     this.audioElement?.pause()
     this.emit('playback-stop', { ...this.currentScope(), elapsedMs: Math.max(0, performance.now() - this.interruptStartedAt) })
-    this.stopOutputLipSync()
+    this.outputAudio.stop()
     this.setStatus('interrupting')
     this.interruptAckTimer = window.setTimeout(() => {
       this.interruptAckTimer = null
@@ -545,7 +540,7 @@ export class RealtimeVoiceSession {
     peer.ontrack = (event) => {
       const remoteStream = event.streams[0] ?? new MediaStream([event.track])
       audioElement.srcObject = remoteStream
-      this.attachOutputAnalysis(remoteStream)
+      this.outputAudio.attach(remoteStream)
       void audioElement.play().catch(() => undefined)
     }
     peer.onconnectionstatechange = () => {
@@ -630,7 +625,7 @@ export class RealtimeVoiceSession {
     const type = readString(event.type)
     if (this.voiceMode === 'continuous' && type === 'input_audio_buffer.speech_started') {
       const startedAt = performance.now()
-      if (this.responseActive || this.outputLipSyncActive) {
+      if (this.responseActive || this.outputAudio.isActive) {
         this.startBargeInCandidate(startedAt)
         return
       } else if (this.responseDone || this.currentTurnCancelled) {
@@ -738,19 +733,19 @@ export class RealtimeVoiceSession {
     }
     if (type === 'response.output_audio.delta' && !this.playbackReported) {
       if (this.currentTurnCancelled || !this.matchesCurrentResponse(event)) return
-      this.startOutputLipSync()
+      this.outputAudio.start(this.audioElement)
       this.reportPlaybackStart()
       return
     }
     if (type === 'output_audio_buffer.started') {
       if (this.currentTurnCancelled || !this.matchesCurrentResponse(event)) return
-      this.startOutputLipSync()
+      this.outputAudio.start(this.audioElement)
       this.reportPlaybackStart()
       return
     }
     if (type === 'output_audio_buffer.stopped') {
       if (!this.matchesCurrentResponse(event)) return
-      this.stopOutputLipSync()
+      this.outputAudio.stop()
       return
     }
     if (type === 'response.done') {
@@ -767,7 +762,7 @@ export class RealtimeVoiceSession {
       return
     }
     if (type === 'output_audio_buffer.cleared' && this.interruptStartedAt !== null) {
-      this.stopOutputLipSync()
+      this.outputAudio.stop()
       this.acknowledgeInterrupt()
       return
     }
@@ -1011,148 +1006,6 @@ export class RealtimeVoiceSession {
     if (elapsedMs !== null) this.emit('playback-start', { ...this.currentScope(), elapsedMs })
   }
 
-  private attachOutputAnalysis(stream: MediaStream): void {
-    this.disposeOutputAnalysis()
-    if (typeof window.AudioContext !== 'function') return
-    try {
-      const context = new AudioContext({ latencyHint: 'interactive' })
-      const source = context.createMediaStreamSource(stream)
-      const analyser = context.createAnalyser()
-      analyser.fftSize = OUTPUT_ANALYSIS_FFT_SIZE
-      source.connect(analyser)
-      this.outputAudioContext = context
-      this.outputAudioSource = source
-      this.outputAnalyser = analyser
-      this.outputSamples = new Float32Array(analyser.fftSize)
-    } catch (error) {
-      console.debug('[RealtimeVoice] output audio analysis unavailable:', error)
-      this.disposeOutputAnalysis()
-    }
-  }
-
-  private startOutputLipSync(): void {
-    const audioElement = this.audioElement
-    if (audioElement) {
-      void audioElement.play().catch(() => this.recoverPlayback(audioElement))
-    } else {
-      this.emit('playback-recovery', {
-        ...this.currentScope(),
-        elapsedMs: 0,
-        ok: false,
-        recovered: false,
-        recoveryLatencyMs: 0,
-        playbackUnderruns: 1,
-      })
-    }
-    void this.outputAudioContext?.resume().catch(() => undefined)
-    if (this.outputLipSyncActive) return
-    this.outputLipSyncActive = true
-    this.outputLevelReported = 0
-    this.outputLevelReportedAt = performance.now()
-    this.outputSampledAt = this.outputLevelReportedAt - OUTPUT_ANALYSIS_INTERVAL_MS
-    this.emit('lip-sync-level', { level: 0, active: true })
-    this.scheduleOutputAnalysis()
-  }
-
-  private async recoverPlayback(audioElement: HTMLAudioElement): Promise<void> {
-    if (this.playbackRecoveryInFlight) return
-    this.playbackRecoveryInFlight = true
-    const startedAt = performance.now()
-    const epoch = this.operationEpoch
-    try {
-      audioElement.pause()
-      await audioElement.play()
-      if (epoch !== this.operationEpoch) return
-      const recoveryLatencyMs = Math.max(0, performance.now() - startedAt)
-      this.emit('playback-recovery', {
-        ...this.currentScope(),
-        elapsedMs: recoveryLatencyMs,
-        ok: true,
-        recovered: true,
-        recoveryLatencyMs,
-        playbackUnderruns: 1,
-      })
-    } catch {
-      if (epoch !== this.operationEpoch) return
-      const recoveryLatencyMs = Math.max(0, performance.now() - startedAt)
-      this.emit('playback-recovery', {
-        ...this.currentScope(),
-        elapsedMs: recoveryLatencyMs,
-        ok: false,
-        recovered: false,
-        recoveryLatencyMs,
-        playbackUnderruns: 1,
-      })
-    } finally {
-      this.playbackRecoveryInFlight = false
-    }
-  }
-
-  private stopOutputLipSync(): void {
-    if (this.outputAnalysisFrame !== null) {
-      window.cancelAnimationFrame(this.outputAnalysisFrame)
-      this.outputAnalysisFrame = null
-    }
-    if (!this.outputLipSyncActive) return
-    this.outputLipSyncActive = false
-    this.outputLevelReported = 0
-    this.outputSampledAt = 0
-    this.emit('lip-sync-level', { level: 0, active: false })
-    this.emit('playback-end', {})
-  }
-
-  private scheduleOutputAnalysis(): void {
-    if (!this.outputLipSyncActive || this.outputAnalysisFrame !== null) return
-    this.outputAnalysisFrame = window.requestAnimationFrame(() => {
-      this.outputAnalysisFrame = null
-      this.sampleOutputLevel()
-      this.scheduleOutputAnalysis()
-    })
-  }
-
-  private sampleOutputLevel(): void {
-    if (!this.outputLipSyncActive) return
-    const now = performance.now()
-    if (now - this.outputSampledAt < OUTPUT_ANALYSIS_INTERVAL_MS) return
-    this.outputSampledAt = now
-    const analyser = this.outputAnalyser
-    const samples = this.outputSamples
-    let level = 0
-    if (analyser && samples) {
-      analyser.getFloatTimeDomainData(samples)
-      let sumSquares = 0
-      for (const sample of samples) {
-        sumSquares += sample * sample
-      }
-      level = Math.max(0, Math.min(1, Math.sqrt(sumSquares / samples.length)))
-    }
-
-    const elapsed = now - this.outputLevelReportedAt
-    if (
-      elapsed >= OUTPUT_ANALYSIS_INTERVAL_MS
-      && (
-        Math.abs(level - this.outputLevelReported) >= 0.003
-        || elapsed >= OUTPUT_ANALYSIS_KEEPALIVE_MS
-      )
-    ) {
-      this.outputLevelReported = level
-      this.outputLevelReportedAt = now
-      this.emit('lip-sync-level', { level, active: true })
-    }
-  }
-
-  private disposeOutputAnalysis(): void {
-    this.stopOutputLipSync()
-    this.outputAudioSource?.disconnect()
-    this.outputAudioSource = null
-    this.outputAnalyser = null
-    this.outputSamples = null
-    if (this.outputAudioContext) {
-      void this.outputAudioContext.close().catch(() => undefined)
-      this.outputAudioContext = null
-    }
-  }
-
   private scheduleFinalizeTurn(): void {
     if (this.finalizeTimer !== null) window.clearTimeout(this.finalizeTimer)
     this.finalizeTimer = window.setTimeout(() => {
@@ -1340,7 +1193,7 @@ export class RealtimeVoiceSession {
       this.bargeInCandidateTimer = null
       this.bargeInCandidateStartedAt = null
       if (candidateStartedAt === null) return
-      if (this.responseActive || this.outputLipSyncActive) {
+      if (this.responseActive || this.outputAudio.isActive) {
         this.interrupt()
         this.resetTurn()
       } else if (this.responseDone || this.currentTurnCancelled) {
@@ -1470,7 +1323,7 @@ export class RealtimeVoiceSession {
     }
     this.mediaStream?.getTracks().forEach((track) => track.stop())
     this.mediaStream = null
-    this.disposeOutputAnalysis()
+    this.outputAudio.dispose()
     if (this.audioElement) {
       this.audioElement.pause()
       this.audioElement.srcObject = null
