@@ -738,6 +738,7 @@ import { LLM_PROVIDER_BASE_URLS, choosePreferredLlmModel, getLlmProviderOptions,
 import type { LlmProviderPreset } from '../llmProviders'
 import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
 import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '../resourceStatus'
+import { formatResourceDownloadBytes, formatStorageBytes, storageCategoryLabel } from '../resourcePresentation'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
 
@@ -1788,17 +1789,6 @@ const selectRequiredResources = (status: ModelResourceStatusPayload | null): voi
     .map((item) => item.id)
 }
 
-const formatStorageBytes = (value: number): string => {
-  const bytes = Math.max(0, Number(value) || 0)
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
-  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
-  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GiB`
-}
-
-const formatResourceDownloadBytes = (value: number): string => value > 0 ? formatStorageBytes(value) : t('settingsPanel.resourcePerModel')
-
-const storageCategoryLabel = (id: StorageCategoryId): string => t(`settings.storage.category.${id}`)
 
 const notifySaveIdle = () => {
   if (saveInFlight.value || pendingSavePatch.value) return
@@ -2921,7 +2911,7 @@ const removeModelResource = async (
     : ''
   try {
     await ElMessageBox.confirm(
-      `${label} · ${formatResourceDownloadBytes(metadata.downloadBytes)}${usage}`,
+      `${label} · ${formatResourceDownloadBytes(metadata.downloadBytes, t('settingsPanel.resourcePerModel'))}${usage}`,
       t('settingsPanel.removeModelTitle'),
       {
         confirmButtonText: t('settingsPanel.removeModelConfirm'),
@@ -3021,7 +3011,7 @@ const cleanupStorage = async (targets: StorageCleanupTarget[]) => {
   const selected = storageStatus.value.categories.filter((item) => targets.includes(item.id as StorageCleanupTarget))
   const selectedFiles = selected.reduce((sum, item) => sum + item.files, 0)
   const selectedBytes = selected.reduce((sum, item) => sum + item.bytes, 0)
-  const selectedLabels = selected.map((item) => storageCategoryLabel(item.id)).join(' / ')
+  const selectedLabels = selected.map((item) => storageCategoryLabel(item.id, t)).join(' / ')
   try {
     await ElMessageBox.confirm(
       `${selectedLabels} · ${selectedFiles} ${t('settings.storage.files')} · ${formatStorageBytes(selectedBytes)}`,
