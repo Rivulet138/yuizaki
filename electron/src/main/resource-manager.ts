@@ -40,6 +40,7 @@ export {
   type ProcessTreeTerminationPlan,
 } from './resource-manager-policy'
 import { isPackagedRuntime, resolveRuntimeProjectRoot, resolveWritableRuntimePaths } from './runtime-paths'
+import { buildManagedRemovalTargets, type ResourceRemovalPathContext } from './resource-removal-targets'
 
 type StoredSettings = {
   asr?: {
@@ -960,48 +961,22 @@ export const cancelAllModelResourceTasks = (): ManagedModelResourceId[] => {
   return active
 }
 
-type ManagedRemovalTarget = {
-  targetPath: string
-  managedRoot: string
-}
-
-const embeddingRemovalTargets = (modelName: string): ManagedRemovalTarget[] => {
-  return [...huggingFaceRepoCachePaths(modelName), ...huggingFaceRepoLockPaths(modelName)].map((targetPath) => ({
-    managedRoot: path.dirname(targetPath),
-    targetPath,
-  }))
-}
-
-const genieRemovalTargets = (character: string): ManagedRemovalTarget[] => {
-  const targets: ManagedRemovalTarget[] = [
-    { targetPath: DEFAULT_GENIE_ROOT, managedRoot: WRITABLE_RUNTIME?.cacheDir ?? path.join(PYTHON_DIR, '.cache') },
-    { targetPath: genieCharacterDir(character), managedRoot: GENIE_CHARACTER_ROOT },
-    { targetPath: genieCharacterMetadataDir(character), managedRoot: GENIE_CHARACTER_METADATA_ROOT },
-  ]
-  targets.push(...huggingFaceRepoCachePaths('High-Logic/Genie').map((targetPath) => ({
-    managedRoot: path.dirname(targetPath),
-    targetPath,
-  })))
-  targets.push(...huggingFaceRepoLockPaths('High-Logic/Genie').map((targetPath) => ({
-    managedRoot: path.dirname(targetPath),
-    targetPath,
-  })))
-  return targets
-}
-
-const managedRemovalTargets = (resourceId: ManagedModelResourceId, settings: StoredSettings): ManagedRemovalTarget[] => {
-  const pythonCacheRoot = WRITABLE_RUNTIME?.cacheDir ?? path.join(PYTHON_DIR, '.cache')
-  if (resourceId === 'sherpa') return [{ targetPath: SHERPA_DIR, managedRoot: pythonCacheRoot }]
-  if (resourceId === 'sherpa_online') return [{ targetPath: SHERPA_ONLINE_DIR, managedRoot: pythonCacheRoot }]
-  if (resourceId === 'embedding') {
-    return embeddingRemovalTargets(settings.memory?.embedding_model?.trim() || DEFAULT_EMBEDDING_MODEL)
-  }
-  if (resourceId === 'tts') return genieRemovalTargets(normalizeGenieCharacter(settings.tts?.genie_character))
-  const soulxModelsRoot = path.join(SOULX_SERVICE_DIR, 'models')
-  return [
-    { targetPath: SOULX_MODEL_DIR, managedRoot: soulxModelsRoot },
-    { targetPath: SOULX_PREPROCESS_DIR, managedRoot: soulxModelsRoot },
-  ]
+const resourceRemovalPathContext: ResourceRemovalPathContext = {
+  pythonCacheRoot: WRITABLE_RUNTIME?.cacheDir ?? path.join(PYTHON_DIR, '.cache'),
+  sherpaDir: SHERPA_DIR,
+  sherpaOnlineDir: SHERPA_ONLINE_DIR,
+  genieRoot: DEFAULT_GENIE_ROOT,
+  genieCharacterRoot: GENIE_CHARACTER_ROOT,
+  genieCharacterMetadataRoot: GENIE_CHARACTER_METADATA_ROOT,
+  soulxServiceDir: SOULX_SERVICE_DIR,
+  soulxModelDir: SOULX_MODEL_DIR,
+  soulxPreprocessDir: SOULX_PREPROCESS_DIR,
+  defaultEmbeddingModel: DEFAULT_EMBEDDING_MODEL,
+  normalizeGenieCharacter,
+  genieCharacterDir,
+  genieCharacterMetadataDir,
+  huggingFaceRepoCachePaths,
+  huggingFaceRepoLockPaths,
 }
 
 export const removeModelResources = (
@@ -1022,7 +997,7 @@ export const removeModelResources = (
   }
 
   const settings = readStoredSettings()
-  const targets = new Map(resourceIds.map((resourceId) => [resourceId, managedRemovalTargets(resourceId, settings)]))
+  const targets = new Map(resourceIds.map((resourceId) => [resourceId, buildManagedRemovalTargets(resourceId, settings, resourceRemovalPathContext)]))
   const invalidResources = resourceIds.flatMap((resourceId) => {
     const reason = (targets.get(resourceId) ?? [])
       .map(({ targetPath, managedRoot }) => validateManagedResourceRemovalTarget(targetPath, managedRoot))
@@ -1107,7 +1082,6 @@ export const importSoulxReferenceAudio = async (
 
 export const resourceManagerPaths = {
   projectRoot: PROJECT_ROOT,
-  pythonDir: PYTHON_DIR,
   pythonExe: PYTHON_EXE,
   sherpaAssetUrl: DEFAULT_SHERPA_ASSET_URL,
   sherpaOnlineAssetUrl: DEFAULT_SHERPA_ONLINE_ASSET_URL,
