@@ -606,6 +606,7 @@ import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContrib
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
 import type { AgentTraceSnapshot, MCPSnapshot } from '../../../../shared/agent'
 import { toolActionStatusLabel } from '../toolActionProjection'
+import { buildPluginHealthPresentation } from '../pluginHealthProjection'
 import { buildMcpRows, isMcpErrored, type MCPRow } from '../mcpProjections'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillCatalogItem } from '../importedSkillFormat'
@@ -988,23 +989,9 @@ const sourceCards = computed<SourceCard[]>(() => [
   },
 ])
 
-const pluginHealthLabel = computed(() => {
-  const blocked = pluginStates.value.filter(item => ['blocked', 'error'].includes(item.status)).length
-  const degraded = pluginStates.value.filter(item => item.status === 'degraded').length
-  if (pluginLoadFailures.value.length) return t('tools.history.pluginLoadFailures', { count: pluginLoadFailures.value.length })
-  if (blocked) return t('tools.history.pluginBlocked', { count: blocked })
-  if (degraded) return t('tools.history.pluginDegraded', { count: degraded })
-  if (pluginStates.value.length) return t('tools.history.pluginLoaded', { count: pluginStates.value.length })
-  return t('tools.history.pluginEmpty')
-})
-
-const pluginHealthTagType = computed<TagType>(() => {
-  if (pluginLoadFailures.value.length) return 'danger'
-  if (pluginStates.value.some(item => ['blocked', 'error'].includes(item.status))) return 'danger'
-  if (pluginStates.value.some(item => item.status === 'degraded')) return 'warning'
-  if (pluginStates.value.length) return 'success'
-  return 'info'
-})
+const pluginHealthPresentation = computed(() => buildPluginHealthPresentation(pluginLoadFailures.value, pluginStates.value, t))
+const pluginHealthLabel = computed(() => pluginHealthPresentation.value.label)
+const pluginHealthTagType = computed<TagType>(() => pluginHealthPresentation.value.tagType)
 
 const filteredCapabilities = computed(() => filterCapabilityDescriptors(
   capabilities.value,
