@@ -12,12 +12,12 @@ import type {
   RealtimeVoiceListener,
   RealtimeVoiceStatus,
   RealtimeVoiceScope,
-  RealtimeVoiceTurn,
   RealtimeVoiceComfortSignal,
   RealtimeVoiceComfortSignalSource,
   RealtimeVoiceSessionOptions,
   RealtimeVoiceEventMap,
 } from './realtime-voice-contract'
+import { isRecord, readString, responseErrorMessage, waitForIceGathering } from './realtime-voice-transport'
 export type {
   RealtimeVoiceStatus,
   RealtimeVoiceScope,
@@ -35,7 +35,6 @@ const MIN_PUSH_TO_TALK_MS = 120
 const TRANSCRIPT_GRACE_MS = 600
 const INTERRUPT_ACK_FALLBACK_MS = 250
 const CONTINUOUS_BARGE_IN_CONFIRM_MS = 160
-const ICE_GATHER_TIMEOUT_MS = 2_000
 const DISCONNECT_GRACE_MS = 5_000
 const MAX_REUSABLE_SESSION_MS = 55 * 60 * 1_000
 const REALTIME_AGENT_TIMEOUT_MS = 120_000
@@ -53,37 +52,6 @@ const REALTIME_COMFORT_SIGNAL_SOURCES = new Set<RealtimeVoiceComfortSignalSource
 ])
 
 const createTurnId = () => `rt_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
-
-const readString = (value: unknown): string => typeof value === 'string' ? value : ''
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const responseErrorMessage = async (response: Response): Promise<string> => {
-  const contentType = response.headers.get('content-type') || ''
-  if (contentType.includes('application/json')) {
-    const payload = await response.json().catch(() => null) as { error?: { message?: unknown } } | null
-    const message = readString(payload?.error?.message)
-    if (message) return message
-  }
-  return (await response.text().catch(() => '')).trim() || `Realtime call failed with HTTP ${response.status}`
-}
-
-const waitForIceGathering = (peer: RTCPeerConnection): Promise<void> => {
-  if (peer.iceGatheringState === 'complete') return Promise.resolve()
-  return new Promise((resolve) => {
-    const finish = () => {
-      clearTimeout(timeoutId)
-      peer.removeEventListener('icegatheringstatechange', onStateChange)
-      resolve()
-    }
-    const onStateChange = () => {
-      if (peer.iceGatheringState === 'complete') finish()
-    }
-    const timeoutId = window.setTimeout(finish, ICE_GATHER_TIMEOUT_MS)
-    peer.addEventListener('icegatheringstatechange', onStateChange)
-  })
-}
 
 export class RealtimeVoiceSession {
   private status: RealtimeVoiceStatus = 'idle'
