@@ -60,8 +60,7 @@ from modules.svc.converter import SVCClient
 from modules.system.experience_metrics import ExperienceMetricsStore
 from socket_server_avatar import SocketAvatarCommandBuilder
 from socket_server_security import _parse_socket_allowed_origins
-from socket_server_voice import _translate_tts_text_to_japanese, schedule_voice_turn_preparation
-from socket_server_tts import GenerationTTSMessageAdapter, TranslatedGeneration
+from socket_server_voice import schedule_voice_turn_preparation
 from socket_server_desktop_actions import (
     desktop_action_status, disable_desktop_actions, discover_desktop_actions, enable_desktop_actions,
     emergency_stop_desktop_actions, grant_desktop_app, heartbeat_desktop_actions, rearm_desktop_actions,
@@ -73,7 +72,7 @@ from socket_server_payloads import (
 from socket_server_handlers import SocketHandlerRegistrationMixin
 from socket_server_plugin_runtime import SocketPluginRuntimeMixin
 from socket_server_proactive import dispatch_plugin_proactive_message
-from socket_server_tts import forward_tts_message
+from socket_server_tts import forward_tts_message, schedule_tts_for_generation
 from socket_server_turns import build_turn_commit_fields
 from socket_server_visual import (
     VISUAL_CONTEXT_TTL_SECONDS as _VISUAL_CONTEXT_TTL_SECONDS,
@@ -953,58 +952,7 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin,
         await forward_tts_message(self, target_sid, session_id, msg)
 
     async def _run_tts_for_generation(self, gen_session_id: str, target_sid: str) -> None:
-        tts_client = self.tts_client
-        generation_mgr = self.generation_mgr
-        if tts_client is None or generation_mgr is None:
-            return
-
-        gen = generation_mgr.get(gen_session_id)
-        if not gen:
-            return
-        if not gen.full_text.strip():
-            await self._emit_empty_llm_response(target_sid, gen_session_id, gen)
-            return
-
-        ws_adapter = GenerationTTSMessageAdapter(
-            generation=gen,
-            generation_session_id=gen_session_id,
-            target_sid=target_sid,
-            is_generation_current=self._generation_is_current,
-            forward_message=self._forward_tts_message,
-        )
-
-        async def _run() -> None:
-            try:
-                translated_text = await _translate_tts_text_to_japanese(
-                    self.llm_client,
-                    gen.full_text,
-                    model=_as_text(getattr(gen, "model", "")).strip() or None,
-                )
-                if not self._generation_is_current(gen):
-                    return
-
-                await tts_client.synthesize(
-                    ws_adapter,
-                    TranslatedGeneration(gen, translated_text),
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - fail closed for provider translation errors
-                logger.warning(
-                    "[%s/%s] Japanese TTS translation failed: %s",
-                    gen.session_id,
-                    gen.generation_id,
-                    exc,
-                )
-                if self._generation_is_current(gen):
-                    await self.sio.emit(SystemEvents.ERROR, {
-                        "code": "TTS_TRANSLATION_ERROR",
-                        "message": "日语语音翻译失败，本轮语音未播放。",
-                        "session_id": gen.session_id,
-                        **_generation_identity(gen),
-                    }, to=target_sid)
-
-        gen.tts_task = asyncio.create_task(_run(), name=f"tts-sio-{gen.generation_id}")
+        await schedule_tts_for_generation(self, gen_session_id, target_sid)
 
     # ─── 事件处理器注册 ────────────────────────
 

@@ -6,7 +6,8 @@ from collections.abc import Callable
 import logging
 from typing import Any, Protocol
 
-from socket_server_payloads import _as_int, _as_text
+from socket_server_payloads import _as_int, _as_text, _generation_identity
+from socket_server_voice import _translate_tts_text_to_japanese
 from modules.tts.visemes import normalize_viseme_cues
 from socket_events import SystemEvents, TTSEvents
 
@@ -131,3 +132,59 @@ class TranslatedGeneration:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._source, name)
+
+
+async def schedule_tts_for_generation(server: Any, gen_session_id: str, target_sid: str) -> None:
+    """Schedule translated TTS for one active generation through the server facade."""
+    tts_client = server.tts_client
+    generation_mgr = server.generation_mgr
+    if tts_client is None or generation_mgr is None:
+        return
+
+    gen = generation_mgr.get(gen_session_id)
+    if not gen:
+        return
+    if not gen.full_text.strip():
+        await server._emit_empty_llm_response(target_sid, gen_session_id, gen)
+        return
+
+    ws_adapter = GenerationTTSMessageAdapter(
+        generation=gen,
+        generation_session_id=gen_session_id,
+        target_sid=target_sid,
+        is_generation_current=server._generation_is_current,
+        forward_message=server._forward_tts_message,
+    )
+
+    async def _run() -> None:
+        try:
+            translated_text = await _translate_tts_text_to_japanese(
+                server.llm_client,
+                gen.full_text,
+                model=_as_text(getattr(gen, "model", "")).strip() or None,
+            )
+            if not server._generation_is_current(gen):
+                return
+
+            await tts_client.synthesize(
+                ws_adapter,
+                TranslatedGeneration(gen, translated_text),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - fail closed for provider translation errors
+            logger.warning(
+                "[%s/%s] Japanese TTS translation failed: %s",
+                gen.session_id,
+                gen.generation_id,
+                exc,
+            )
+            if server._generation_is_current(gen):
+                await server.sio.emit(SystemEvents.ERROR, {
+                    "code": "TTS_TRANSLATION_ERROR",
+                    "message": "日语语音翻译失败，本轮语音未播放。",
+                    "session_id": gen.session_id,
+                    **_generation_identity(gen),
+                }, to=target_sid)
+
+    gen.tts_task = asyncio.create_task(_run(), name=f"tts-sio-{gen.generation_id}")
