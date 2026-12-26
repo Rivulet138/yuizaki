@@ -370,6 +370,7 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { useChatDomain } from '../composables/useChatDomain'
+import { useComposerAttachments } from '../composables/useComposerAttachments'
 import { useMessageSearch } from '../composables/useMessageSearch'
 import { useSessionDrafts } from '../composables/useSessionDrafts'
 import { useSessionViewState } from '../composables/useSessionViewState'
@@ -390,7 +391,7 @@ import { useInputBindingsStore } from '@/state/inputBindingsStore'
 import { useI18n } from '@/i18n'
 import { settingsClient } from '@/api/client'
 import { memoryClient } from '@/api/clients/memory-client'
-import type { ChatAttachment, ChatMemorySource, ChatMessage, ChatOptions } from '@/../shared/types'
+import type { ChatMemorySource, ChatMessage, ChatOptions } from '@/../shared/types'
 import type { WorkspacePromptMode } from '@/../shared/workspace'
 
 interface QuickPhrase {
@@ -485,7 +486,6 @@ const route = useRoute()
 const router = useRouter()
 
 const messagesContainer = ref<HTMLElement | null>(null)
-const fileInput = ref<HTMLInputElement | null>(null)
 const isComposing = ref(false)
 const showScrollBtn = ref(false)
 const dragOver = ref(false)
@@ -511,7 +511,6 @@ const modelDiscoveryKey = computed(() => [
 ].join('\u0000'))
 
 let warmupTimer: number | null = null
-const attachments = ref<ChatAttachment[]>([])
 const isCreatingSession = ref(false)
 const voiceMode = ref<'tap' | 'hold'>('tap')
 const isHoldActive = ref(false)
@@ -589,23 +588,29 @@ const defaultQuickPhrases = computed<QuickPhrase[]>(() => [
 ])
 
 const QUICK_PHRASES_STORAGE_KEY = 'yuizaki.chat.quickPhrases'
-const TEXT_ATTACHMENT_EXTENSIONS = new Set(['txt', 'md', 'markdown', 'json', 'jsonl', 'csv', 'tsv', 'log', 'yaml', 'yml', 'xml', 'html', 'css', 'js', 'ts', 'tsx', 'jsx', 'vue', 'py', 'bat', 'ps1', 'sh'])
-const MAX_ATTACHMENT_TEXT_CHARS = 16000
-const MAX_ATTACHMENT_BYTES = 1024 * 1024
-const attachmentAccept = `text/*,${[...TEXT_ATTACHMENT_EXTENSIONS].map((extension) => `.${extension}`).join(',')}`
 let composerRevision = 0
 let composerTranslationEpoch = 0
 let messageTranslationEpoch = 0
 let panelDisposed = false
 let sessionSelectionEpoch = 0
-let attachmentReadEpoch = 0
-const attachmentReads = ref(0)
-const attachmentReaders = new Set<FileReader>()
-const cancelAttachmentReads = () => {
-  attachmentReadEpoch += 1
-  for (const reader of attachmentReaders) reader.abort()
-  attachmentReaders.clear()
-}
+const {
+  attachments,
+  fileInput,
+  attachmentAccept,
+  attachmentReads,
+  cancelAttachmentReads,
+  triggerFilePicker,
+  addFiles,
+  handleFileInputChange,
+  removeAttachment,
+  formatBytes,
+  buildComposerMessage,
+} = useComposerAttachments({
+  inputText,
+  sessionId: () => sessionStore.activeSessionId,
+  workspaceId: () => chatState.currentWorkspaceId,
+  isDisposed: () => panelDisposed,
+})
 const translationSource = ref<{ message: ChatMessage; content: string; sessionId: string; workspaceId: string; target: string } | null>(null)
 const translationSourceIsCurrent = () => {
   const source = translationSource.value
@@ -925,11 +930,6 @@ const {
   roleLabel: messageRoleLabel,
   onMatchSelected: (index) => scrollToMessage(index),
 })
-const formatBytes = (bytes: number) => {
-  if (bytes < 1024) return `${bytes} B`
-  return `${Math.round(bytes / 1024)} KB`
-}
-
 const quickPhraseIcon = (iconKey?: QuickPhraseIconKey) => {
   if (iconKey === 'camera') return FolderOpened
   if (iconKey === 'refresh') return RefreshRight
@@ -1631,103 +1631,6 @@ const sendExpandedComposer = () => {
   handleSendComposer()
 }
 
-const triggerFilePicker = () => {
-  fileInput.value?.click()
-}
-
-const fileExtension = (fileName: string) => fileName.split('.').pop()?.toLowerCase() || ''
-const isTextLikeFile = (file: File) => file.type.startsWith('text/') || TEXT_ATTACHMENT_EXTENSIONS.has(fileExtension(file.name))
-
-const readFileText = (file: File) => new Promise<string>((resolve, reject) => {
-  const reader = new FileReader()
-  const finish = () => attachmentReaders.delete(reader)
-  reader.onload = () => { finish(); resolve(String(reader.result || '')) }
-  reader.onerror = () => { finish(); reject(reader.error) }
-  reader.onabort = () => { finish(); reject(new Error('Attachment read cancelled')) }
-  attachmentReaders.add(reader)
-  try {
-    reader.readAsText(file)
-  } catch (error) {
-    finish()
-    reject(error)
-  }
-})
-
-const addFiles = async (files: FileList | File[]) => {
-  const sessionId = sessionStore.activeSessionId
-  const workspaceId = chatState.currentWorkspaceId
-  const epoch = attachmentReadEpoch
-  const isCurrent = () => !panelDisposed && epoch === attachmentReadEpoch
-    && sessionStore.activeSessionId === sessionId && chatState.currentWorkspaceId === workspaceId
-  attachmentReads.value += 1
-  try {
-    for (const file of Array.from(files)) {
-      if (!isCurrent()) return
-      if (!isTextLikeFile(file) || file.type.startsWith('image/')) {
-        ElMessage.warning(t('chat.attachment.unsupported', { name: file.name }))
-        continue
-      }
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        ElMessage.warning(t('chat.attachment.tooLarge', { name: file.name }))
-        continue
-      }
-      try {
-        const content = await readFileText(file)
-        if (!isCurrent()) return
-        if (content.includes('\0')) {
-          ElMessage.warning(t('chat.attachment.unsupported', { name: file.name }))
-          continue
-        }
-        attachments.value.push({
-          id: `att_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          name: file.name,
-          type: file.type || 'text/plain',
-          size: file.size,
-          kind: 'text',
-          content: content.slice(0, MAX_ATTACHMENT_TEXT_CHARS),
-        })
-      } catch {
-        if (!isCurrent()) return
-        ElMessage.warning(t('chat.attachment.readFailed', { name: file.name }))
-      }
-    }
-  } finally {
-    attachmentReads.value -= 1
-  }
-}
-
-const handleFileInputChange = async (event: Event) => {
-  const input = event.target as HTMLInputElement
-  if (input.files?.length) {
-    await addFiles(input.files)
-  }
-  input.value = ''
-}
-
-const removeAttachment = (id: string) => {
-  attachments.value = attachments.value.filter((attachment) => attachment.id !== id)
-}
-
-const attachmentPromptBlock = (attachment: ChatAttachment) => {
-  const header = t('chatPanel.panel.attachmentHeader', {
-    name: attachment.name,
-    type: attachment.type || 'unknown',
-    size: formatBytes(attachment.size),
-  })
-  if (attachment.kind === 'text') {
-    const truncated = attachment.content && attachment.content.length >= MAX_ATTACHMENT_TEXT_CHARS ? t('chatPanel.panel.attachmentTruncated') : ''
-    return `${header}\n${attachment.content || ''}${truncated}`
-  }
-  return ''
-}
-
-const buildComposerMessage = () => {
-  const text = inputText.value.trim()
-  const attachmentText = attachments.value.map(attachmentPromptBlock).join('\n\n')
-  if (!attachmentText) return text
-  return [text, t('chatPanel.panel.attachmentIntro', { content: attachmentText })].filter(Boolean).join('\n\n')
-}
-
 const handleSendComposer = () => {
   if (chatState.isGenerating || attachmentReads.value > 0) return
   if (attachments.value.some((attachment) => attachment.kind !== 'text')) {
@@ -1759,6 +1662,7 @@ const handleSendComposer = () => {
     sessionViewState.setAttachments(sessionStore.activeSessionId, [])
     inputText.value = ''
     attachments.value = []
+    void scrollToBottom()
   }
 }
 
@@ -1942,9 +1846,12 @@ watch(() => chatState.messages.map((message) => [message, message.content]), () 
     translationDialogVisible.value = false
   }
 }, { flush: 'sync' })
-watch(() => chatState.messages.length, scrollToBottom)
-watch(() => chatState.currentText, scrollToBottom)
-watch(() => chatState.asrPartialText, scrollToBottom)
+watch(
+  () => [chatState.messages.length, chatState.currentText, chatState.asrPartialText],
+  () => {
+    if (!showScrollBtn.value) void scrollToBottom()
+  },
+)
 watch(quickPhrases, persistQuickPhrases, { deep: true })
 watch(() => [sessionStore.activeSessionId, workspaceStore.activeWorkspaceId] as const, ([sessionId], previous) => {
   const previousSessionId = previous?.[0]
