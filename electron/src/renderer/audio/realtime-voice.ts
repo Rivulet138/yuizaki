@@ -2,6 +2,7 @@ import { API_ORIGIN, requestJson } from '@/api/clients/http-client'
 import type { CompanionEventEnvelope, CompanionJobStatus } from '@/../shared/companion-event'
 import type { PetControlContextPayload } from '@/../shared/types'
 import { RealtimeOutputAudioController } from './realtime-output-audio'
+import { REALTIME_AGENT_TOOL_NAME, parseAgentToolArguments, type RealtimeAgentResponse } from './realtime-agent-protocol'
 
 export type RealtimeVoiceStatus =
   | 'idle'
@@ -104,19 +105,6 @@ type RealtimeServerEvent = {
   duration_ms?: unknown
 }
 
-interface RealtimeAgentResponse {
-  choices?: Array<{ message?: { content?: unknown } }>
-  pet_control?: unknown
-  action_envelope?: unknown
-}
-
-type RealtimeAgentIntent = 'tool' | 'memory' | 'vision' | 'task' | 'deep_answer'
-
-interface RealtimeAgentToolArguments {
-  request: string
-  intent: RealtimeAgentIntent
-}
-
 interface PendingRealtimeAgentJob {
   controller: AbortController
   turnId: string
@@ -150,17 +138,9 @@ const CONTINUOUS_BARGE_IN_CONFIRM_MS = 160
 const ICE_GATHER_TIMEOUT_MS = 2_000
 const DISCONNECT_GRACE_MS = 5_000
 const MAX_REUSABLE_SESSION_MS = 55 * 60 * 1_000
-const REALTIME_AGENT_TOOL_NAME = 'delegate_to_agent'
 const REALTIME_AGENT_TIMEOUT_MS = 120_000
 const MAX_COMPLETED_TOOL_CALL_IDS = 128
 const MAX_RETIRED_SERVER_IDS = 64
-const REALTIME_AGENT_INTENTS = new Set<RealtimeAgentIntent>([
-  'tool',
-  'memory',
-  'vision',
-  'task',
-  'deep_answer',
-])
 const REALTIME_COMFORT_SIGNALS = new Set<RealtimeVoiceComfortSignal>([
   'hesitation',
   'backchannel',
@@ -178,16 +158,6 @@ const readString = (value: unknown): string => typeof value === 'string' ? value
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const parseAgentToolArguments = (value: unknown, fallbackRequest: string): RealtimeAgentToolArguments => {
-  const parsed = typeof value === 'string' ? JSON.parse(value) as unknown : value
-  if (!isRecord(parsed)) throw new Error('Agent delegation arguments must be an object')
-  const request = readString(parsed.request).trim() || fallbackRequest.trim()
-  const intent = readString(parsed.intent) as RealtimeAgentIntent
-  if (!request || request.length > 12_000) throw new Error('Agent delegation request is invalid')
-  if (!REALTIME_AGENT_INTENTS.has(intent)) throw new Error('Agent delegation intent is invalid')
-  return { request, intent }
-}
 
 const responseErrorMessage = async (response: Response): Promise<string> => {
   const contentType = response.headers.get('content-type') || ''
