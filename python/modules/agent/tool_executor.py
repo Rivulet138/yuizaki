@@ -11,16 +11,13 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from ..system.memory_write_pipeline import build_tool_success_event
-from ..system.relationship_policy import summarize_relationship_events
 from .companion_events import CompanionJobCapacityError, CompanionJobEventLog
-from .context import get_runtime_bindings
 from .models import RuntimeLoopRecord
 from .perception import redact_sensitive_payload
 from .permission_receipt import build_permission_receipt
 from .policy_engine import PolicyEngine
 from .result_verifier import build_result_verification, normalize_verification_status
-from .route_policy import memory_reflector_route
+from .tool_relationship_projection import project_tool_success_to_relationship
 from .tool_execution_cancellation import await_noninterruptible, await_with_cancellation
 from .tool_recheck_service import ToolRecheckService
 from .tool_registry import ToolRegistry, _mint_execution_permit, tool_may_change_state
@@ -979,76 +976,12 @@ class ToolExecutor:
             },
         )
         result.permission_receipt = receipt
-        bindings = get_runtime_bindings(ctx) if ctx is not None else None
-        relationship_writer = bindings.relationship_event_writer if bindings is not None else None
-        if relationship_writer is None and ctx is not None:
-            relationship_writer = getattr(ctx, 'extra', {}).get('relationship_event_writer')
-        if relationship_writer and getattr(result, 'success', False):
-            try:
-                relationship_history = bindings.relationship_history if bindings is not None else None
-                if relationship_history is None and ctx is not None:
-                    relationship_history = getattr(ctx, 'extra', {}).get('relationship_history')
-                db_repo = bindings.db_repo if bindings is not None else None
-                if db_repo is None and ctx is not None:
-                    db_repo = getattr(ctx, 'extra', {}).get('db_repo')
-                summary = summarize_relationship_events(relationship_history or []) if isinstance(relationship_history, list) else {}
-                relationship_stage = str(summary.get('relationship_stage') or 'warming')
-                milestone_salience = str(summary.get('milestone_salience') or 'low')
-                proactive_budget = float(summary.get('proactive_budget') or 0.9)
-                support_style = None
-                if db_repo is not None and ctx is not None and getattr(ctx, 'workspace_id', None):
-                    companion = await asyncio.to_thread(db_repo.get_workspace_companion, ctx.workspace_id)
-                    if companion:
-                        support_style = companion.get('support_style')
-                text = f"結崎通过工具 {tool.name} 成功完成了一次帮助。"
-                importance = 0.88
-                if relationship_stage == 'close':
-                    text = f"結崎更主动地通过工具 {tool.name} 帮你完成了一次事情。"
-                    importance = 0.93
-                elif support_style == 'analytical':
-                    text = f"結崎通过工具 {tool.name} 为你完成了一次结构化帮助。"
-                elif support_style == 'cheerful':
-                    text = f"結崎带着更积极的推进感，通过工具 {tool.name} 帮你完成了一次事情。"
-                elif support_style == 'gentle':
-                    text = f"結崎以更温和的方式，通过工具 {tool.name} 帮你完成了一次事情。"
-                if milestone_salience == 'high':
-                    text = f"这次工具协助很可能会成为你们关系中的一个关键节点。{text}"
-                    importance = max(importance, 0.94)
-                elif proactive_budget >= 1.2:
-                    text = f"在当前更主动的关系节奏下，{text}"
-                reflector_route = memory_reflector_route()
-                await asyncio.to_thread(
-                    relationship_writer,
-                    build_tool_success_event(
-                        tool_name=tool.name,
-                        args=redacted_args,
-                        text=text,
-                        importance=importance,
-                        owner_agent_id=reflector_route.owner_agent_id,
-                        owner_agent_role=reflector_route.owner_agent_role,
-                        turn_id=getattr(ctx, 'turn_id', None) if ctx is not None else None,
-                        tool_source=tool.source,
-                    ),
-                )
-                if ctx is not None and getattr(ctx, 'trace_store', None) is not None:
-                    ctx.trace_store.append(
-                        "runtime_loop",
-                        RuntimeLoopRecord(
-                            timestamp=datetime.now(UTC).isoformat(),
-                            session_id=getattr(ctx, 'session_id', ''),
-                            request_id=getattr(ctx, 'request_id', None),
-                            stage="update_relationship",
-                            status="ok",
-                            summary=f"Updated relationship signal after capability '{tool.name}' succeeded.",
-                            agent_id=reflector_route.owner_agent_id,
-                            agent_role=reflector_route.owner_agent_role,
-                            data={
-                                "tool_name": tool.name,
-                                "importance": importance,
-                                "relationship_stage": relationship_stage,
-                            },
-                        ).to_dict(),
-                    )
-            except Exception:  # noqa: BLE001 - relationship projection is best-effort
-                return self._finish(result)
+        await project_tool_success_to_relationship(
+            ctx=ctx,
+            tool_name=tool.name,
+            tool_source=tool.source,
+            redacted_args=redacted_args,
+            success=bool(getattr(result, "success", False)),
+        )
+        return self._finish(result)
         return self._finish(result)
