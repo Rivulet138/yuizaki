@@ -21,7 +21,6 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Response
-from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from .backend import MemoryBackend, MemorySearchIncompleteError
@@ -69,13 +68,13 @@ from .payloads import (
 )
 from .index_routes import register_memory_index_routes
 from .operation_routes import register_memory_operations_route
+from .read_routes import register_memory_read_routes
 from .maintenance_plan import build_memory_maintenance_plan
 from .pipeline import RetrievalPipeline
 from .schema import MemorySearchFilters, RetrievalRequest
 from .vector_store import Document, MemoryType, is_memory_recallable
 
 logger = logging.getLogger(__name__)
-
 
 from .route_policy import (
   _append_audit,
@@ -96,11 +95,6 @@ from .route_policy import (
   build_memory_metadata,
   route_memory_write,
 )
-
-
-
-
-
 
 def create_memory_router(
   state: MemoryState,
@@ -450,219 +444,29 @@ def create_memory_router(
       metadata, scope=scope, workspace_id=workspace_id, session_id=session_id,
     ) is None
 
-  @router.get("/docs")
-  async def list_docs(
-    scope: str | None = None,
-    workspace_id: str | None = None,
-    session_id: str | None = None,
-    layer: str | None = None,
-    include_state: str = 'active',
-  ) -> dict[str, Any]:
-    session_id = _normalize_optional_session_id(session_id)
-    try:
-      resolved_scope = _validate_scope(scope) or 'workspace'
-      _require_session_id(resolved_scope, session_id)
-      resolved_layer = _validate_layer(layer) if layer else None
-      if include_state not in {'active', 'forgotten', 'all'}:
-        raise ValueError('include_state must be active, forgotten, or all')
-      resolved_workspace_id = _resolve_request_workspace_id(
-        workspace_id,
-        scope=resolved_scope,
-        default_for_workspace_scope=True,
-      )
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    documents = await _run_store_call(state.store.list_documents)
-    return {
-      "docs": [
-        _serialize_document(doc) for doc in documents
-        if _doc_matches_scope(
-          doc,
-          scope=resolved_scope,
-          workspace_id=resolved_workspace_id,
-          session_id=session_id,
-          layer=resolved_layer,
-        )
-        and (
-          include_state == 'all'
-          or (include_state == 'forgotten' and memory_state(doc.metadata) == 'forgotten')
-          or (include_state == 'active' and memory_state(doc.metadata) == 'active')
-        )
-      ]
-    }
-
-  register_memory_operations_route(
+  register_memory_read_routes(
     router,
     state,
-    normalize_session_id=_normalize_optional_session_id,
-    validate_scope=_validate_scope,
-    require_session_id=_require_session_id,
-    resolve_workspace_id=_resolve_request_workspace_id,
-    run_store_call=_run_store_call,
+    _normalize_optional_session_id=_normalize_optional_session_id,
+    _normalize_optional_workspace_id=_normalize_optional_workspace_id,
+    _require_session_id=_require_session_id,
+    _validate_scope=_validate_scope,
+    _validate_layer=_validate_layer,
+    _resolve_request_workspace_id=_resolve_request_workspace_id,
+    _run_store_call=_run_store_call,
+    _doc_matches_scope=_doc_matches_scope,
+    _serialize_document=_serialize_document,
+    _write_effects=_write_effects,
+    register_operations=lambda: register_memory_operations_route(
+      router,
+      state,
+      normalize_session_id=_normalize_optional_session_id,
+      validate_scope=_validate_scope,
+      require_session_id=_require_session_id,
+      resolve_workspace_id=_resolve_request_workspace_id,
+      run_store_call=_run_store_call,
+    ),
   )
-
-  @router.get("/export")
-  async def export_memory(
-    scope: str | None = None,
-    workspace_id: str | None = None,
-    session_id: str | None = None,
-    include_state: str = 'active',
-  ) -> JSONResponse:
-    """Export memory records for an explicit local backup scope.
-
-    The export is intentionally metadata-first and excludes vector/index data;
-    the index can be rebuilt from the exported records after restore.
-    """
-    session_id = _normalize_optional_session_id(session_id)
-    try:
-      resolved_scope = _validate_scope(scope) or 'workspace'
-      _require_session_id(resolved_scope, session_id)
-      if include_state not in {'active', 'forgotten', 'all'}:
-        raise ValueError('include_state must be active, forgotten, or all')
-      resolved_workspace_id = _resolve_request_workspace_id(
-        workspace_id,
-        scope=resolved_scope,
-        default_for_workspace_scope=True,
-      )
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    documents = await _run_store_call(state.store.list_documents)
-    exported_docs = [
-      {
-        'id': doc.id,
-        'text': doc.text,
-        'metadata': dict(doc.metadata or {}),
-        'layer': str((doc.metadata or {}).get('layer') or 'semantic'),
-      }
-      for doc in documents
-      if _doc_matches_scope(
-        doc,
-        scope=resolved_scope,
-        workspace_id=resolved_workspace_id,
-        session_id=session_id,
-      )
-      and (
-        include_state == 'all'
-        or (include_state == 'forgotten' and memory_state(doc.metadata) == 'forgotten')
-        or (include_state == 'active' and memory_state(doc.metadata) == 'active')
-      )
-    ]
-    payload = {
-      'format': 'yuizaki-memory-export',
-      'version': 1,
-      'exported_at': datetime.now(UTC).isoformat(),
-      'scope': resolved_scope,
-      'workspace_id': resolved_workspace_id,
-      'session_id': session_id,
-      'include_state': include_state,
-      'count': len(exported_docs),
-      'docs': exported_docs,
-    }
-    return JSONResponse(
-      content=payload,
-      headers={'Content-Disposition': 'attachment; filename="yuizaki-memory-export.json"'},
-    )
-
-  @router.get('/overview')
-  async def memory_overview(
-    scope: str | None = None,
-    workspace_id: str | None = None,
-    session_id: str | None = None,
-  ) -> dict[str, Any]:
-    session_id = _normalize_optional_session_id(session_id)
-    try:
-      resolved_scope = _validate_scope(scope) or 'workspace'
-      _require_session_id(resolved_scope, session_id)
-      resolved_workspace_id = _resolve_request_workspace_id(
-        workspace_id,
-        scope=resolved_scope,
-        default_for_workspace_scope=True,
-      )
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    documents = await _run_store_call(state.store.list_documents)
-    scoped = [
-      doc for doc in documents
-      if _doc_matches_scope(
-        doc,
-        scope=resolved_scope,
-        workspace_id=resolved_workspace_id,
-        session_id=session_id,
-      )
-    ]
-    backend_status = await _run_store_call(state.store.get_status)
-
-    def _counts(key_fn: Callable[[Document], str]) -> dict[str, int]:
-      counts: dict[str, int] = {}
-      for document in scoped:
-        key = key_fn(document)
-        counts[key] = counts.get(key, 0) + 1
-      return counts
-
-    latest = sorted(
-      (
-        {
-          'id': doc.id,
-          'text': doc.text,
-          'updated_at': (doc.metadata or {}).get('updated_at') or (doc.metadata or {}).get('timestamp'),
-          'state': memory_state(doc.metadata),
-          'layer': (doc.metadata or {}).get('layer') or 'semantic',
-          'source': (doc.metadata or {}).get('source_kind') or (doc.metadata or {}).get('source') or 'unknown',
-          'scope': (doc.metadata or {}).get('scope') or 'workspace',
-          'memory_role': (doc.metadata or {}).get('memory_role'),
-          'review_status': (doc.metadata or {}).get('review_status'),
-          'relationship_event': (doc.metadata or {}).get('relationship_event'),
-          'action': (
-            ((doc.metadata or {}).get('audit') or [{}])[-1].get('action')
-            if isinstance((doc.metadata or {}).get('audit'), list)
-            and ((doc.metadata or {}).get('audit') or [])
-            and isinstance(((doc.metadata or {}).get('audit') or [{}])[-1], dict)
-            else None
-          ),
-        }
-        for doc in scoped
-      ),
-      key=lambda item: str(item.get('updated_at') or ''),
-      reverse=True,
-    )[:10]
-    review_counts = _counts(lambda doc: 'approved' if is_auto_admitted_candidate(doc.metadata) else str((doc.metadata or {}).get('review_status') or 'unreviewed'))
-    recallable_count = sum(1 for doc in scoped if recall_rejection_reason(doc.metadata) is None)
-    return {
-      'total': len(scoped),
-      'recallable': recallable_count,
-      'by_index_status': _counts(lambda doc: str(_write_effects(doc.id)['index_status'])),
-      'recall_policy': {'scope': resolved_scope, 'inherited_scopes': []},
-      'integrity': {
-        'orphan_session_ids': [
-          doc.id for doc in documents
-          if str((doc.metadata or {}).get('scope')) == 'session'
-          and not _normalize_optional_session_id((doc.metadata or {}).get('session_id'))
-          and (not resolved_workspace_id or _normalize_optional_workspace_id((doc.metadata or {}).get('workspace_id')) in (None, resolved_workspace_id))
-        ][:100],
-        'orphan_resolution': 'explicit_assignment_required',
-      },
-      'deletion_scope': {
-        'authority': 'body_and_sensitive_metadata_removed',
-        'derived_indexes': 'removed_or_marked_for_recovery',
-        'chat_history': 'unchanged', 'summaries': 'unchanged', 'backups': 'unchanged',
-      },
-      'by_state': _counts(lambda doc: memory_state(doc.metadata)),
-      'by_layer': _counts(lambda doc: str((doc.metadata or {}).get('layer') or 'semantic')),
-      'by_source': _counts(
-        lambda doc: str((doc.metadata or {}).get('source_kind') or (doc.metadata or {}).get('source') or 'unknown')
-      ),
-      'by_review_status': review_counts,
-      'index_health': {
-        'backend': backend_status.backend,
-        'healthy': backend_status.healthy,
-        'message': backend_status.message,
-        'status': state.status,
-        'metadata': backend_status.metadata or {},
-      },
-      'latest_activity': latest,
-    }
 
   @router.post('/import')
   async def import_memory(payload: MemoryImportPayload) -> dict[str, Any]:
@@ -1521,7 +1325,6 @@ def create_memory_router(
     return await _execute_rag_query(payload)
 
   return router
-
 
 def create_memory_pipeline_router(query_handler, get_active_workspace_id: Callable[[], str] | None = None) -> APIRouter:
   router = APIRouter(tags=["memory"])
