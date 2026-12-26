@@ -68,6 +68,7 @@ from .payloads import (
   _validate_write_scope,
 )
 from .index_routes import register_memory_index_routes
+from .operation_routes import register_memory_operations_route
 from .pipeline import RetrievalPipeline
 from .schema import MemorySearchFilters, RetrievalRequest
 from .vector_store import Document, MemoryType, is_memory_recallable
@@ -620,53 +621,15 @@ def create_memory_router(
       ]
     }
 
-  @router.get("/operations")
-  async def list_operations(
-    document_id: str | None = None,
-    scope: str | None = None,
-    workspace_id: str | None = None,
-    session_id: str | None = None,
-    limit: int = 100,
-  ) -> dict[str, Any]:
-    """Return the explainable lifecycle ledger for memory mutations."""
-    session_id = _normalize_optional_session_id(session_id)
-    try:
-      resolved_scope = _validate_scope(scope) or 'workspace'
-      _require_session_id(resolved_scope, session_id)
-      resolved_workspace_id = _resolve_request_workspace_id(
-        workspace_id,
-        scope=resolved_scope,
-        default_for_workspace_scope=True,
-      )
-    except ValueError as exc:
-      raise HTTPException(status_code=400, detail=str(exc)) from exc
-    bounded_limit = max(1, min(500, int(limit)))
-    reader = getattr(state.store, 'list_operations', None)
-    if callable(reader):
-      operations = await _run_store_call(
-        reader,
-        document_id=document_id,
-        scope=resolved_scope,
-        workspace_id=resolved_workspace_id,
-        session_id=session_id,
-        limit=bounded_limit,
-      )
-    else:
-      operations = state.operation_log.list(
-        document_id=document_id,
-        scope=resolved_scope,
-        workspace_id=resolved_workspace_id,
-        session_id=session_id,
-        limit=bounded_limit,
-      )
-    return {
-      'status': 'ok',
-      'operations': operations,
-      'count': len(operations),
-      'scope': resolved_scope,
-      'workspace_id': resolved_workspace_id,
-      'session_id': session_id,
-    }
+  register_memory_operations_route(
+    router,
+    state,
+    normalize_session_id=_normalize_optional_session_id,
+    validate_scope=_validate_scope,
+    require_session_id=_require_session_id,
+    resolve_workspace_id=_resolve_request_workspace_id,
+    run_store_call=_run_store_call,
+  )
 
   @router.get("/export")
   async def export_memory(
