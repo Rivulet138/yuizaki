@@ -148,7 +148,7 @@
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage } from 'element-plus'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { t } from '@/i18n'
 import ScheduleManagementPanel from './ScheduleManagementPanel.vue'
@@ -160,26 +160,16 @@ import { useAgentTraceGroups } from '../composables/useAgentTraceGroups'
 import { runtimeStageOrder, stageLabel, useAgentTraceRuntimeProjection } from '../composables/useAgentTraceRuntimeProjection'
 import { useAgentTraceFilters } from '../composables/useAgentTraceFilters'
 import { useScheduleManagement } from '../composables/useScheduleManagement'
+import { useCompanionJobActions } from '../composables/useCompanionJobActions'
 import {
   companionJobDuration, companionJobEvidence, companionJobOutcome, companionJobProgress,
   companionJobResultSummary, companionJobStatusLabel, companionJobTagType, companionJobTitle,
-  companionToolName, failureEvidenceLines, scheduleModeLabel, scheduleStatusLabel, traceTypeLabel,
+  failureEvidenceLines, scheduleModeLabel, scheduleStatusLabel, traceTypeLabel,
 } from '../agentTracePresentation'
 import { getSocketClient, SocketEvents } from '@/net/socketClient'
-import { systemClient } from '@/api/client'
 import { useSystemDomain } from '../composables/useSystemDomain'
 import { isCompanionEventEnvelope, type CompanionEventEnvelope } from '@/../shared/companion-event'
-import {
-  canCancelCompanionJob,
-  canConfirmUnknownEffectRetry,
-  canRecheckCompanionJob,
-  canResumeCompanionJob,
-  canRetryCompanionJob,
-  companionJobToolArgs,
-  isTerminalCompanionJob,
-  isToolCompanionJob,
-  projectCompanionJob,
-} from '@/app/runtime/companionJobProjection'
+import { canCancelCompanionJob, isTerminalCompanionJob, isToolCompanionJob } from '@/app/runtime/companionJobProjection'
 import { createRedactedDiagnosticBundle, serializeRedactedDiagnosticBundle } from '@/app/runtime/companionDiagnosticExport'
 import {
   formatArgs,
@@ -206,7 +196,6 @@ const {
   createIntervalScheduleRequest,
   loadSchedules,
   cancelSchedule,
-  runScheduleNow,
   resolveCompanionOpportunity,
   cancelHeartbeatGoal,
   loadAgentTrace,
@@ -304,127 +293,16 @@ const removePending = (setRef: { value: Set<string> }, key: string) => {
   setRef.value = next
 }
 
+const {
+  resumeCompanionJob, retryCompanionJob, recheckCompanionJob, confirmUnknownEffectRetry,
+  canResumeCompanionJob, canRetryCompanionJob, canConfirmUnknownEffectRetry, canRecheckCompanionJob,
+} = useCompanionJobActions({
+  domain: systemDomain,
+  retryingIds: retryingJobIds,
+  recheckingIds: recheckingJobIds,
+})
+
 const { runtimeLoops, lastLoopStage, loopStagesDone, companionJobs, activeCompanionJobs } = useAgentTraceRuntimeProjection(agentTrace, companionRuntime)
-
-const resumeCompanionJob = async (job: CompanionEventEnvelope) => {
-  if (!canResumeCompanionJob(job)) return
-  const projection = projectCompanionJob(job)
-  addPending(retryingJobIds, job.jobId)
-  try {
-    const result = await systemClient.resumeAgentRecovery({
-      recovery_handle: projection.recoveryHandle,
-      ...(job.workspaceId ? { workspace_id: job.workspaceId } : {}),
-      session_id: job.sessionId,
-      turn_id: job.turnId,
-      failed_step_id: projection.failedStep,
-    })
-    if (result.ok === false) {
-      ElMessage.error(t('trace.message.resumeHandleExpired'))
-      return
-    }
-    await loadCompanionRuntime()
-    ElMessage.success(t('trace.message.resumed'))
-  } catch (error) {
-    const status = typeof error === 'object' && error !== null && 'status' in error
-      ? Number((error as { status?: unknown }).status)
-      : 0
-    // HttpClientError normalizes both ``code`` and legacy payload.error.
-    const backendCode = typeof error === 'object' && error !== null && 'code' in error
-      ? String((error as { code?: unknown }).code || '')
-      : ''
-    if (status === 409 || backendCode === 'invalid_or_expired_recovery_handle') {
-      ElMessage.error(t('trace.message.resumeHandleExpired'))
-    } else {
-      ElMessage.error(t('trace.message.resumeFailed'))
-    }
-  } finally {
-    removePending(retryingJobIds, job.jobId)
-  }
-}
-
-const retryCompanionJob = async (job: CompanionEventEnvelope, unknownEffectAcknowledged = false) => {
-  if (!canRetryCompanionJob(job) && !(unknownEffectAcknowledged && canConfirmUnknownEffectRetry(job))) return
-  addPending(retryingJobIds, job.jobId)
-  try {
-    if (isToolCompanionJob(job)) {
-      const toolName = companionToolName(job)
-      const args = companionJobToolArgs(job)
-      if (!toolName || !args) return
-      const retryRequestId = `${job.requestId}:retry:${Date.now()}`
-      const socketClient = getSocketClient()
-      if (!socketClient.isConnected()) {
-        ElMessage.error(t('trace.message.realtimeDisconnected'))
-        return
-      }
-      socketClient.sendToolCall(retryRequestId, toolName, args, {
-        requestId: retryRequestId,
-        runId: job.runId,
-        jobId: job.jobId,
-        source: 'desktop',
-        retry: true,
-      })
-      ElMessage.success(t('trace.message.retrySent'))
-      await new Promise(resolve => window.setTimeout(resolve, 80))
-      await loadCompanionRuntime()
-      return
-    }
-    const taskId = String(job.data?.taskId || '').trim()
-    if (!taskId) return
-    const result = await runScheduleNow(taskId)
-    if (result?.ok) {
-      ElMessage.success(t('trace.message.jobRequeued'))
-      await Promise.all([loadCompanionRuntime(), loadSchedules()])
-    }
-  } finally {
-    removePending(retryingJobIds, job.jobId)
-  }
-}
-
-const recheckCompanionJob = async (job: CompanionEventEnvelope) => {
-  if (!canRecheckCompanionJob(job)) return
-  const toolName = companionToolName(job)
-  const args = companionJobToolArgs(job)
-  if (!toolName || !args) return
-  addPending(recheckingJobIds, job.jobId)
-  try {
-    const recheckId = `${job.requestId}:recheck:${Date.now()}`
-    const result = await getSocketClient().requestToolRecheck(recheckId, toolName, args, {
-      // Keep the job identity stable so the backend can append evidence to
-      // the terminal job without creating a second job stream.
-      requestId: job.requestId,
-      runId: job.runId,
-      jobId: job.jobId,
-      source: 'desktop',
-    })
-    if (result.status === 'verified') ElMessage.success(t('trace.message.statusVerified'))
-    else if (result.status === 'unverified') ElMessage.warning(t('trace.message.statusUnverified'))
-    else if (result.status === 'unavailable') ElMessage.warning(t('trace.message.recheckUnavailable'))
-    else ElMessage.error(t('trace.message.recheckFailed'))
-    await loadCompanionRuntime()
-  } catch {
-    ElMessage.error(t('trace.message.recheckTimeout'))
-  } finally {
-    removePending(recheckingJobIds, job.jobId)
-  }
-}
-
-const confirmUnknownEffectRetry = async (job: CompanionEventEnvelope) => {
-  if (!canConfirmUnknownEffectRetry(job)) return
-  try {
-    await ElMessageBox.confirm(
-      t('trace.confirm.unknownEffectBody'),
-      t('trace.confirm.unknownEffectTitle'),
-      {
-        confirmButtonText: t('trace.confirm.checkedRetry'),
-        cancelButtonText: t('trace.confirm.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-  await retryCompanionJob(job, true)
-}
 
 const downloadDiagnosticBundle = () => {
   if (!selectedTrace.value) return
