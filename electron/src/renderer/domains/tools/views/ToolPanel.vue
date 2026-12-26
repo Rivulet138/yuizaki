@@ -6,17 +6,17 @@
     <div class="tool-panel">
       <p v-if="actionResult" role="status" aria-live="polite">{{ actionResult }}</p>
       <div v-if="uncertainStreamRequest" role="alert">
-        <p>原请求 {{ uncertainStreamRequest }} 的副作用待确认，暂停执行新动作。</p>
-        <el-button size="small" plain :loading="queryingStreamAction" @click="reconcileStreamExecution">查询原请求权威状态</el-button>
+        <p>{{ t('tools.recovery.pendingEffects', { requestId: uncertainStreamRequest }) }}</p>
+        <el-button size="small" plain :loading="queryingStreamAction" @click="reconcileStreamExecution">{{ t('tools.recovery.queryAuthority') }}</el-button>
         <template v-if="uncertainStreamAction?.requestId === uncertainStreamRequest && uncertainStreamAction.recovery.canResolve">
-          <el-button v-if="!uncertainStreamAction.recovery.humanTakeover" size="small" plain :loading="resolvingStreamAction" @click="takeOverStreamRecovery">开启人工接管以核对结果</el-button>
+          <el-button v-if="!uncertainStreamAction.recovery.humanTakeover" size="small" plain :loading="resolvingStreamAction" @click="takeOverStreamRecovery">{{ t('tools.recovery.takeOver') }}</el-button>
           <template v-else>
-            <el-button size="small" type="warning" plain :disabled="resolvingStreamAction || queryingStreamAction" @click="resolveUnknownStreamAction('known_success')">人工确认已成功</el-button>
-            <el-button size="small" type="danger" plain :disabled="resolvingStreamAction || queryingStreamAction" @click="resolveUnknownStreamAction('failed')">人工确认未完成/失败</el-button>
+            <el-button size="small" type="warning" plain :disabled="resolvingStreamAction || queryingStreamAction" @click="resolveUnknownStreamAction('known_success')">{{ t('tools.recovery.confirmSuccess') }}</el-button>
+            <el-button size="small" type="danger" plain :disabled="resolvingStreamAction || queryingStreamAction" @click="resolveUnknownStreamAction('failed')">{{ t('tools.recovery.confirmFailure') }}</el-button>
           </template>
         </template>
       </div>
-      <p v-for="(status, source) in listStatus" v-show="status.error" :key="`error:${source}`" role="alert">{{ listLabels[source] || source }}刷新失败：{{ status.error }}</p>
+      <p v-for="(status, source) in listStatus" v-show="status.error" :key="`error:${source}`" role="alert">{{ t('tools.recovery.listRefreshFailed', { source: listLabels[source] || source, error: status.error }) }}</p>
       <nav class="tool-view-nav" :aria-label="t('tools.viewNavAria')" role="tablist">
         <button
           v-for="view in toolViews"
@@ -56,7 +56,7 @@
             <h3>{{ t('tools.stream.title') }}</h3>
           </div>
           <div class="section-actions">
-            <el-tag :type="streamStatusTagType" effect="light">{{ streamStatusLabel }}</el-tag>
+            <el-tag :type="streamStatusTag" effect="light">{{ streamStatusLabel }}</el-tag>
             <el-button plain :loading="loadingStreamProbe" @click="probeStream">{{ t('tools.stream.probeAdapter') }}</el-button>
             <el-button plain :icon="Refresh" :loading="loadingStream" @click="loadStream">{{ t('tools.refresh') }}</el-button>
           </div>
@@ -123,7 +123,7 @@
         <div class="stream-safety-controls stream-obs-config">
           <div>
             <strong>OBS WebSocket</strong>
-            <small>{{ streamSnapshot?.adapter?.passwordConfigured ? t('tools.stream.obsPasswordConfigured') : t('tools.stream.obsPasswordNotConfigured') }} · {{ t('tools.stream.obsPasswordTemporary') }}</small>
+            <small>{{ streamSnapshot?.adapter?.passwordConfigured ? t('tools.stream.obsPasswordConfigured') : t('tools.stream.obsPasswordNotConfigured') }} 路 {{ t('tools.stream.obsPasswordTemporary') }}</small>
           </div>
           <div class="stream-obs-fields">
             <el-input v-model="obsEndpointDraft" size="small" placeholder="ws://127.0.0.1:4455" clearable />
@@ -136,7 +136,7 @@
         <div class="stream-safety-controls stream-profile-controls">
           <div>
             <strong>{{ t('tools.stream.obsProfileTitle') }}</strong>
-            <small>{{ obsProfiles.length ? `${obsCurrentProfile || t('tools.state.notSelected')} · ${t('tools.stream.obsProfileCount', { count: obsProfiles.length })}` : t('tools.state.notLoaded') }}</small>
+            <small>{{ obsProfiles.length ? `${obsCurrentProfile || t('tools.state.notSelected')} 路 ${t('tools.stream.obsProfileCount', { count: obsProfiles.length })}` : t('tools.state.notLoaded') }}</small>
           </div>
           <div class="stream-profile-fields">
             <el-select v-model="obsProfileDraft" size="small" filterable allow-create clearable :placeholder="t('tools.stream.obsProfileNamePlaceholder')">
@@ -199,7 +199,7 @@
           <div v-for="item in streamCapabilities" :key="item.id" class="stream-capability-row">
             <div>
               <strong>{{ item.name || item.id }}</strong>
-              <small>{{ item.available ? (item.executionReady ? t('tools.stream.capabilityExecutable') : item.needsConfig ? t('tools.stream.capabilityNeedsObs') : t('tools.stream.capabilityLocalOnly')) : t('tools.state.notConnected') }} · {{ streamRiskLabel(item.riskLevel) }}</small>
+              <small>{{ item.available ? (item.executionReady ? t('tools.stream.capabilityExecutable') : item.needsConfig ? t('tools.stream.capabilityNeedsObs') : t('tools.stream.capabilityLocalOnly')) : t('tools.state.notConnected') }} 路 {{ streamRiskLabel(item.riskLevel) }}</small>
             </div>
             <el-button
               size="small"
@@ -224,9 +224,9 @@
           >{{ streamPreviewExecutionReady ? t('tools.stream.confirmExecute') : t('tools.stream.capabilityNeedsObs') }}</el-button>
         </div>
         <div v-if="streamExecution" class="stream-execution-note" :class="{ failed: !streamExecution.ok }">
-          <strong>{{ uncertainStreamRequest || streamExecution.outcome === 'unknown_effect' ? '结果未知' : streamExecution.ok ? t('tools.stream.executionDone') : t('tools.stream.executionFailed') }}</strong>
+          <strong>{{ uncertainStreamRequest || streamExecution.outcome === 'unknown_effect' ? t('tools.recovery.unknown') : streamExecution.ok ? t('tools.stream.executionDone') : t('tools.stream.executionFailed') }}</strong>
           <span>{{ actionResult }}</span>
-          <el-button v-if="uncertainStreamRequest" size="small" plain @click="reconcileStreamExecution">查询原请求状态</el-button>
+          <el-button v-if="uncertainStreamRequest" size="small" plain @click="reconcileStreamExecution">{{ t('tools.recovery.queryOriginal') }}</el-button>
         </div>
         <div class="stream-actions-heading">
           <strong>{{ t('tools.stream.auditTitle') }}</strong>
@@ -236,7 +236,7 @@
           <div v-for="action in streamActions" :key="`${action.requestId}:${action.at}:${action.status}`" class="stream-action-row">
             <div>
               <strong>{{ action.action }}</strong>
-              <small>{{ formatStreamActionStatus(action.status) }} · {{ formatStreamEventTime(action.at) }}</small>
+              <small>{{ formatStreamActionStatus(action.status) }} 路 {{ formatStreamEventTime(action.at) }}</small>
             </div>
             <small v-if="action.verificationStatus || action.errorCode">{{ action.verificationStatus || action.errorCode }}</small>
           </div>
@@ -253,7 +253,7 @@
           <div v-for="event in streamEvents" :key="event.eventId || event.id || `${event.kind}-${event.createdAt || event.receivedAt}`" class="stream-event-row">
             <span>{{ streamEventKindLabel(event.kind) }}</span>
             <strong>{{ event.text || event.message || t('tools.stream.noText') }}</strong>
-            <small>{{ event.author || event.source || t('tools.stream.localSource') }} · {{ formatStreamEventTime(event.createdAt ?? event.receivedAt ?? event.at) }} · {{ event.delivered ? t('tools.stream.delivered') : t('tools.stream.localQueueOnly') }}</small>
+            <small>{{ event.author || event.source || t('tools.stream.localSource') }} 路 {{ formatStreamEventTime(event.createdAt ?? event.receivedAt ?? event.at) }} 路 {{ event.delivered ? t('tools.stream.delivered') : t('tools.stream.localQueueOnly') }}</small>
             <div class="stream-event-actions">
               <el-button
                 size="small"
@@ -297,7 +297,7 @@
               :disabled="Boolean(generatingStreamDraft)"
               @click="retryStreamDraft(draft)"
             >{{ t('tools.stream.regenerate') }}</el-button>
-            <small>{{ streamDraftDeliveryLabel(draft) }} · {{ formatStreamEventTime(draft.createdAt) }}</small>
+            <small>{{ streamDraftDeliveryLabel(draft) }} 路 {{ formatStreamEventTime(draft.createdAt) }}</small>
           </div>
         </div>
         <el-empty v-else :description="t('tools.stream.emptyDrafts')" :image-size="40" />
@@ -602,28 +602,34 @@ import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
 import { useImportedSkills } from '../composables/useImportedSkills'
-import { skillCategoryLabel as projectSkillCategoryLabel } from '../skillCatalogProjection'
+import { useTwitchConfig } from '../composables/useTwitchConfig'
+import { describeFailure } from '@/shared/errors/describe-error'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
-import type { AgentTraceSnapshot, MCPSnapshot } from '../../../../shared/agent'
+import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot } from '../../../../shared/agent'
 import { toolActionStatusLabel } from '../toolActionProjection'
-import { buildPluginHealthPresentation } from '../pluginHealthProjection'
-import { buildCapabilitySourceCards, buildToolHealthItems, type CapabilitySourceCard, type ToolHealthAction, type ToolHealthItem } from '../toolPanelOverviewProjection'
-import { buildMcpRows, isMcpErrored, type MCPRow } from '../mcpProjections'
-import { describeFailure } from '@/shared/errors/describe-error'
+import type { ImportedSkillCatalogItem } from '../importedSkillFormat'
+import { mergeSkillCatalogItems } from '../skillCatalogProjection'
 import { toolLogFromRuntimeLoop, toolLogFromStep, toolLogTagType, type ToolLogItem } from '../toolLogProjection'
 import { createCapabilityPresentation } from '../capabilityPresentation'
 import { createToolCapabilityDescriptionOverrides } from '../capabilityDescriptionOverrides'
-import { buildObsConfigPayload, buildStreamModerationPayload, buildTwitchClearConfigPayload, buildTwitchConfigPayload, countModerationTerms } from '../streamConfig'
-import { canDeleteFilteredImportedSkills, countBuiltInSkillItems, filterImportedSkillItems, filterSkillCatalogItems, getImportedSkillSelectionProjection, getSkillCategoryOptions, mergeSkillCatalogItems, skillStorageLabel as projectSkillStorageLabel, skillStorageTagType as projectSkillStorageTagType } from '../skillCatalogProjection'
+import { buildObsConfigPayload, buildStreamModerationPayload, countModerationTerms } from '../streamConfig'
+import { createStreamPresentation, streamStateLabel, streamStatusTagType } from '../streamPresentation'
+import { getStreamSubscriptionStatusLabel, indexStreamDrafts, isStreamPreviewExecutionReady } from '../streamProjections'
+import { filterCapabilityDescriptors, isDirectExecutableCapability } from '../toolCapabilityFilters'
+import { buildCapabilitySourceCards, buildToolHealthItems, type CapabilitySourceCard, type ToolHealthItem } from '../toolPanelOverviewProjection'
+import { canDeleteFilteredImportedSkills, countBuiltInSkillItems, filterImportedSkillItems, filterSkillCatalogItems, getImportedSkillSelectionProjection, getSkillCategoryOptions, skillStorageLabel as projectSkillStorageLabel, skillStorageTagType as projectSkillStorageTagType } from '../skillCatalogProjection'
+
+import { skillCategoryLabel as projectSkillCategoryLabel } from '../skillCatalogProjection'
+
+const { streamActionLabel, streamDraftDeliveryLabel, formatStreamEventTime, formatStreamActionStatus, streamEventKindLabel, streamRiskLabel, streamEventId } = createStreamPresentation(t)
 
 type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
 type CapabilityKindFilter = CapabilityKind | ''
 type CapabilityRiskFilter = CapabilityRiskLevel | ''
 type ApprovalFilter = 'all' | 'required' | 'free'
-type MetricTone = 'blue' | 'amber' | 'rose' | 'emerald'
 type SkillCategoryFilter = 'all' | string
-type HealthActionKey = ToolHealthAction
+type HealthActionKey = 'ready' | 'approval' | 'mcp-error' | 'plugin-error' | 'trace'
 type ToolViewId = 'status' | 'stream' | 'capabilities' | 'skills' | 'history'
 
 const toolViews = computed<Array<{ id: ToolViewId; label: string }>>(() => [
@@ -637,18 +643,35 @@ const activeToolView = ref<ToolViewId>('status')
 const route = useRoute()
 const router = useRouter()
 
-type SourceCard = CapabilitySourceCard
-
 interface RiskOption {
   value: CapabilityRiskLevel
   label: string
 }
 
-type HealthItem = ToolHealthItem
+type MCPRow = MCPServerConfigSnapshot & MCPServerStatusSnapshot & {
+  name: string
+  connected: boolean
+  tools_count: number
+  resources_count: number
+  prompts_count: number
+}
 
 const uiCapabilities = useUiCapabilities()
 const listStatus = ref<Record<string, { error: string; updatedAt: string }>>({})
-const listLabels: Record<string, string> = { plugins: '插件', capabilities: '能力', history: '调用历史', mcp: 'MCP', stream: '直播状态', events: '直播事件', drafts: '回复草稿', actions: '动作审计', consumer: '草稿消费', obs: 'OBS 场景列表', twitch: 'Twitch 配置', skills: '技能目录' }
+const listLabels = computed<Record<string, string>>(() => ({
+  plugins: t('tools.recovery.list.plugins'),
+  capabilities: t('tools.recovery.list.capabilities'),
+  history: t('tools.recovery.list.history'),
+  stream: t('tools.recovery.list.stream'),
+  events: t('tools.recovery.list.events'),
+  drafts: t('tools.recovery.list.drafts'),
+  actions: t('tools.recovery.list.actions'),
+  consumer: t('tools.recovery.list.consumer'),
+  obs: t('tools.recovery.list.obs'),
+  twitch: t('tools.recovery.list.twitch'),
+  skills: t('tools.recovery.list.skills'),
+  mcp: 'MCP',
+}))
 const actionResult = ref('')
 const uncertainRequestKey = `yuizaki.stream.unknown:${String(route.params.workspaceId || 'default')}`
 const readUncertainRequest = () => {
@@ -677,7 +700,7 @@ const beginListRead = (key: string) => {
 }
 const listSucceeded = (key: string) => { listStatus.value[key] = { error: '', updatedAt: new Date().toLocaleString() } }
 const listFailed = (key: string, error: unknown) => {
-  listStatus.value[key] = { error: describeFailure(error, '刷新失败'), updatedAt: listStatus.value[key]?.updatedAt || '' }
+  listStatus.value[key] = { error: describeFailure(error, t('tools.recovery.refreshFailed')), updatedAt: listStatus.value[key]?.updatedAt || '' }
 }
 const logs = ref<ToolLogItem[]>([])
 const pluginTools = ref<PluginToolCapabilityContribution[]>([])
@@ -745,7 +768,7 @@ const obsProfileDraft = ref('')
 const configuringObs = ref(false)
 const savingTwitchConfig = ref(false)
 const probingTwitchConfig = ref(false)
-const twitchConfigStatus = ref<{ secureStorageAvailable: boolean; configured: Record<string, boolean> } | null>(null)
+const twitchConfigStatus = ref<Awaited<ReturnType<typeof systemClient.twitchConfig>> | null>(null)
 const twitchClientIdDraft = ref('')
 const twitchEventsubSecretDraft = ref('')
 const twitchEventsubTokenDraft = ref('')
@@ -782,7 +805,6 @@ const riskOptions = computed<RiskOption[]>(() => [
 const capabilityDescriptionOverrides = computed(() => createToolCapabilityDescriptionOverrides(t))
 
 const {
-  kindLabel,const {
   kindLabel,
   kindTagType,
   displayCapabilityDescription,
@@ -817,40 +839,36 @@ const pluginIssueCount = computed(() => (
 ))
 const allSkillItems = computed<ImportedSkillCatalogItem[]>(() => mergeSkillCatalogItems(curatedSkillRecommendations, importedSkillItems.value))
 const builtInSkillCount = computed(() => countBuiltInSkillItems(allSkillItems.value))
-const mcpRows = computed<MCPRow[]>(() => buildMcpRows(mcpSnapshot.value))
+const mcpRows = computed<MCPRow[]>(() => {
+  const snapshot = mcpSnapshot.value
+  if (!snapshot) return []
+  return Object.entries(snapshot.servers || {})
+    .map(([name, server]) => {
+      const status = snapshot.status?.[name] || {}
+      return {
+        ...server,
+        ...status,
+        name,
+        transport: status.transport || server.transport,
+        enabled: server.enabled,
+        connected: Boolean(status.connected),
+        tools_count: status.tools_count ?? 0,
+        resources_count: status.resources_count ?? 0,
+        prompts_count: status.prompts_count ?? 0,
+      }
+    })
+    .sort((left, right) => Number(right.enabled) - Number(left.enabled) || left.name.localeCompare(right.name, 'zh-CN'))
+})
 const mcpErrorCount = computed(() => mcpLoadError.value ? 1 : mcpRows.value.filter(isMcpErrored).length)
 const streamCapabilities = computed<StreamCapabilityDescriptor[]>(() => streamSnapshot.value?.capabilities ?? [])
 const streamDraftByEventId = computed(() => {
   return indexStreamDrafts(streamDrafts.value)
 })
-const streamStatusLabel = computed(() => {
-  const state = streamSnapshot.value?.state || 'disconnected'
-  const labels: Record<string, string> = {
-    disconnected: t('tools.stream.stateDisconnected'), ready: t('tools.stream.stateReady'), preview: t('tools.stream.statePreview'), live: t('tools.stream.stateLive'), ending: t('tools.stream.stateEnding'), ended: t('tools.stream.stateEnded'), error: t('tools.stream.stateError'),
-  }
-  return labels[state] || state
-})
-const streamStatusTagType = computed<TagType>(() => {
-  const state = streamSnapshot.value?.state
-  if (state === 'live' || state === 'ready') return 'success'
-  if (state === 'preview') return 'primary'
-  if (state === 'error') return 'danger'
-  return 'info'
-})
+const streamStatusLabel = computed(() => streamStateLabel(streamSnapshot.value?.state, t))
+const streamStatusTag = computed<TagType>(() => streamStatusTagType(streamSnapshot.value?.state))
 const streamPreviewExecutionReady = computed(() => {
   return isStreamPreviewExecutionReady(streamSnapshot.value?.preview, streamCapabilities.value)
 })
-function streamActionLabel(action: unknown) {
-  const labels: Record<string, string> = {
-    'stream.chat_send': t('tools.stream.actionChatSend'),
-    'stream.profile_switch': t('tools.stream.actionProfileSwitch'),
-    'stream.scene_switch': t('tools.stream.actionSceneSwitch'),
-    'stream.start': t('tools.stream.actionStart'),
-    'stream.stop': t('tools.stream.actionStop'),
-  }
-  const value = typeof action === 'string' ? action : ''
-  return labels[value] || value || t('tools.stream.actionFallback')
-}
 
 const twitchSubscriptionOptions = computed(() => [
   { value: 'channel.chat.message', label: t('tools.stream.subscriptionChatMessage') },
@@ -864,7 +882,7 @@ const streamSubscriptionStatusLabel = computed(() => getStreamSubscriptionStatus
 
 const skillCategoryOptions = computed(() => getSkillCategoryOptions(allSkillItems.value, t))
 
-const healthItems = computed<HealthItem[]>(() => buildToolHealthItems({
+const healthItems = computed<ToolHealthItem[]>(() => buildToolHealthItems({
   ready: readyCapabilityCount.value,
   approval: approvalRequiredCount.value,
   mcpError: mcpErrorCount.value,
@@ -872,11 +890,25 @@ const healthItems = computed<HealthItem[]>(() => buildToolHealthItems({
   trace: recentToolLogs.value.length,
 }, t))
 
-const sourceCards = computed<SourceCard[]>(() => buildCapabilitySourceCards(capabilities.value, t))
+const sourceCards = computed<CapabilitySourceCard[]>(() => buildCapabilitySourceCards(capabilities.value, t))
 
-const pluginHealthPresentation = computed(() => buildPluginHealthPresentation(pluginLoadFailures.value, pluginStates.value, t))
-const pluginHealthLabel = computed(() => pluginHealthPresentation.value.label)
-const pluginHealthTagType = computed<TagType>(() => pluginHealthPresentation.value.tagType)
+const pluginHealthLabel = computed(() => {
+  const blocked = pluginStates.value.filter(item => ['blocked', 'error'].includes(item.status)).length
+  const degraded = pluginStates.value.filter(item => item.status === 'degraded').length
+  if (pluginLoadFailures.value.length) return t('tools.history.pluginLoadFailures', { count: pluginLoadFailures.value.length })
+  if (blocked) return t('tools.history.pluginBlocked', { count: blocked })
+  if (degraded) return t('tools.history.pluginDegraded', { count: degraded })
+  if (pluginStates.value.length) return t('tools.history.pluginLoaded', { count: pluginStates.value.length })
+  return t('tools.history.pluginEmpty')
+})
+
+const pluginHealthTagType = computed<TagType>(() => {
+  if (pluginLoadFailures.value.length) return 'danger'
+  if (pluginStates.value.some(item => ['blocked', 'error'].includes(item.status))) return 'danger'
+  if (pluginStates.value.some(item => item.status === 'degraded')) return 'warning'
+  if (pluginStates.value.length) return 'success'
+  return 'info'
+})
 
 const filteredCapabilities = computed(() => filterCapabilityDescriptors(
   capabilities.value,
@@ -948,8 +980,15 @@ const activeFilterLabel = computed(() => {
   const risk = filterRisk.value ? riskLabel(filterRisk.value) : t('tools.filter.allRisks')
   const approval = filterApproval.value === 'required' ? t('tools.health.approval') : filterApproval.value === 'free' ? t('tools.approvalFree') : t('tools.filter.allApprovals')
   const preset = healthItems.value.find(item => item.key === activeHealthKey.value)?.label
-  return `${preset || kind} · ${risk} · ${approval}`
+  return `${preset || kind} 路 ${risk} 路 ${approval}`
 })
+
+
+
+
+function isMcpErrored(server: MCPRow) {
+  return Boolean(server.enabled && !server.connected && (server.last_error || server.inventory_error || server.message))
+}
 
 function applyHealthAction(action: HealthActionKey) {
   activeHealthKey.value = action
@@ -1131,118 +1170,40 @@ async function loadStream() {
   }
 }
 
-async function loadTwitchConfigStatus() {
-  const isCurrent = beginListRead('twitch')
-  const providerBefore = twitchSubscriptionProviderDraft.value
-  try {
-    const result = await systemClient.twitchConfig()
-    if (!isCurrent()) return
-    listSucceeded('twitch')
-    twitchConfigStatus.value = result
-    if (providerBefore === 'none' && twitchSubscriptionProviderDraft.value === providerBefore) twitchSubscriptionProviderDraft.value = result.subscriptionProvider === 'twitch-helix'
-      ? 'helix'
-      : result.subscriptionProvider || 'none'
-    if (!result.secureStorageAvailable) {
-      ElMessage.warning(t('tools.stream.secureStoreUnavailable'))
-    }
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('twitch', error)
-  }
-}
-
-const twitchConfigStatusText = computed(() => {
-  const status = twitchConfigStatus.value
-  if (!status) return t('tools.stream.twitchStatusFailed')
-  if (!status.secureStorageAvailable) return t('tools.stream.twitchStatusUnavailable')
-  const configured = Object.entries(status.configured).filter(([, value]) => value).map(([key]) => key)
-  return configured.length ? t('tools.stream.twitchStatusSaved', { count: configured.length }) : t('tools.stream.twitchStatusUnconfigured')
-})
-
-async function probeTwitchConfig() {
-  probingTwitchConfig.value = true
-  try {
-    const result = await systemClient.probeTwitch()
-    if (result.ok !== true) {
-      ElMessage.warning(String(result.error || t('tools.stream.twitchProbeFailed')))
-      return
-    }
-    const configured = result.configured as Record<string, unknown> | undefined
-    const ready = configured && Object.values(configured).filter(Boolean).length
-    ElMessage.info(t('tools.stream.twitchProbeDone', { count: ready || 0 }))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.twitchProbeError', { message }))
-  } finally {
-    probingTwitchConfig.value = false
-  }
-}
-
-function twitchConfigPayload() {
-  return buildTwitchConfigPayload({
-    clientId: twitchClientIdDraft.value,
-    eventsubSecret: twitchEventsubSecretDraft.value,
-    eventsubToken: twitchEventsubTokenDraft.value,
-    chatToken: twitchChatTokenDraft.value,
-    broadcasterId: twitchBroadcasterIdDraft.value,
-    senderId: twitchSenderIdDraft.value,
-    moderatorId: twitchModeratorIdDraft.value,
-    channel: twitchChannelDraft.value,
-    username: twitchUsernameDraft.value,
-    eventsubCallbackUrl: twitchEventsubCallbackUrlDraft.value,
-    subscriptionProvider: twitchSubscriptionProviderDraft.value,
-  })
-}
-
-const twitchDraftFields = () => ({
+const twitchDraftFields = {
   clientId: twitchClientIdDraft, eventsubSecret: twitchEventsubSecretDraft, eventsubToken: twitchEventsubTokenDraft,
   chatToken: twitchChatTokenDraft, broadcasterId: twitchBroadcasterIdDraft, senderId: twitchSenderIdDraft,
   moderatorId: twitchModeratorIdDraft, channel: twitchChannelDraft, username: twitchUsernameDraft,
   eventsubCallbackUrl: twitchEventsubCallbackUrlDraft,
+}
+const {
+  statusText: twitchConfigStatusText,
+  loadConfigStatus: loadTwitchConfigStatus,
+  probeConfig: probeTwitchConfig,
+  saveConfig: saveTwitchConfig,
+  clearConfig: clearTwitchConfig,
+} = useTwitchConfig({
+  state: {
+    status: twitchConfigStatus,
+    provider: twitchSubscriptionProviderDraft,
+    probing: probingTwitchConfig,
+    saving: savingTwitchConfig,
+    drafts: twitchDraftFields,
+    actionResult,
+  },
+  beginListRead,
+  listSucceeded,
+  listFailed,
+  loadStream,
+  translate: t,
+  describeFailure,
+  notify: {
+    warning: (message) => ElMessage.warning(message),
+    info: (message) => ElMessage.info(message),
+    success: (message) => ElMessage.success(message),
+    error: (message) => ElMessage.error(message),
+  },
 })
-async function saveTwitchConfig() {
-  if (savingTwitchConfig.value) return
-  const submitted = twitchConfigPayload()
-  savingTwitchConfig.value = true
-  try {
-    const result = await systemClient.updateTwitchConfig(submitted)
-    if (result.ok !== true) {
-      ElMessage.warning(String(result.error || t('tools.stream.twitchSaveNotApplied')))
-      return
-    }
-    for (const [key, field] of Object.entries(twitchDraftFields())) {
-      if (field.value.trim() === submitted[key]) field.value = ''
-    }
-    actionResult.value = 'Twitch 配置已保存；连接可用性待探测。'
-    ElMessage.success(actionResult.value)
-    await Promise.allSettled([loadStream(), loadTwitchConfigStatus()])
-    await probeTwitchConfig()
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.twitchSaveError', { message }))
-  } finally {
-    savingTwitchConfig.value = false
-  }
-}
-
-async function clearTwitchConfig() {
-  if (savingTwitchConfig.value) return
-  savingTwitchConfig.value = true
-  try {
-    const result = await systemClient.updateTwitchConfig(buildTwitchClearConfigPayload())
-    if (result.ok !== true) {
-      ElMessage.warning(String(result.error || t('tools.stream.twitchClearNotApplied')))
-      return
-    }
-    await Promise.all([loadStream(), loadTwitchConfigStatus()])
-    ElMessage.success(t('tools.stream.twitchCleared'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.twitchClearError', { message }))
-  } finally {
-    savingTwitchConfig.value = false
-  }
-}
 
 async function configureObs() {
   if (configuringObs.value) return
@@ -1256,7 +1217,7 @@ async function configureObs() {
       allowRemote: obsAllowRemote.value,
     }))
     if (obsPasswordDraft.value === submittedPassword) obsPasswordDraft.value = ''
-    actionResult.value = 'OBS 配置已保存；连接可用性待探测。'
+    actionResult.value = t('tools.recovery.obsSaved')
     ElMessage.success(actionResult.value)
     await Promise.allSettled([loadStream()])
     await probeStream()
@@ -1411,7 +1372,7 @@ async function loadStreamActions() {
   try {
     const result: StreamActionsSnapshot = await systemClient.streamActions(100)
     if (!isCurrent()) return
-    if (result.ok !== true || !Array.isArray(result.unresolvedRequestIds)) throw new Error(result.error || '宿主未提供权威未决动作列表；暂停执行新动作')
+    if (result.ok !== true || !Array.isArray(result.unresolvedRequestIds)) throw new Error(result.error || t('tools.recovery.missingActions'))
     streamActions.value = result.actions ?? []
     streamActionsLoaded.value = true
     if (!uncertainStreamRequest.value && result.unresolvedRequestIds?.length) {
@@ -1511,9 +1472,6 @@ async function disconnectTwitch() {
   }
 }
 
-function streamEventId(event: StreamLocalEvent) {
-  return String(event.eventId || event.id || '').trim()
-}
 
 async function generateStreamDraft(event: StreamLocalEvent) {
   if (generatingStreamDraft.value) return
@@ -1567,12 +1525,6 @@ async function retryStreamDraft(draft: StreamReplyDraft) {
   }
 }
 
-function streamDraftDeliveryLabel(draft: StreamReplyDraft) {
-  if (draft.sendStatus === 'known_success' || draft.sent) return t('tools.stream.deliveryConfirmed')
-  if (draft.sendStatus === 'unknown_effect') return t('tools.stream.deliveryUnknown')
-  if (draft.sendStatus === 'failed') return t('tools.stream.deliveryFailed')
-  return draft.status === 'generated' ? t('tools.stream.deliveryDraftOnly') : t('tools.stream.deliveryGenerateFailed')
-}
 
 async function toggleStreamTakeover() {
   loadingStreamTakeover.value = true
@@ -1593,34 +1545,8 @@ async function toggleStreamTakeover() {
   }
 }
 
-function formatStreamEventTime(value: number | string | null | undefined) {
-  if (value == null || value === '') return t('tools.time.unknown')
-  const date = new Date(typeof value === 'number' ? value : String(value))
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleTimeString()
-}
 
-function formatStreamActionStatus(status: string | undefined) {
-  const labels: Record<string, string> = {
-    sending: t('tools.stream.statusSending'),
-    known_success: t('tools.stream.statusKnownSuccess'),
-    unknown_effect: t('tools.stream.statusUnknownEffect'),
-    failed: t('tools.stream.statusFailed'),
-  }
-  return labels[status || ''] || status || t('tools.stream.statusUnknown')
-}
 
-function streamEventKindLabel(kind: string | undefined) {
-  const labels: Record<string, string> = {
-    'channel.chat.message': t('tools.stream.subscriptionChatMessage'),
-    'channel.follow': t('tools.stream.eventKindFollow'),
-    'channel.subscribe': t('tools.stream.eventKindSubscribe'),
-    'channel.cheer': t('tools.stream.eventKindCheer'),
-    'channel.raid': 'Raid',
-    'stream.online': t('tools.stream.eventKindOnline'),
-    'stream.offline': t('tools.stream.eventKindOffline'),
-  }
-  return labels[kind || ''] || kind || t('tools.stream.eventKindFallback')
-}
 
 async function probeStream() {
   loadingStreamProbe.value = true
@@ -1701,10 +1627,6 @@ async function previewDraftSend(draft: StreamReplyDraft) {
   await previewStream('stream.chat_send', { text: draft.reply, draftId: draft.draftId }, `stream.chat_send:${draft.draftId}`)
 }
 
-function streamRiskLabel(risk: string | undefined) {
-  const labels: Record<string, string> = { safe: t('tools.risk.safe'), low: t('tools.risk.low'), medium: t('tools.risk.medium'), high: t('tools.risk.high'), critical: t('tools.risk.critical') }
-  return labels[risk || ''] || risk || t('tools.risk.undeclared')
-}
 
 async function reconcileStreamExecution() {
   const generation = pageGeneration
@@ -1714,20 +1636,20 @@ async function reconcileStreamExecution() {
   try {
     const snapshot = await systemClient.streamAction(requestId)
     if (generation !== pageGeneration || requestId !== uncertainStreamRequest.value) return
-    if (!snapshot.ok || snapshot.requestId !== requestId || typeof snapshot.terminal !== 'boolean') throw new Error('宿主未返回原请求的权威状态；保持未知。')
+    if (!snapshot.ok || snapshot.requestId !== requestId || typeof snapshot.terminal !== 'boolean') throw new Error(t('tools.recovery.missingStatus'))
     uncertainStreamAction.value = snapshot
     if (snapshot.terminal && snapshot.status === 'known_success') {
       streamExecution.value = { ok: true, requestId, outcome: 'known_success', verificationStatus: snapshot.action?.verificationStatus }
       uncertainStreamRequest.value = ''
       streamPendingExecution.value = null
-      actionResult.value = `原请求 ${requestId} 已确认成功。`
+      actionResult.value = t('tools.recovery.originalSucceeded', { requestId })
     } else if (snapshot.terminal && snapshot.status === 'failed') {
       uncertainStreamRequest.value = ''
       streamPendingExecution.value = null
-      actionResult.value = `原请求 ${requestId} 已确认失败；再次执行需要人工重新预览和确认。`
+      actionResult.value = t('tools.recovery.originalFailed', { requestId })
     } else if (!snapshot.found) {
-      actionResult.value = `原请求 ${requestId} 的记录未保留或未执行，无法证明副作用状态；保持未知并禁止自动重试。`
-    } else actionResult.value = `原请求 ${requestId} ${snapshot.reason === 'in_flight' ? '仍在执行' : '副作用尚未确认'}；请核对外部平台，暂停再次执行。`
+      actionResult.value = t('tools.recovery.originalMissing', { requestId })
+    } else actionResult.value = t('tools.recovery.originalPending', { requestId, status: snapshot.reason === 'in_flight' ? t('tools.recovery.inFlight') : t('tools.recovery.effectsUnconfirmed') })
     listSucceeded('actions')
   } catch (error) { if (generation === pageGeneration) listFailed('actions', error) }
   finally { if (generation === pageGeneration) queryingStreamAction.value = false }
@@ -1738,7 +1660,7 @@ async function takeOverStreamRecovery() {
   resolvingStreamAction.value = true
   try {
     const result = await systemClient.setStreamTakeover(true)
-    if (!result.ok) throw new Error(result.error || '人工接管未生效')
+    if (!result.ok) throw new Error(result.error || t('tools.recovery.takeOverFailed'))
     streamTakeoverEnabled.value = true
     await Promise.allSettled([loadStream(), reconcileStreamExecution()])
   } catch (error) { listFailed('actions', error) }
@@ -1755,17 +1677,17 @@ async function resolveUnknownStreamAction(outcome: 'known_success' | 'failed') {
   try {
     try {
       await ElMessageBox.confirm(
-        `仅在已核对外部平台后确认：请求 ${requestId}（${action}）${outcome === 'known_success' ? '已产生预期效果' : '未完成预期效果/已失败'}。此操作只登记人工结论，不发送或重放动作；再次执行仍需新预览。`,
-        '人工确认原动作结果',
-        { type: 'warning', confirmButtonText: '确认并登记', cancelButtonText: t('tools.action.cancel') },
+        t('tools.recovery.confirmMessage', { requestId, action, outcome: outcome === 'known_success' ? t('tools.recovery.expectedSuccess') : t('tools.recovery.expectedFailure') }),
+        t('tools.recovery.confirmTitle'),
+        { type: 'warning', confirmButtonText: t('tools.recovery.confirmRecord'), cancelButtonText: t('tools.action.cancel') },
       )
     } catch { return }
     if (requestId !== uncertainStreamRequest.value) return
     const result = await systemClient.resolveStreamAction({ request_id: requestId, action, outcome, confirmed: true })
-    if (!result.ok || result.requestId !== requestId || !result.terminal || result.status !== outcome) throw new Error('人工结论尚未确认；请查询原请求。')
+    if (!result.ok || result.requestId !== requestId || !result.terminal || result.status !== outcome) throw new Error(t('tools.recovery.resolutionUnconfirmed'))
     await reconcileStreamExecution()
     await Promise.allSettled([loadStreamActions(), loadStreamDrafts()])
-    if (result.draftSyncError) listFailed('drafts', new Error(`动作结论已保存，但草稿投递状态同步失败：${result.draftSyncError}`))
+    if (result.draftSyncError) listFailed('drafts', new Error(t('tools.recovery.draftSyncFailed', { error: result.draftSyncError })))
   } catch (error) {
     listFailed('actions', error)
     await reconcileStreamExecution()
@@ -1774,7 +1696,7 @@ async function resolveUnknownStreamAction(outcome: 'known_success' | 'failed') {
 
 async function confirmStreamExecution() {
   if (loadingStreamExecute.value || uncertainStreamRequest.value) return
-  if (!streamActionsLoaded.value) { ElMessage.warning('请先成功读取动作审计，再执行新动作。'); return }
+  if (!streamActionsLoaded.value) { ElMessage.warning(t('tools.recovery.loadAuditFirst')); return }
   const pending = streamPendingExecution.value
   if (!pending?.requestId || !uiCapabilities.capability('hostHttp').available) {
     ElMessage.warning(t('tools.stream.previewExpired'))
@@ -1797,7 +1719,7 @@ async function confirmStreamExecution() {
     uncertainStreamRequest.value = frozen.requestId
     try {
       const result = await systemClient.executeStream({ ...frozen, confirmed: true })
-      if (result.requestId !== frozen.requestId) throw new Error('动作响应 requestId 不一致；保持原请求未知')
+      if (result.requestId !== frozen.requestId) throw new Error(t('tools.recovery.requestMismatch'))
       streamExecution.value = result
       if (result.state && streamSnapshot.value) streamSnapshot.value = { ...streamSnapshot.value, state: result.state }
       const terminal = result.outcome === 'known_success' || result.outcome === 'failed' || (!result.ok && result.externalSideEffects === false)
@@ -1806,14 +1728,14 @@ async function confirmStreamExecution() {
         streamPendingExecution.value = null
       }
       actionResult.value = uncertainStreamRequest.value
-        ? `请求 ${frozen.requestId} 结果未知；请查询原请求状态，暂停再次执行。`
+        ? t('tools.recovery.requestUnknown', { requestId: frozen.requestId })
         : result.ok
         ? t('tools.stream.executionDoneWith', { status: result.verificationStatus || result.outcome || t('tools.stream.submitted') })
         : result.message || result.error || t('tools.stream.executionFailedHint')
     } catch (error) {
       uncertainStreamRequest.value = frozen.requestId
-      streamExecution.value = { ok: false, requestId: frozen.requestId, outcome: 'unknown_effect', externalSideEffects: true, message: describeFailure(error, '请求结果未知') }
-      actionResult.value = `请求 ${frozen.requestId} 结果未知；请查询原请求状态，暂停再次执行。`
+      streamExecution.value = { ok: false, requestId: frozen.requestId, outcome: 'unknown_effect', externalSideEffects: true, message: describeFailure(error, t('tools.recovery.unknownFallback')) }
+      actionResult.value = t('tools.recovery.requestUnknown', { requestId: frozen.requestId })
     }
     // A refresh failure is displayed by its list; it never replaces the action result.
     await Promise.allSettled([loadStream(), loadStreamEvents(), loadStreamActions(), loadStreamDraftConsumer()])
