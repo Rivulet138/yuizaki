@@ -611,6 +611,7 @@ import { parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillC
 import { mergeImportedSkillItems, normalizeImportedSkillList, readImportedSkillsFromStorage, readStorageFlag, toPersistableImportedSkills, writeImportedSkillsToStorage, writeStorageFlag } from '../importedSkillStorage'
 import { toolLogFromRuntimeLoop, toolLogFromStep, toolLogTagType, type ToolLogItem } from '../toolLogProjection'
 import { createCapabilityPresentation } from '../capabilityPresentation'
+import { buildObsConfigPayload, buildStreamModerationPayload, buildTwitchClearConfigPayload, buildTwitchConfigPayload, countModerationTerms } from '../streamConfig'
 
 type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
 type CapabilityKindFilter = CapabilityKind | ''
@@ -1633,7 +1634,7 @@ async function probeTwitchConfig() {
 }
 
 function twitchConfigPayload() {
-  const fields: Record<string, string> = {
+  return buildTwitchConfigPayload({
     clientId: twitchClientIdDraft.value,
     eventsubSecret: twitchEventsubSecretDraft.value,
     eventsubToken: twitchEventsubTokenDraft.value,
@@ -1645,8 +1646,7 @@ function twitchConfigPayload() {
     username: twitchUsernameDraft.value,
     eventsubCallbackUrl: twitchEventsubCallbackUrlDraft.value,
     subscriptionProvider: twitchSubscriptionProviderDraft.value,
-  }
-  return Object.fromEntries(Object.entries(fields).filter(([, value]) => value.trim()))
+  })
 }
 
 const twitchDraftFields = () => ({
@@ -1684,8 +1684,7 @@ async function clearTwitchConfig() {
   if (savingTwitchConfig.value) return
   savingTwitchConfig.value = true
   try {
-    const fields = ['ClientId', 'EventsubSecret', 'EventsubToken', 'ChatToken', 'BroadcasterId', 'SenderId', 'ModeratorId', 'Channel', 'Username', 'EventsubCallbackUrl', 'SubscriptionProvider']
-    const result = await systemClient.updateTwitchConfig(Object.fromEntries(fields.map(field => [`clear${field}`, true])))
+    const result = await systemClient.updateTwitchConfig(buildTwitchClearConfigPayload())
     if (result.ok !== true) {
       ElMessage.warning(String(result.error || t('tools.stream.twitchClearNotApplied')))
       return
@@ -1706,11 +1705,11 @@ async function configureObs() {
   configuringObs.value = true
   streamLoadError.value = ''
   try {
-    await systemClient.configureObs({
-      endpoint: obsEndpointDraft.value.trim(),
-      ...(obsPasswordDraft.value ? { password: obsPasswordDraft.value } : {}),
+    await systemClient.configureObs(buildObsConfigPayload({
+      endpoint: obsEndpointDraft.value,
+      password: obsPasswordDraft.value,
       allowRemote: obsAllowRemote.value,
-    })
+    }))
     if (obsPasswordDraft.value === submittedPassword) obsPasswordDraft.value = ''
     actionResult.value = 'OBS 配置已保存；连接可用性待探测。'
     ElMessage.success(actionResult.value)
@@ -1728,11 +1727,11 @@ async function clearObsPassword() {
   if (configuringObs.value) return
   configuringObs.value = true
   try {
-    await systemClient.configureObs({
-      endpoint: obsEndpointDraft.value.trim(),
+    await systemClient.configureObs(buildObsConfigPayload({
+      endpoint: obsEndpointDraft.value,
       allowRemote: obsAllowRemote.value,
       clearPassword: true,
-    })
+    }))
     obsPasswordDraft.value = ''
     await loadStream()
     ElMessage.success(t('tools.stream.obsPasswordCleared'))
@@ -1746,7 +1745,7 @@ async function clearObsPassword() {
 
 const streamModerationSummary = computed(() => {
   if (!streamModerationEnabled.value) return t('tools.state.closed')
-  const terms = streamModerationTermsInput.value.split(',').map(item => item.trim()).filter(Boolean).length
+  const terms = countModerationTerms(streamModerationTermsInput.value)
   const slow = streamModerationSlowModeSeconds.value > 0 ? t('tools.stream.moderationSlow', { seconds: streamModerationSlowModeSeconds.value }) : t('tools.stream.moderationNoSlow')
   return t('tools.stream.moderationSummary', { terms, slow, rate: streamModerationMaxMessagesPerMinute.value })
 })
@@ -1755,16 +1754,12 @@ async function saveStreamModeration() {
   if (loadingStreamModeration.value) return
   loadingStreamModeration.value = true
   try {
-    const blockedTerms = streamModerationTermsInput.value
-      .split(',')
-      .map(item => item.trim())
-      .filter(Boolean)
-    const result = await systemClient.updateStreamModeration({
+    const result = await systemClient.updateStreamModeration(buildStreamModerationPayload({
       enabled: streamModerationEnabled.value,
-      blockedTerms,
+      terms: streamModerationTermsInput.value,
       slowModeSeconds: streamModerationSlowModeSeconds.value,
       maxMessagesPerMinute: streamModerationMaxMessagesPerMinute.value,
-    })
+    }))
     if (!result.ok) {
       ElMessage.warning(t('tools.stream.moderationNotUpdated'))
       return
