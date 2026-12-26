@@ -21,8 +21,9 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Response
+from starlette.concurrency import run_in_threadpool
 
-from .backend import MemoryBackend
+from .backend import MemoryBackend, MemorySearchIncompleteError
 from .expiry import is_memory_expired, normalize_memory_expiry
 from .metadata import (
   append_memory_version,
@@ -69,6 +70,7 @@ from .index_routes import register_memory_index_routes
 from .import_routes import register_memory_import_route
 from .maintenance_routes import register_memory_maintenance_routes
 from .query_routes import register_memory_query_routes
+from .delete_routes import register_memory_delete_routes
 from .pipeline_routes import create_memory_pipeline_router
 from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
@@ -538,6 +540,20 @@ def create_memory_router(
       "importance": importance,
     }
 
+  register_memory_delete_routes(
+    router,
+    list_documents=lambda: _run_store_call(state.store.list_documents),
+    normalize_session_id=_normalize_optional_session_id,
+    ensure_doc_scope_access=_ensure_doc_scope_access,
+    serialize_mutation=_serialized_mutation,
+    delete_memory_documents=_delete_memory_documents,
+    delete_effects=_delete_effects,
+    compact_storage=_compact_storage,
+    memory_role_counts=_memory_role_counts,
+    resolve_memory_role=_resolve_memory_role,
+    count_memory_references=count_memory_references,
+  )
+
   @router.post("/docs")
   @_serialized_mutation
   async def add_doc(payload: MemoryDocPayload) -> dict[str, Any]:
@@ -586,93 +602,6 @@ def create_memory_router(
         return {"status": "duplicate_candidates", "skipped": True, "id": doc_id, "duplicate_candidates": candidates}
     await _write_memory_document(document)
     return {"status": "ok", "id": doc_id, **_write_effects(doc_id)}
-
-  @router.post("/docs/batch-delete")
-  @_serialized_mutation
-  async def batch_delete_docs(
-    payload: MemoryDocBatchDeletePayload,
-    session_id: str | None = None,
-  ) -> dict[str, Any]:
-    session_id = _normalize_optional_session_id(session_id)
-    doc_ids = payload.ids
-    documents = await _run_store_call(state.store.list_documents)
-    docs_by_id = {doc.id: doc for doc in documents}
-    missing_ids = [doc_id for doc_id in doc_ids if doc_id not in docs_by_id]
-    if missing_ids:
-      raise HTTPException(
-        status_code=404,
-        detail={
-          "error": "memory_documents_not_found",
-          "message": "Some memory documents were not found",
-          "missing_count": len(missing_ids),
-          "ids": missing_ids[:20],
-        },
-      )
-
-    for doc_id in doc_ids:
-      _ensure_doc_scope_access(docs_by_id[doc_id], session_id=session_id)
-
-    cleared_references = await _delete_memory_documents(doc_ids)
-    return {
-      **_delete_effects('deleted'),
-      "ids": doc_ids,
-      "deleted_count": len(doc_ids),
-      "memory_role_counts": _memory_role_counts([docs_by_id[doc_id] for doc_id in doc_ids]),
-      "cleared_message_references": cleared_references,
-      "storage": await _compact_storage(),
-    }
-
-  @router.post("/docs/delete-preview")
-  async def preview_delete_docs(
-    payload: MemoryDocBatchDeletePayload,
-    session_id: str | None = None,
-  ) -> dict[str, Any]:
-    session_id = _normalize_optional_session_id(session_id)
-    doc_ids = payload.ids
-    documents = await _run_store_call(state.store.list_documents)
-    docs_by_id = {doc.id: doc for doc in documents}
-    missing_ids = [doc_id for doc_id in doc_ids if doc_id not in docs_by_id]
-    if missing_ids:
-      raise HTTPException(
-        status_code=404,
-        detail={
-          'error': 'memory_documents_not_found',
-          'message': 'Some memory documents were not found',
-          'missing_count': len(missing_ids),
-          'ids': missing_ids[:20],
-        },
-      )
-    for doc_id in doc_ids:
-      _ensure_doc_scope_access(docs_by_id[doc_id], session_id=session_id)
-    candidate_count = sum(1 for doc_id in doc_ids if (docs_by_id[doc_id].metadata or {}).get('candidate'))
-    hard_delete_count = len(doc_ids) - candidate_count
-    reference_count = 0
-    reference_counter = count_memory_references
-    if reference_counter is not None and doc_ids:
-      reference_count = int(await run_in_threadpool(lambda: reference_counter(doc_ids)))
-    return {
-      'status': 'preview',
-      'ids': doc_ids,
-      'total_count': len(doc_ids),
-      'memory_role_counts': _memory_role_counts([docs_by_id[doc_id] for doc_id in doc_ids]),
-      'review_only_count': sum(
-        1 for doc_id in doc_ids
-        if _resolve_memory_role(docs_by_id[doc_id].metadata or {}) == 'tool_permission'
-      ),
-      'hard_delete_count': hard_delete_count,
-      'candidate_tombstone_count': candidate_count,
-      'affected_message_count': reference_count,
-      'effects': {
-        'authority_store': 'delete_or_tombstone',
-        'index': 'entries_removed',
-        'chat_references': 'cleared' if reference_count else 'unchanged',
-        'recoverable': False,
-        'prefetch': 'revision_invalidated',
-        'chat_history': 'unchanged',
-        'summaries': 'unchanged',
-        'backups': 'unchanged',
-      },
-    }
 
   async def _update_doc_impl(
     doc_id: str,
@@ -822,23 +751,6 @@ def create_memory_router(
     await _write_memory_document(document)
 
     return {"status": "ok", "id": document.id, "type": info['type'], "memory_role": info['memory_role'], "layer": info['layer'], "scope": info['scope'], "importance": info['importance'], **_write_effects(document.id)}
-
-  @router.delete("/docs/{doc_id:path}")
-  @_serialized_mutation
-  async def delete_doc(doc_id: str, session_id: str | None = None) -> dict[str, Any]:
-    session_id = _normalize_optional_session_id(session_id)
-    documents = await _run_store_call(state.store.list_documents)
-    existing = next((doc for doc in documents if doc.id == doc_id), None)
-    if existing is None:
-      raise HTTPException(status_code=404, detail="memory document not found")
-    _ensure_doc_scope_access(existing, session_id=session_id)
-    cleared_references = await _delete_memory_documents([doc_id])
-    return {
-      **_delete_effects('deleted'),
-      "id": doc_id,
-      "cleared_message_references": cleared_references,
-      "storage": await _compact_storage(),
-    }
 
   @router.post("/docs/{doc_id:path}/feedback")
   @_serialized_mutation
