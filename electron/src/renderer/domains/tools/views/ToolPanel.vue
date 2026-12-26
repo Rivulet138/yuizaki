@@ -612,6 +612,7 @@ import { buildMcpRows, isMcpErrored, type MCPRow } from '../mcpProjections'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { toolLogFromRuntimeLoop, toolLogFromStep, toolLogTagType, type ToolLogItem } from '../toolLogProjection'
 import { createCapabilityPresentation } from '../capabilityPresentation'
+import { createToolCapabilityDescriptionOverrides } from '../capabilityDescriptionOverrides'
 import { buildObsConfigPayload, buildStreamModerationPayload, buildTwitchClearConfigPayload, buildTwitchConfigPayload, countModerationTerms } from '../streamConfig'
 import { canDeleteFilteredImportedSkills, countBuiltInSkillItems, filterImportedSkillItems, filterSkillCatalogItems, getImportedSkillSelectionProjection, getSkillCategoryOptions, mergeSkillCatalogItems, skillStorageLabel as projectSkillStorageLabel, skillStorageTagType as projectSkillStorageTagType } from '../skillCatalogProjection'
 
@@ -777,82 +778,10 @@ const riskOptions = computed<RiskOption[]>(() => [
   { value: 'critical', label: t('tools.risk.critical') },
 ])
 
-const capabilityDescriptionOverrides = computed<Record<string, string>>(() => ({
-  open_app: t('tools.capDesc.openApp'),
-  open_url: t('tools.capDesc.openUrl'),
-  read_file: t('tools.capDesc.readFile'),
-  write_file: t('tools.capDesc.writeFile'),
-  web_search: t('tools.capDesc.webSearch'),
-  'browser.open_page': t('tools.capDesc.browserOpenPage'),
-  'time.now': t('tools.capDesc.timeNow'),
-  mcp_playwright_browser_open_page: t('tools.capDesc.playwrightOpenPage'),
-  mcp_playwright_browser_click: t('tools.capDesc.playwrightClick'),
-  'yuizaki.observe-recall-loop': t('tools.capDesc.observeRecall'),
-  'yuizaki.capability-routing': t('tools.capDesc.capabilityRouting'),
-  'yuizaki.create-once-task': t('tools.capDesc.createOnceTask'),
-  'yuizaki.create-interval-task': t('tools.capDesc.createIntervalTask'),
-  'yuizaki.skill.voice-dialogue-chain': t('tools.capDesc.voiceDialogueChain'),
-  'yuizaki.skill.long-dialogue-summary': t('tools.capDesc.longDialogueSummary'),
-  'yuizaki.skill.companion-reflection': t('tools.capDesc.companionReflection'),
-  'yuizaki.skill.memory-capture': t('tools.capDesc.memoryCapture'),
-  'yuizaki.skill.realtime-screen-vision': t('tools.capDesc.realtimeScreenVision'),
-  'yuizaki.skill.local-file-organizer': t('tools.capDesc.localFileOrganizer'),
-  'yuizaki.skill.ocr-document-organizer': t('tools.capDesc.ocrDocumentOrganizer'),
-  'yuizaki.skill.webapp-testing': t('tools.capDesc.webappTesting'),
-  'yuizaki.skill.frontend-design': t('tools.capDesc.frontendDesign'),
-  'yuizaki.skill.interface-hardening': t('tools.capDesc.interfaceHardening'),
-  'yuizaki.skill.code-review': t('tools.capDesc.codeReview'),
-  'yuizaki.skill.repo-analysis': t('tools.capDesc.repoAnalysis'),
-  'yuizaki.skill.best-practice-research': t('tools.capDesc.bestPracticeResearch'),
-  'yuizaki.skill.mcp-builder': t('tools.capDesc.mcpBuilder'),
-  'yuizaki.skill.skill-authoring': t('tools.capDesc.skillAuthoring'),
-  'yuizaki.skill.image-generation': t('tools.capDesc.imageGeneration'),
-  'yuizaki.skill.image-enhancement': t('tools.capDesc.imageEnhancement'),
-  'yuizaki.skill.document-export': t('tools.capDesc.documentExport'),
-  'yuizaki.skill.spreadsheet-helper': t('tools.capDesc.spreadsheetHelper'),
-  'yuizaki.skill.task-triage': t('tools.capDesc.taskTriage'),
-  'yuizaki.skill.agent-trace-debug': t('tools.capDesc.agentTraceDebug'),
-  'yuizaki.skill.release-notes': t('tools.capDesc.releaseNotes'),
-  'yuizaki.skill.design-system': t('tools.capDesc.designSystem'),
-  'yuizaki.skill.web-research': t('tools.capDesc.webResearch'),
-  'yuizaki.skill.content-writing': t('tools.capDesc.contentWriting'),
-  'yuizaki.skill.project-planning': t('tools.capDesc.projectPlanning'),
-  'yuizaki.skill.quality-cleanup': t('tools.capDesc.qualityCleanup'),
-}))
-
-const capabilityNameDescriptionOverrides = computed<Record<string, string>>(() => ({
-  open_app: t('tools.capDesc.openApp'),
-  open_url: t('tools.capDesc.openUrl'),
-  read_file: t('tools.capDesc.readFile'),
-  write_file: t('tools.capDesc.writeFile'),
-  web_search: t('tools.capDesc.webSearch'),
-  'browser.open_page': t('tools.capDesc.browserOpenPage'),
-  'time.now': t('tools.capDesc.timeNow'),
-  mcp_playwright_browser_open_page: t('tools.capDesc.playwrightOpenPage'),
-  mcp_playwright_browser_click: t('tools.capDesc.playwrightClick'),
-  'Observe / Recall Loop': t('tools.capDesc.observeRecall'),
-  'Capability Routing': t('tools.capDesc.capabilityRouting'),
-  'Create Once Task': t('tools.capDesc.createOnceTask'),
-  'Create Interval Task': t('tools.capDesc.createIntervalTask'),
-}))
-
-const capabilityRawDescriptionOverrides = computed<Record<string, string>>(() => ({
-  'launch a desktop application by name': t('tools.capDesc.openApp'),
-  'open a url in the default browser': t('tools.capDesc.openUrl'),
-  'read a local text file': t('tools.capDesc.readFile'),
-  'write text content to a local file': t('tools.capDesc.writeFile'),
-  'search the web for current public information and return concise results with urls': t('tools.capDesc.webSearch'),
-  'open a browser page via playwright mcp server': t('tools.capDesc.browserOpenPage'),
-  'get the current local time': t('tools.capDesc.timeNow'),
-  'open a url in a playwright browser context and wait for network idle. (mcp: playwright/browser.open_page)': t('tools.capDesc.playwrightOpenPage'),
-  'open a url and click a css selector with playwright. (mcp: playwright/browser.click)': t('tools.capDesc.playwrightClick'),
-  'collect runtime input, recall memory, and feed the companion agent pipeline.': t('tools.capDesc.observeRecall'),
-  'route builtin, plugin, and mcp capabilities through the unified registry snapshot.': t('tools.capDesc.capabilityRouting'),
-  'create a one-shot scheduled task in the local scheduler.': t('tools.capDesc.createOnceTask'),
-  'create a recurring scheduled task in the local scheduler.': t('tools.capDesc.createIntervalTask'),
-}))
+const capabilityDescriptionOverrides = computed(() => createToolCapabilityDescriptionOverrides(t))
 
 const {
+  kindLabel,const {
   kindLabel,
   kindTagType,
   displayCapabilityDescription,
@@ -868,9 +797,9 @@ const {
 } = createCapabilityPresentation({
   translate: t,
   descriptionOverrides: () => ({
-    byId: capabilityDescriptionOverrides.value,
-    byName: capabilityNameDescriptionOverrides.value,
-    byDescription: capabilityRawDescriptionOverrides.value,
+    byId: capabilityDescriptionOverrides.value.byId,
+    byName: capabilityDescriptionOverrides.value.byName,
+    byDescription: capabilityDescriptionOverrides.value.byDescription,
   }),
   riskOptions: () => riskOptions.value,
 })
