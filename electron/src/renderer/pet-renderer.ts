@@ -37,6 +37,7 @@ import { PetAvatarCommandController } from "./pet-avatar-command-controller";
 import { mapAvatarBehaviorToPetBehavior } from "./pet-behavior-mapping";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
 import { PetGestureController } from "./pet-gesture-controller";
+import { PetAdjustmentController } from "./pet-adjustment-controller";
 import { registerPetRendererIpcListeners } from "./pet-renderer-ipc";
 import { PetModelLoadRecovery } from "./pet-model-load-recovery";
 import {
@@ -200,9 +201,7 @@ class PetRenderer {
 
 	private noticeEl: HTMLDivElement | null = null;
 	private readonly quickMenu: PetQuickMenuController;
-	private adjustmentSaveButton: HTMLButtonElement | null = null;
-	private adjustmentCancelButton: HTMLButtonElement | null = null;
-	private adjustmentActionPending = false;
+	private adjustmentController: PetAdjustmentController | null = null;
 	private mousePassthrough = true;
 	private lastPassthroughSwitchAt = 0;
 	private passthroughTimer: number | null = null;
@@ -362,9 +361,15 @@ class PetRenderer {
 		this.canvas.style.cursor = "default";
 		this.container.appendChild(this.canvas);
 
+		this.adjustmentController = new PetAdjustmentController({
+			getInteractMode: () => this.interactMode,
+			getEmbeddedActive: () => this.embeddedActive,
+			completeAdjustment: () => window.live2dApi?.pet.completeAdjustment?.(),
+			cancelAdjustment: () => window.live2dApi?.pet.cancelAdjustment?.(),
+			showNotice: (message) => this.showNotice(message),
+		});
 		this.setupGlobalListeners(this.embeddedActive);
 		this.setupModelInteractivity();
-		this.setupAdjustmentControls();
 		this.setupIPCListeners();
 		this.showNotice(t("petRenderer.restoringModel"));
 		// Live2D resolves its ready promise from a render frame. Keep the Pixi
@@ -1441,10 +1446,10 @@ class PetRenderer {
 		});
 		if (active) {
 			document.addEventListener('visibilitychange', this.handleVisibilityChange);
-			window.addEventListener("keydown", this.handleAdjustmentKeyDown);
+			this.adjustmentController?.setKeyboardActive(true);
 		} else {
 			document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-			window.removeEventListener("keydown", this.handleAdjustmentKeyDown);
+			this.adjustmentController?.setKeyboardActive(false);
 		}
 	}
 
@@ -1895,7 +1900,7 @@ class PetRenderer {
 				this.interactMode = Boolean(enabled);
 				if (!this.interactMode && this.isDraggingWindow) this.finishWindowDrag();
 				document.body.classList.toggle("interact-mode", this.interactMode);
-				this.syncAdjustmentControls();
+				this.adjustmentController?.sync();
 				this.syncMouseCaptureFromLastPoint("interact-toggle", true);
 			},
 			applyConfig: (patch) => this.applyConfig(patch),
@@ -1915,55 +1920,6 @@ class PetRenderer {
 		});
 	}
 
-	private setupAdjustmentControls(): void {
-		this.adjustmentSaveButton = document.getElementById("pet-adjustment-save") as HTMLButtonElement | null;
-		this.adjustmentCancelButton = document.getElementById("pet-adjustment-cancel") as HTMLButtonElement | null;
-		this.adjustmentSaveButton?.addEventListener("click", this.handleAdjustmentSave);
-		this.adjustmentCancelButton?.addEventListener("click", this.handleAdjustmentCancel);
-		this.syncAdjustmentControls();
-	}
-
-	private syncAdjustmentControls(): void {
-		const disabled = !this.interactMode || this.adjustmentActionPending;
-		if (this.adjustmentSaveButton) this.adjustmentSaveButton.disabled = disabled;
-		if (this.adjustmentCancelButton) this.adjustmentCancelButton.disabled = disabled;
-	}
-
-	private runAdjustmentAction(action: "save" | "cancel"): void {
-		if (!this.interactMode || this.adjustmentActionPending) return;
-		const task = action === "save"
-			? window.live2dApi?.pet.completeAdjustment?.()
-			: window.live2dApi?.pet.cancelAdjustment?.();
-		if (!task) return;
-
-		this.adjustmentActionPending = true;
-		this.syncAdjustmentControls();
-		void task.catch((error: unknown) => {
-			logger.error(`[PetRenderer] failed to ${action} adjustment:`, error);
-			this.showNotice(action === "save" ? t("petRenderer.savePositionFailed") : t("petRenderer.cancelAdjustFailed"));
-		}).finally(() => {
-			this.adjustmentActionPending = false;
-			this.syncAdjustmentControls();
-		});
-	}
-
-	private readonly handleAdjustmentSave = (event: MouseEvent): void => {
-		event.stopPropagation();
-		this.runAdjustmentAction("save");
-	};
-
-	private readonly handleAdjustmentCancel = (event: MouseEvent): void => {
-		event.stopPropagation();
-		this.runAdjustmentAction("cancel");
-	};
-
-	private readonly handleAdjustmentKeyDown = (event: KeyboardEvent): void => {
-		if (!this.embeddedActive || !this.interactMode || this.adjustmentActionPending) return;
-		if (event.key === "Escape") {
-			event.preventDefault();
-			this.runAdjustmentAction("cancel");
-		}
-	};
 
 	private triggerModelClick(): void {
 		if (this.isDraggingWindow || this.dragMoved) return;
@@ -2441,9 +2397,7 @@ class PetRenderer {
 		this.clearAvatarScheduling();
 
 		this.gestureController.destroy();
-		this.adjustmentSaveButton?.removeEventListener("click", this.handleAdjustmentSave);
-		this.adjustmentCancelButton?.removeEventListener("click", this.handleAdjustmentCancel);
-		window.removeEventListener("keydown", this.handleAdjustmentKeyDown);
+		this.adjustmentController?.destroy();
 
 		this.clearPassthroughTimer();
 		this.clearDragFailsafe();
