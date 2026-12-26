@@ -12,7 +12,6 @@ import asyncio
 import logging
 import os
 import time
-import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from importlib import import_module
@@ -57,9 +56,9 @@ from modules.asr.transcriber import ASRManager
 from modules.core.state import GenerationManager
 from modules.llm.client import LLMClient
 from modules.ocr.recognizer import OCRClient
-from modules.pet_control import legacy_pet_control_to_avatar_command
 from modules.svc.converter import SVCClient
 from modules.system.experience_metrics import ExperienceMetricsStore
+from socket_server_avatar import SocketAvatarCommandBuilder
 from socket_server_security import _parse_socket_allowed_origins
 from socket_server_voice import _translate_tts_text_to_japanese
 from socket_server_payloads import (
@@ -231,8 +230,7 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         self._visual_ocr_frame_ids: dict[str, str] = {}
         self._visual_capture_waiters: dict[str, asyncio.Future[str | None]] = {}
         self._visual_capture_requests: dict[str, JsonDict] = {}
-        self._avatar_command_sequence = 0
-        self._avatar_command_stream_id = f"python:{uuid.uuid4().hex}"
+        self._avatar_command_builder = SocketAvatarCommandBuilder()
         self._interruption_epoch = 0
         self._computer_use_last_stop_at: float | None = None
         self._computer_use_last_error: str | None = None
@@ -562,9 +560,7 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         return fields
 
     def _next_avatar_sequence(self) -> int:
-        sequence = self._avatar_command_sequence
-        self._avatar_command_sequence += 1
-        return sequence
+        return self._avatar_command_builder.next_sequence()
 
     def _build_avatar_command(
         self,
@@ -574,16 +570,12 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         request_id: str | None = None,
         capability_revision: str | None = None,
     ) -> JsonDict | None:
-        sequence = self._next_avatar_sequence()
-        command = legacy_pet_control_to_avatar_command(
+        return self._avatar_command_builder.build(
             pet_control,
-            command_id=f"{request_id or session_id}-avatar-{sequence}",
-            stream_id=self._avatar_command_stream_id,
-            sequence=sequence,
-            issued_at=int(time.time() * 1000),
+            session_id=session_id,
+            request_id=request_id,
             capability_revision=capability_revision,
         )
-        return cast(JsonDict | None, command)
 
     async def _emit_latency(self, target_sid: str, snapshot: Mapping[str, object]) -> None:
         self.experience_metrics.record_latency(snapshot)
