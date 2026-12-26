@@ -607,6 +607,7 @@ import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamA
 import type { AgentTraceSnapshot, MCPSnapshot } from '../../../../shared/agent'
 import { toolActionStatusLabel } from '../toolActionProjection'
 import { buildPluginHealthPresentation } from '../pluginHealthProjection'
+import { buildCapabilitySourceCards, buildToolHealthItems, type CapabilitySourceCard, type ToolHealthAction, type ToolHealthItem } from '../toolPanelOverviewProjection'
 import { buildMcpRows, isMcpErrored, type MCPRow } from '../mcpProjections'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillCatalogItem } from '../importedSkillFormat'
@@ -622,7 +623,7 @@ type CapabilityRiskFilter = CapabilityRiskLevel | ''
 type ApprovalFilter = 'all' | 'required' | 'free'
 type MetricTone = 'blue' | 'amber' | 'rose' | 'emerald'
 type SkillCategoryFilter = 'all' | string
-type HealthActionKey = 'ready' | 'approval' | 'mcp-error' | 'plugin-error' | 'trace'
+type HealthActionKey = ToolHealthAction
 type ToolViewId = 'status' | 'stream' | 'capabilities' | 'skills' | 'history'
 
 const IMPORTED_SKILLS_STORAGE_KEY = 'yuizaki.importedSkills'
@@ -639,24 +640,14 @@ const activeToolView = ref<ToolViewId>('status')
 const route = useRoute()
 const router = useRouter()
 
-interface SourceCard {
-  kind: CapabilityKindFilter
-  title: string
-  count: number
-}
+type SourceCard = CapabilitySourceCard
 
 interface RiskOption {
   value: CapabilityRiskLevel
   label: string
 }
 
-interface HealthItem {
-  key: HealthActionKey
-  label: string
-  value: number
-  detail: string
-  tone: MetricTone
-}
+type HealthItem = ToolHealthItem
 
 const uiCapabilities = useUiCapabilities()
 const listStatus = ref<Record<string, { error: string; updatedAt: string }>>({})
@@ -948,46 +939,15 @@ const streamSubscriptionStatusLabel = computed(() => getStreamSubscriptionStatus
 
 const skillCategoryOptions = computed(() => getSkillCategoryOptions(allSkillItems.value, t))
 
-const healthItems = computed<HealthItem[]>(() => [
-  { key: 'ready', label: t('tools.health.ready'), value: readyCapabilityCount.value, detail: t('tools.health.readyDetail'), tone: 'emerald' },
-  { key: 'approval', label: t('tools.health.approval'), value: approvalRequiredCount.value, detail: t('tools.health.approvalDetail'), tone: 'amber' },
-  { key: 'mcp-error', label: t('tools.health.mcpError'), value: mcpErrorCount.value, detail: t('tools.health.mcpErrorDetail'), tone: mcpErrorCount.value ? 'rose' : 'emerald' },
-  { key: 'plugin-error', label: t('tools.health.pluginError'), value: pluginIssueCount.value, detail: t('tools.health.pluginErrorDetail'), tone: pluginIssueCount.value ? 'rose' : 'emerald' },
-  { key: 'trace', label: t('tools.health.trace'), value: recentToolLogs.value.length, detail: t('tools.health.traceDetail'), tone: 'blue' },
-])
+const healthItems = computed<HealthItem[]>(() => buildToolHealthItems({
+  ready: readyCapabilityCount.value,
+  approval: approvalRequiredCount.value,
+  mcpError: mcpErrorCount.value,
+  pluginError: pluginIssueCount.value,
+  trace: recentToolLogs.value.length,
+}, t))
 
-const sourceCards = computed<SourceCard[]>(() => [
-  {
-    kind: '',
-    title: t('tools.source.all'),
-    count: capabilities.value.length,
-  },
-  {
-    kind: 'builtin-tool',
-    title: t('tools.source.builtin'),
-    count: countCapabilitiesByKind(capabilities.value, 'builtin-tool'),
-  },
-  {
-    kind: 'mcp-tool',
-    title: t('tools.source.mcp'),
-    count: countCapabilitiesByKind(capabilities.value, 'mcp-tool'),
-  },
-  {
-    kind: 'plugin-tool',
-    title: t('tools.source.plugin'),
-    count: countCapabilitiesByKind(capabilities.value, 'plugin-tool'),
-  },
-  {
-    kind: 'skill',
-    title: t('tools.source.skill'),
-    count: countCapabilitiesByKind(capabilities.value, 'skill'),
-  },
-  {
-    kind: 'command',
-    title: t('tools.source.command'),
-    count: countCapabilitiesByKind(capabilities.value, 'command'),
-  },
-])
+const sourceCards = computed<SourceCard[]>(() => buildCapabilitySourceCards(capabilities.value, t))
 
 const pluginHealthPresentation = computed(() => buildPluginHealthPresentation(pluginLoadFailures.value, pluginStates.value, t))
 const pluginHealthLabel = computed(() => pluginHealthPresentation.value.label)
