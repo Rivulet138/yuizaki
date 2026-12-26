@@ -10,24 +10,28 @@ from typing import Any
 _PROCESS_RECOVERY_EPOCH = secrets.token_hex(16)
 
 
-def _persist_recovery_descriptor(value: Any) -> dict[str, Any] | None:
+def _persist_recovery_descriptor(
+    value: Any, *, process_epoch: str | None = None
+) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         return None
     descriptor = dict(value)
     if descriptor.get("available") is True:
         # This marker is internal database metadata. It proves only that the
         # in-memory handle belongs to this process; it is never an authority.
-        descriptor["_process_epoch"] = _PROCESS_RECOVERY_EPOCH
+        descriptor["_process_epoch"] = process_epoch or _PROCESS_RECOVERY_EPOCH
     return descriptor
 
 
-def _load_recovery_descriptor(value: Any) -> dict[str, Any] | None:
+def _load_recovery_descriptor(
+    value: Any, *, process_epoch: str | None = None
+) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         return None
     descriptor = {
         str(key): item for key, item in value.items() if str(key) != "_process_epoch"
     }
-    if value.get("available") is True and value.get("_process_epoch") != _PROCESS_RECOVERY_EPOCH:
+    if value.get("available") is True and value.get("_process_epoch") != (process_epoch or _PROCESS_RECOVERY_EPOCH):
         stale = {
             key: descriptor[key]
             for key in (
@@ -48,10 +52,14 @@ def _load_recovery_descriptor(value: Any) -> dict[str, Any] | None:
     return descriptor
 
 
-def _load_persisted_payload(value: Any) -> dict[str, Any]:
+def _load_persisted_payload(
+    value: Any, *, process_epoch: str | None = None
+) -> dict[str, Any]:
     """Load a durable event payload while fencing process-local recovery state."""
     payload = dict(value) if isinstance(value, Mapping) else {}
-    payload["recovery"] = _load_recovery_descriptor(payload.get("recovery"))
+    payload["recovery"] = _load_recovery_descriptor(
+        payload.get("recovery"), process_epoch=process_epoch
+    )
     return payload
 
 
