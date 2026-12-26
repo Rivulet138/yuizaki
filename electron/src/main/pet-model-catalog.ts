@@ -20,26 +20,9 @@ import { AvatarManifestService } from './avatar-manifest-service'
 import { copyOptionalAssetSidecar, loadAssetLicense } from './pet-model-license'
 import { extractZipSafely, isPathInsideRealBase } from './pet-model-archive'
 import { deriveManifestEmotionPresets } from './pet-model-emotions'
+import { parseLive2DModelConfig, validateLive2DModelFile, type CubismModelJson } from './pet-model-live2d-validator'
 export { isSafeArchiveEntry } from './pet-model-archive'
 
-interface CubismModelReference {
-  File?: string
-  Name?: string
-  Sound?: string
-}
-
-interface CubismModelJson {
-  FileReferences?: {
-    Moc?: string
-    Textures?: string[]
-    Physics?: string
-    Pose?: string
-    DisplayInfo?: string
-    UserData?: string
-    Expressions?: CubismModelReference[]
-    Motions?: Record<string, CubismModelReference[]>
-  }
-}
 
 interface RawEmotionMotionTarget {
   group?: string
@@ -57,7 +40,6 @@ interface RawEmotionMapEntry {
 }
 
 type RawEmotionMapFile = Record<string, RawEmotionMapEntry>
-type CubismAssetReference = { label: string; file: string }
 
 const LIVE2D_ROOT_CANDIDATES = [
   path.resolve(__dirname, '../../src/renderer/public/live2d'),
@@ -97,9 +79,6 @@ const sanitizeImportFolderName = (value: string): string =>
 
 const buildMotionLabel = (group: string, motionsInGroup: number, index: number): string =>
   motionsInGroup > 1 ? `${group} ${index + 1}` : group
-
-const hasText = (value: unknown): value is string =>
-  typeof value === 'string' && value.trim().length > 0
 
 const realpathOrNull = (inputPath: string): string | null => {
   try {
@@ -303,8 +282,8 @@ export class PetModelCatalog {
     }
 
     try {
-      const importedConfig = this.parseModelConfig(importedModelFile)
-      this.validateLive2dModelFile(importedModelFile, this.userLive2dRootDir, importedConfig)
+      const importedConfig = parseLive2DModelConfig(importedModelFile)
+      validateLive2DModelFile(importedModelFile, this.userLive2dRootDir, importedConfig)
       this.refresh()
       const importedModel = this.findImportedLocalModel('live2d', previousLocalIds)
         ?? this.requireImportedLocalModel(importedModelFile, this.userLive2dRootDir, USER_LIVE2D_ASSET_PREFIX)
@@ -697,103 +676,6 @@ export class PetModelCatalog {
     })
   }
 
-  private parseModelConfig(modelFilePath: string): CubismModelJson {
-    return JSON.parse(fs.readFileSync(modelFilePath, 'utf8')) as CubismModelJson
-  }
-
-  private collectReferencedLive2dAssets(config: CubismModelJson): CubismAssetReference[] {
-    const references = config.FileReferences
-    if (!references) {
-      return []
-    }
-
-    const assets: CubismAssetReference[] = []
-    const addAsset = (label: string, file: unknown): void => {
-      if (hasText(file)) {
-        assets.push({ label, file: file.trim() })
-      }
-    }
-
-    addAsset('Moc', references.Moc)
-    references.Textures?.forEach((texture, index) => addAsset(`Texture ${index + 1}`, texture))
-    addAsset('Physics', references.Physics)
-    addAsset('Pose', references.Pose)
-    addAsset('DisplayInfo', references.DisplayInfo)
-    addAsset('UserData', references.UserData)
-    references.Expressions?.forEach((expression, index) =>
-      addAsset(`Expression ${expression.Name?.trim() || index + 1}`, expression.File),
-    )
-    Object.entries(references.Motions ?? {}).forEach(([group, motions]) => {
-      motions.forEach((motion, index) => {
-        addAsset(`Motion ${group}:${index}`, motion.File)
-        addAsset(`Motion sound ${group}:${index}`, motion.Sound)
-      })
-    })
-
-    return assets
-  }
-
-  private validateLive2dModelFile(
-    modelFilePath: string,
-    rootDir: string,
-    config: CubismModelJson,
-  ): void {
-    const references = config.FileReferences
-    if (!references || !hasText(references.Moc)) {
-      throw new Error('Live2D model is missing FileReferences.Moc')
-    }
-    if (!Array.isArray(references.Textures) || references.Textures.length === 0 || references.Textures.some((texture) => !hasText(texture))) {
-      throw new Error('Live2D model is missing FileReferences.Textures')
-    }
-
-    const modelDir = path.dirname(modelFilePath)
-    const realRoot = realpathOrNull(rootDir)
-    const realModelDir = realpathOrNull(modelDir)
-    if (!realRoot || !realModelDir || !isPathInsideRealBase(realRoot, realModelDir)) {
-      throw new Error('Live2D model directory is outside the model library')
-    }
-
-    const missingAssets = this.collectReferencedLive2dAssets(config)
-      .filter((reference) => !this.resolveReferencedLive2dAsset(modelDir, realModelDir, reference.file))
-    if (missingAssets.length > 0) {
-      const preview = missingAssets
-        .slice(0, 4)
-        .map((asset) => `${asset.label}: ${asset.file}`)
-        .join(', ')
-      const suffix = missingAssets.length > 4 ? `, and ${missingAssets.length - 4} more` : ''
-      throw new Error(`Live2D model has missing or unsafe referenced assets: ${preview}${suffix}`)
-    }
-  }
-
-  private resolveReferencedLive2dAsset(
-    modelDir: string,
-    realModelDir: string,
-    referencePath: string,
-  ): string | null {
-    const reference = referencePath.trim()
-    if (!reference || path.isAbsolute(reference)) {
-      return null
-    }
-
-    const candidatePath = path.resolve(modelDir, reference)
-    const relativeToModelDir = path.relative(modelDir, candidatePath)
-    if (relativeToModelDir.startsWith('..') || path.isAbsolute(relativeToModelDir)) {
-      return null
-    }
-    if (!fs.existsSync(candidatePath)) {
-      return null
-    }
-    const linkStatus = fs.lstatSync(candidatePath)
-    if (linkStatus.isSymbolicLink() || !linkStatus.isFile()) {
-      return null
-    }
-    const realAssetPath = realpathOrNull(candidatePath)
-    if (!realAssetPath || !isPathInsideRealBase(realModelDir, realAssetPath)) {
-      return null
-    }
-    return realAssetPath
-  }
-
   private buildModelDefinition(
     modelFilePath: string,
     rootDir: string,
@@ -801,8 +683,8 @@ export class PetModelCatalog {
   ): PetModelDefinition {
     const relativeModelPath = this.getManagedRelativePath(rootDir, modelFilePath)
     const modelDir = path.dirname(relativeModelPath)
-    const parsedConfig = this.parseModelConfig(modelFilePath)
-    this.validateLive2dModelFile(modelFilePath, rootDir, parsedConfig)
+    const parsedConfig = parseLive2DModelConfig(modelFilePath)
+    validateLive2DModelFile(modelFilePath, rootDir, parsedConfig)
     const folderName = path.basename(modelDir)
     const name = titleCase(folderName || basenameWithoutExt(modelFilePath))
     const rawId = toPosixPath(modelDir || basenameWithoutExt(modelFilePath)).replace(/[^\w/-]+/g, '-')
