@@ -66,7 +66,7 @@ from socket_server_desktop_actions import (
     desktop_action_status, disable_desktop_actions, discover_desktop_actions, enable_desktop_actions,
     emergency_stop_desktop_actions, grant_desktop_app, heartbeat_desktop_actions, rearm_desktop_actions,
 )
-from socket_server_persistence import ChatPersistenceError, persist_chat_exchange
+from socket_server_persistence import ChatPersistenceError, persist_chat_exchange, persist_message_metadata, resolve_turn_message_ids
 from socket_server_payloads import (
     _agent_result_payload, _as_int, _as_text, _event_payload, _generation_identity,
     _optional_int, _proactive_session_id,
@@ -703,66 +703,19 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin,
         self,
         ctx: AgentRequestContext | None,
     ) -> dict[str, int | None]:
-        empty: dict[str, int | None] = {
-            "user_message_id": None,
-            "assistant_message_id": None,
-        }
-        if ctx is None:
-            return empty
-        projected = ctx.extra.get("projected_message_ids")
-        if isinstance(projected, Mapping):
-            resolved = {
-                "user_message_id": _optional_int(projected.get("user_message_id")),
-                "assistant_message_id": _optional_int(projected.get("assistant_message_id")),
-            }
-            if all(value is not None for value in resolved.values()):
-                return resolved
-        db_repo = ctx.extra.get("db_repo") or self.runtime_context.db_repo
-        lookup = getattr(db_repo, "get_message_pair_by_turn_idempotency_key", None)
-        turn_service = self._active_turn_service()
-        if not callable(lookup) or turn_service is None:
-            return empty
-        try:
-            pair = lookup(
-                turn_service.idempotency_key(ctx),
-                workspace_id=ctx.workspace_id or "default",
-            )
-            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-                return empty
-            user_record, assistant_record = pair
-            if not isinstance(user_record, Mapping) or not isinstance(assistant_record, Mapping):
-                return empty
-            return {
-                "user_message_id": _optional_int(user_record.get("id")),
-                "assistant_message_id": _optional_int(assistant_record.get("id")),
-            }
-        except Exception:
-            logger.exception(
-                "Failed to resolve durable message ids for turn %s",
-                ctx.extra.get("turn_id"),
-            )
-            return empty
+        db_repo = ctx.extra.get("db_repo") if ctx is not None else None
+        return resolve_turn_message_ids(
+            ctx,
+            db_repo=db_repo or self.runtime_context.db_repo,
+            turn_service=self._active_turn_service(),
+        )
 
     @staticmethod
     def _visible_message_metadata(action_envelope: dict[str, Any] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         return normalize_visible_message_metadata(action_envelope)
 
     def _persist_message_metadata(self, message_id: int | None, action_envelope: dict[str, Any] | None) -> None:
-        db_repo = self.runtime_context.db_repo
-        update_metadata = getattr(db_repo, "update_message_metadata", None)
-        if message_id is None or not callable(update_metadata):
-            return
-        tool_steps, memory_sources = self._visible_message_metadata(action_envelope)
-        if not tool_steps and not memory_sources:
-            return
-        try:
-            update_metadata(
-                message_id,
-                tool_trace=tool_steps,
-                memory_trace=memory_sources,
-            )
-        except Exception:
-            logger.exception("Failed to persist agent metadata for message %s", message_id)
+        persist_message_metadata(self.runtime_context.db_repo, message_id, action_envelope)
 
     def _bind_ctx_runtime(
         self,

@@ -5,6 +5,8 @@ import logging
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
+from modules.agent.context import AgentRequestContext
+from modules.agent.message_metadata import normalize_visible_message_metadata
 from socket_server_payloads import _optional_int
 
 logger = logging.getLogger("socket-server")
@@ -79,3 +81,71 @@ def persist_chat_exchange(
     except Exception as exc:
         logger.exception("Failed to persist chat exchange for session %s", session_id)
         raise ChatPersistenceError("chat exchange persistence failed") from exc
+
+
+def resolve_turn_message_ids(
+    ctx: AgentRequestContext | None,
+    *,
+    db_repo: Any,
+    turn_service: Any,
+) -> dict[str, int | None]:
+    """Resolve durable message IDs from projected context or turn idempotency."""
+    empty: dict[str, int | None] = {
+        "user_message_id": None,
+        "assistant_message_id": None,
+    }
+    if ctx is None:
+        return empty
+    projected = ctx.extra.get("projected_message_ids")
+    if isinstance(projected, Mapping):
+        resolved = {
+            "user_message_id": _optional_int(projected.get("user_message_id")),
+            "assistant_message_id": _optional_int(projected.get("assistant_message_id")),
+        }
+        if all(value is not None for value in resolved.values()):
+            return resolved
+    lookup = getattr(db_repo, "get_message_pair_by_turn_idempotency_key", None)
+    if not callable(lookup) or turn_service is None:
+        return empty
+    try:
+        pair = lookup(
+            turn_service.idempotency_key(ctx),
+            workspace_id=ctx.workspace_id or "default",
+        )
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            return empty
+        user_record, assistant_record = pair
+        if not isinstance(user_record, Mapping) or not isinstance(assistant_record, Mapping):
+            return empty
+        return {
+            "user_message_id": _optional_int(user_record.get("id")),
+            "assistant_message_id": _optional_int(assistant_record.get("id")),
+        }
+    except Exception:
+        logger.exception(
+            "Failed to resolve durable message ids for turn %s",
+            ctx.extra.get("turn_id"),
+        )
+        return empty
+
+
+def persist_message_metadata(
+    db_repo: Any,
+    message_id: int | None,
+    action_envelope: dict[str, Any] | None,
+) -> None:
+    """Persist visible tool and memory traces attached to one message."""
+    update_metadata = getattr(db_repo, "update_message_metadata", None)
+    if message_id is None or not callable(update_metadata):
+        return
+    tool_steps, memory_sources = normalize_visible_message_metadata(action_envelope)
+    if not tool_steps and not memory_sources:
+        return
+    try:
+        update_metadata(
+            message_id,
+            tool_trace=tool_steps,
+            memory_trace=memory_sources,
+        )
+    except Exception:
+        logger.exception("Failed to persist agent metadata for message %s", message_id)
