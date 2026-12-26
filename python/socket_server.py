@@ -68,6 +68,7 @@ from socket_server_payloads import (
 )
 from socket_server_handlers import SocketHandlerRegistrationMixin
 from socket_server_proactive import dispatch_plugin_proactive_message
+from socket_server_tts import forward_tts_message
 from socket_server_visual import (
     VISUAL_CONTEXT_TTL_SECONDS as _VISUAL_CONTEXT_TTL_SECONDS,
     MAX_VISUAL_FRAME_BYTES as _MAX_VISUAL_FRAME_BYTES,
@@ -1061,79 +1062,7 @@ class DesktopPetSocketServer(SocketHandlerRegistrationMixin, VisualContextMixin)
         return ctx
 
     async def _forward_tts_message(self, target_sid: str, session_id: str, msg: JsonDict) -> None:
-        msg_type = msg.get("type")
-        if msg_type == "tts_pcm":
-            raw_audio = msg.get("audio")
-            if not isinstance(raw_audio, (bytes, bytearray, memoryview)) or not raw_audio:
-                return
-            payload = {
-                "audio": bytes(raw_audio),
-                "audio_format": _as_text(msg.get("audio_format"), "pcm_s16le"),
-                "sample_rate": _as_int(msg.get("sample_rate"), 32_000),
-                "channels": _as_int(msg.get("channels"), 1),
-                "sample_width_bytes": _as_int(msg.get("sample_width_bytes"), 2),
-                "duration_ms": msg.get("duration_ms"),
-                "session_id": session_id,
-                "generation_id": _as_text(msg.get("generation_id")),
-                "turn_id": _as_text(msg.get("turn_id")),
-                "request_id": _as_text(msg.get("request_id")),
-                "interruption_epoch": _as_int(msg.get("interruption_epoch"), 0),
-                "version": _as_int(msg.get("version"), 1),
-                "sequence": _as_int(msg.get("sequence"), 0),
-                "chunk_index": _as_int(msg.get("chunk_index"), 0),
-                "is_final": False,
-                "text": _as_text(msg.get("text")),
-            }
-            visemes = normalize_viseme_cues(msg.get("visemes"))
-            if visemes:
-                payload["visemes"] = visemes
-            await self.sio.emit(TTSEvents.CHUNK, payload, to=target_sid)
-        elif msg_type == "tts_audio":
-            audio_url = _as_text(msg.get("audio_url"))
-            if not audio_url:
-                return
-            is_final = bool(msg.get("is_final", True))
-            event_name = TTSEvents.DONE if is_final else TTSEvents.CHUNK
-            payload = {
-                "audio_url": audio_url,
-                "session_id": session_id,
-                "generation_id": _as_text(msg.get("generation_id")),
-                "turn_id": _as_text(msg.get("turn_id")),
-                "request_id": _as_text(msg.get("request_id")),
-                "interruption_epoch": _as_int(msg.get("interruption_epoch"), 0),
-                "version": _as_int(msg.get("version"), 1),
-                "sequence": _as_int(msg.get("sequence"), 0),
-                "is_final": is_final,
-                "text": _as_text(msg.get("text")),
-                "duration_ms": msg.get("duration_ms"),
-            }
-            await self.sio.emit(event_name, payload, to=target_sid)
-        elif msg_type == "tts_complete":
-            await self.sio.emit(TTSEvents.DONE, {
-                "session_id": session_id,
-                "generation_id": _as_text(msg.get("generation_id")),
-                "turn_id": _as_text(msg.get("turn_id")),
-                "request_id": _as_text(msg.get("request_id")),
-                "interruption_epoch": _as_int(msg.get("interruption_epoch"), 0),
-                "version": _as_int(msg.get("version"), 1),
-                "sequence": _as_int(msg.get("sequence"), 0),
-                "is_final": True,
-                "complete": True,
-            }, to=target_sid)
-        elif msg_type == "error":
-            await self.sio.emit(SystemEvents.ERROR, {
-                "code": "TTS_ERROR",
-                "message": _as_text(msg.get("error"), "TTS generation failed"),
-                "session_id": session_id,
-                "generation_id": _as_text(msg.get("generation_id")),
-                "turn_id": _as_text(msg.get("turn_id")),
-                "request_id": _as_text(msg.get("request_id")),
-                "interruption_epoch": _as_int(msg.get("interruption_epoch"), 0),
-                "version": _as_int(msg.get("version"), 1),
-            }, to=target_sid)
-        latency = msg.get("latency")
-        if isinstance(latency, dict):
-            await self._emit_latency(target_sid, latency)
+        await forward_tts_message(self, target_sid, session_id, msg)
 
     async def _run_tts_for_generation(self, gen_session_id: str, target_sid: str) -> None:
         tts_client = self.tts_client
