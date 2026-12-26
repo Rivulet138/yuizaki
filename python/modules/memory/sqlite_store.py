@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from . import sqlite_operation_store as _sqlite_operation_store
 from .backend import MemoryBackendStatus
 from .metadata import (
     append_memory_version,
@@ -22,6 +23,8 @@ from .sqlite_operation_store import (
     _merge_append_only_metadata,
 )
 from .vector_store import Document, EmbeddingProvider, VectorStore
+
+AuthorityRevisionMismatchError = _sqlite_operation_store.AuthorityRevisionMismatchError
 
 logger = logging.getLogger(__name__)
 
