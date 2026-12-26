@@ -33,20 +33,11 @@
       </nav>
 
       <div v-show="activeToolView === 'status'" class="tool-view-stack">
-      <section class="tool-health panel-card" :aria-label="t('tools.healthAria')">
-        <button
-          v-for="item in healthItems"
-          :key="item.key"
-          type="button"
-          class="health-item"
-          :class="[`tone-${item.tone}`, { active: activeHealthKey === item.key }]"
-          @click="applyHealthAction(item.key)"
-        >
-          <span>{{ item.label }}</span>
-          <strong>{{ item.value }}</strong>
-          <small>{{ item.detail }}</small>
-        </button>
-      </section>
+      <ToolHealthSummary
+        :items="healthItems"
+        :active-key="activeHealthKey"
+        @select="applyHealthAction"
+      />
 
       </div>
 
@@ -532,41 +523,13 @@
         <el-empty v-else :description="t('tools.skills.emptyFiltered')" />
       </section>
 
-      <section v-show="activeToolView === 'history'" class="bottom-grid">
-        <article class="panel-card plugin-panel">
-          <div class="section-heading compact">
-            <div>
-              <h3>{{ t('tools.source.plugin') }}</h3>
-            </div>
-            <el-tag :type="pluginHealthTagType" effect="light">{{ pluginHealthLabel }}</el-tag>
-          </div>
-          <div v-if="pluginTools.length" class="plugin-list">
-            <div v-for="tool in pluginTools" :key="tool.id" class="mini-item">
-              <strong>{{ tool.name }}</strong>
-              <span>{{ tool.desc || t('tools.history.pluginNoDescription') }}</span>
-            </div>
-          </div>
-          <el-empty v-else :description="t('tools.history.emptyPluginTools')" :image-size="64" />
-        </article>
-
-        <article class="panel-card log-panel">
-          <div class="section-heading compact">
-            <div>
-              <h3>{{ t('tools.history.recentTitle') }}</h3>
-            </div>
-            <el-tag effect="plain">{{ t('tools.history.recordCount', { count: recentToolLogs.length }) }}</el-tag>
-          </div>
-          <div v-if="recentToolLogs.length" class="log-list">
-            <div v-for="(log, idx) in recentToolLogs" :key="`${log.sortKey}-${idx}`" class="log-item">
-              <span>{{ log.time }}</span>
-              <el-tag size="small" :title="log.source" :type="toolLogTagType(log.actionStatus || log.status)" effect="plain">{{ toolActionStatusLabel(log.actionStatus || log.status) }}</el-tag>
-              <strong>{{ log.text }}</strong>
-              <small v-if="log.evidence?.length" class="log-evidence">{{ log.evidence[0] }}</small>
-            </div>
-          </div>
-          <el-empty v-else :description="t('tools.history.emptyLogs')" :image-size="64" />
-        </article>
-      </section>
+      <ToolHistoryPanel
+        v-show="activeToolView === 'history'"
+        :plugin-tools="pluginTools"
+        :plugin-health-tag-type="pluginHealthTagType"
+        :plugin-health-label="pluginHealthLabel"
+        :recent-tool-logs="recentToolLogs"
+      />
     </div>
   </PanelShell>
 </template>
@@ -598,6 +561,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Check, Close, Delete, Refresh, Search, Upload } from '@element-plus/icons-vue'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
+import ToolHistoryPanel from './ToolHistoryPanel.vue'
+import ToolHealthSummary from './ToolHealthSummary.vue'
 import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
@@ -609,10 +574,9 @@ import { describeFailure } from '@/shared/errors/describe-error'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
 import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot } from '../../../../shared/agent'
-import { toolActionStatusLabel } from '../toolActionProjection'
 import type { ImportedSkillCatalogItem } from '../importedSkillFormat'
 import { mergeSkillCatalogItems } from '../skillCatalogProjection'
-import { toolLogFromRuntimeLoop, toolLogFromStep, toolLogTagType, type ToolLogItem } from '../toolLogProjection'
+import { toolLogFromRuntimeLoop, toolLogFromStep, type ToolLogItem } from '../toolLogProjection'
 import { createCapabilityPresentation } from '../capabilityPresentation'
 import { createToolCapabilityDescriptionOverrides } from '../capabilityDescriptionOverrides'
 import { createStreamPresentation, streamStateLabel, streamStatusTagType } from '../streamPresentation'
