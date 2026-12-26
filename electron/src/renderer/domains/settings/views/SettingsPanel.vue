@@ -592,59 +592,33 @@
               @retry="retryDesktopInputBindings"
             />
 
-            <el-card class="settings-admin-card" shadow="never">
-              <template #header>{{ t('settings.admin.title') }}</template>
-              <el-collapse v-model="adminCollapseNames">
-                <el-collapse-item :title="t('settings.admin.editor')" name="metadata">
-                  <div class="button-row">
-                    <el-button plain @click="loadSettingsAdmin">{{ t('settings.admin.metadata') }}</el-button>
-                    <el-button plain type="warning" @click="clearSettingsHistory">{{ t('settings.admin.clearHistory') }}</el-button>
-                  </div>
-                  <pre class="settings-json">{{ JSON.stringify(settingsMetadata, null, 2) }}</pre>
-                  <el-table :data="settingsHistory" size="small" height="220">
-                    <el-table-column type="index" width="52" />
-                    <el-table-column :label="t('settings.admin.details')">
-                      <template #default="scope">
-                        <pre class="table-json">{{ JSON.stringify(scope.row, null, 2) }}</pre>
-                      </template>
-                    </el-table-column>
-                  </el-table>
-                  <div class="form-grid">
-                    <el-form-item :label="t('settings.key.rollbackSteps')">
-                      <el-input-number v-model="rollbackSteps" :min="1" :max="20" controls-position="right" />
-                    </el-form-item>
-                    <el-form-item :label="t('settings.key.delete')">
-                      <el-input v-model="deleteKey" placeholder="llm.model / tts.lang" />
-                    </el-form-item>
-                  </div>
-                  <div class="form-grid">
-                    <el-form-item :label="t('settings.key.lookup')">
-                      <el-input v-model="lookupKey" placeholder="summary.trigger_messages" />
-                    </el-form-item>
-                    <el-form-item :label="t('settings.key.write')">
-                      <el-input v-model="setKey" placeholder="system.theme" />
-                    </el-form-item>
-                  </div>
-                  <el-form-item :label="t('settings.key.valueMode')">
-                    <el-select v-model="setValueMode">
-                      <el-option :label="t('settings.key.jsonMode')" value="json" />
-                      <el-option :label="t('settings.key.stringMode')" value="string" />
-                    </el-select>
-                  </el-form-item>
-                  <el-form-item :label="t('settings.key.value')">
-                    <el-input v-model="setValueJson" type="textarea" :rows="2" :placeholder="setValueMode === 'json' ? '&quot;dark&quot; / 42 / {&quot;enabled&quot;:true}' : t('settings.key.stringPlaceholder')" />
-                  </el-form-item>
-                  <el-alert v-if="keyError" :title="keyError" type="error" show-icon :closable="false" />
-                  <pre v-if="lookupResult" class="settings-json">{{ lookupResult }}</pre>
-                  <div class="button-row">
-                    <el-button type="warning" plain :loading="keyOperation === 'rollback'" :disabled="Boolean(keyOperation)" @click="rollbackSettings">{{ t('common.rollback') }}</el-button>
-                    <el-button plain :loading="keyOperation === 'read'" :disabled="Boolean(keyOperation) || !lookupKey.trim()" @click="readSettingKey">{{ t('common.read') }}</el-button>
-                    <el-button type="primary" plain :loading="keyOperation === 'write'" :disabled="Boolean(keyOperation) || !setKey.trim() || (setValueMode === 'json' && !setValueJson.trim())" @click="writeSettingKey">{{ t('common.write') }}</el-button>
-                    <el-button type="danger" plain :loading="keyOperation === 'reset'" :disabled="Boolean(keyOperation) || !deleteKey.trim()" @click="resetSettingKey">{{ t('common.delete') }}</el-button>
-                  </div>
-                </el-collapse-item>
-              </el-collapse>
-            </el-card>
+            <SettingsAdminSection
+              :admin-collapse-names="adminCollapseNames"
+              :settings-metadata="settingsMetadata"
+              :settings-history="settingsHistory"
+              :rollback-steps="rollbackSteps"
+              :delete-key="deleteKey"
+              :lookup-key="lookupKey"
+              :lookup-result="lookupResult"
+              :set-key="setKey"
+              :set-value-json="setValueJson"
+              :set-value-mode="setValueMode"
+              :key-operation="keyOperation"
+              :key-error="keyError"
+              @update:adminCollapseNames="adminCollapseNames = $event"
+              @update:rollbackSteps="rollbackSteps = $event"
+              @update:deleteKey="deleteKey = $event"
+              @update:lookupKey="lookupKey = $event"
+              @update:setKey="setKey = $event"
+              @update:setValueJson="setValueJson = $event"
+              @update:setValueMode="setValueMode = $event"
+              @load="loadSettingsAdmin"
+              @clearHistory="clearSettingsHistory"
+              @rollback="rollbackSettings"
+              @read="readSettingKey"
+              @write="writeSettingKey"
+              @reset="resetSettingKey"
+            />
           </el-tab-pane>
           <el-tab-pane :label="t('settings.tabs.runtimeGuide')" name="runtime-guide" lazy>
             <section class="runtime-guide-section" aria-labelledby="runtime-guide-title">
@@ -723,6 +697,7 @@ import { useSettingsDomain } from '../composables/useSettingsDomain'
 import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
+import SettingsAdminSection from '../components/SettingsAdminSection.vue'
 import { openOnboarding } from '@/domains/onboarding/onboardingEvents'
 import SettingsAsrSection, { type AsrSettings } from '../components/SettingsAsrSection.vue'
 import SettingsAccessSection from '../components/SettingsAccessSection.vue'
