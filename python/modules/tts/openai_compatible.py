@@ -12,7 +12,7 @@ import httpx
 from modules.core.paths import DEFAULT_AUDIO_CACHE_DIR
 from modules.system.voice_diagnostics import VoiceDiagnostics
 from modules.tts.capabilities import resolve_tts_provider_capabilities
-from modules.tts.synthesizer import _split_tts_segments
+from modules.tts.text_processing import _split_tts_segments
 
 logger = logging.getLogger("yuizaki.tts.openai_compatible")
 
