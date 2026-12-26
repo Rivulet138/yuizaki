@@ -603,6 +603,7 @@ import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
 import { useImportedSkills } from '../composables/useImportedSkills'
 import { useTwitchConfig } from '../composables/useTwitchConfig'
+import { useStreamControls } from '../composables/useStreamControls'
 import { describeFailure } from '@/shared/errors/describe-error'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
@@ -613,7 +614,6 @@ import { mergeSkillCatalogItems } from '../skillCatalogProjection'
 import { toolLogFromRuntimeLoop, toolLogFromStep, toolLogTagType, type ToolLogItem } from '../toolLogProjection'
 import { createCapabilityPresentation } from '../capabilityPresentation'
 import { createToolCapabilityDescriptionOverrides } from '../capabilityDescriptionOverrides'
-import { buildObsConfigPayload, buildStreamModerationPayload, countModerationTerms } from '../streamConfig'
 import { createStreamPresentation, streamStateLabel, streamStatusTagType } from '../streamPresentation'
 import { getStreamSubscriptionStatusLabel, indexStreamDrafts, isStreamPreviewExecutionReady } from '../streamProjections'
 import { filterCapabilityDescriptors, isDirectExecutableCapability } from '../toolCapabilityFilters'
@@ -937,7 +937,6 @@ const filteredImportedSkillItems = computed(() => filterImportedSkillItems(filte
 const filteredImportedSkillIds = computed(() => filteredImportedSkillItems.value.map(skill => skill.id))
 const selectedSkillCount = computed(() => selectedSkillIds.value.size)
 const importedSkillSelection = computed(() => getImportedSkillSelectionProjection(filteredSkillItems.value, selectedSkillIds.value))
-const selectedFilteredImportedCount = computed(() => importedSkillSelection.value.selectedImportedCount)
 const allFilteredImportedSelected = computed(() => importedSkillSelection.value.allImportedSelected)
 const filteredImportedIndeterminate = computed(() => importedSkillSelection.value.importedIndeterminate)
 const canDeleteFilteredSkills = computed(() => canDeleteFilteredImportedSkills(hasActiveSkillFilter.value, filteredSkillItems.value))
@@ -1031,7 +1030,7 @@ function applyHealthAction(action: HealthActionKey) {
 
 const skillCategoryLabel = (category: string) => projectSkillCategoryLabel(category, t)
 
-const { openSkillImport, handleSkillFileImport, mergeImportedSkills, removeImportedSkill, loadImportedSkills, isSkillSelected, toggleSkillSelection, toggleFilteredSkillSelection, selectFilteredImportedSkills, clearSkillSelection, deleteSelectedSkills, deleteFilteredImportedSkills, pruneSelectedSkillIds } = useImportedSkills({
+const { openSkillImport, handleSkillFileImport, removeImportedSkill, loadImportedSkills, isSkillSelected, toggleSkillSelection, toggleFilteredSkillSelection, selectFilteredImportedSkills, clearSkillSelection, deleteSelectedSkills, deleteFilteredImportedSkills, pruneSelectedSkillIds } = useImportedSkills({
   skillImportInput, importedSkillItems, selectedSkillIds, loadingImportedSkills, savingImportedSkills,
   importedSkillStorageError, importedSkillBackendReady, hasActiveSkillFilter, filteredImportedSkillIds,
   canDeleteFilteredSkills, beginListRead, listSucceeded, listFailed,
@@ -1205,80 +1204,44 @@ const {
   },
 })
 
-async function configureObs() {
-  if (configuringObs.value) return
-  const submittedPassword = obsPasswordDraft.value
-  configuringObs.value = true
-  streamLoadError.value = ''
-  try {
-    await systemClient.configureObs(buildObsConfigPayload({
-      endpoint: obsEndpointDraft.value,
-      password: obsPasswordDraft.value,
-      allowRemote: obsAllowRemote.value,
-    }))
-    if (obsPasswordDraft.value === submittedPassword) obsPasswordDraft.value = ''
-    actionResult.value = t('tools.recovery.obsSaved')
-    ElMessage.success(actionResult.value)
-    await Promise.allSettled([loadStream()])
-    await probeStream()
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.obsConfigureError', { message }))
-  } finally {
-    configuringObs.value = false
-  }
-}
-
-async function clearObsPassword() {
-  if (configuringObs.value) return
-  configuringObs.value = true
-  try {
-    await systemClient.configureObs(buildObsConfigPayload({
-      endpoint: obsEndpointDraft.value,
-      allowRemote: obsAllowRemote.value,
-      clearPassword: true,
-    }))
-    obsPasswordDraft.value = ''
-    await loadStream()
-    ElMessage.success(t('tools.stream.obsPasswordCleared'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.obsPasswordClearError', { message }))
-  } finally {
-    configuringObs.value = false
-  }
-}
-
-const streamModerationSummary = computed(() => {
-  if (!streamModerationEnabled.value) return t('tools.state.closed')
-  const terms = countModerationTerms(streamModerationTermsInput.value)
-  const slow = streamModerationSlowModeSeconds.value > 0 ? t('tools.stream.moderationSlow', { seconds: streamModerationSlowModeSeconds.value }) : t('tools.stream.moderationNoSlow')
-  return t('tools.stream.moderationSummary', { terms, slow, rate: streamModerationMaxMessagesPerMinute.value })
+const {
+  moderationSummary: streamModerationSummary,
+  configureObs,
+  clearObsPassword,
+  saveModeration: saveStreamModeration,
+  loadObsProfiles,
+  previewObsProfileSwitch,
+} = useStreamControls({
+  state: {
+    actionResult,
+    obsEndpoint: obsEndpointDraft,
+    obsPassword: obsPasswordDraft,
+    obsAllowRemote,
+    obsProfileDraft,
+    configuringObs,
+    obsProfiles,
+    obsCurrentProfile,
+    loadingObsProfiles,
+    streamLoadError,
+    moderationLoading: loadingStreamModeration,
+    moderationEnabled: streamModerationEnabled,
+    moderationTerms: streamModerationTermsInput,
+    moderationSlowModeSeconds: streamModerationSlowModeSeconds,
+    moderationMaxMessagesPerMinute: streamModerationMaxMessagesPerMinute,
+  },
+  beginListRead,
+  listSucceeded,
+  listFailed,
+  loadStream,
+  probeStream,
+  previewStream,
+  translate: t,
+  notify: {
+    warning: (message) => ElMessage.warning(message),
+    success: (message) => ElMessage.success(message),
+    error: (message) => ElMessage.error(message),
+  },
 })
-
-async function saveStreamModeration() {
-  if (loadingStreamModeration.value) return
-  loadingStreamModeration.value = true
-  try {
-    const result = await systemClient.updateStreamModeration(buildStreamModerationPayload({
-      enabled: streamModerationEnabled.value,
-      terms: streamModerationTermsInput.value,
-      slowModeSeconds: streamModerationSlowModeSeconds.value,
-      maxMessagesPerMinute: streamModerationMaxMessagesPerMinute.value,
-    }))
-    if (!result.ok) {
-      ElMessage.warning(t('tools.stream.moderationNotUpdated'))
-      return
-    }
-    await loadStream()
-    ElMessage.success(t('tools.stream.moderationSaved'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.moderationError', { message }))
-  } finally {
-    loadingStreamModeration.value = false
-  }
-}
 
 async function loadStreamEvents() {
   const isCurrent = beginListRead('events')
@@ -1564,35 +1527,6 @@ async function probeStream() {
   } finally {
     loadingStreamProbe.value = false
   }
-}
-
-async function loadObsProfiles() {
-  const isCurrent = beginListRead('obs')
-  loadingObsProfiles.value = true
-  streamLoadError.value = ''
-  try {
-    const result = await systemClient.obsProfiles()
-    if (!isCurrent()) return
-    listSucceeded('obs')
-    obsProfiles.value = (result.profiles || []).filter((profile) => typeof profile?.profileName === 'string' && profile.profileName.trim())
-    obsCurrentProfile.value = typeof result.currentProfileName === 'string' ? result.currentProfileName : ''
-    if (!obsProfileDraft.value && obsCurrentProfile.value) obsProfileDraft.value = obsCurrentProfile.value
-    if (result.ok) ElMessage.success(t('tools.stream.obsProfilesLoaded', { count: obsProfiles.value.length }))
-    else ElMessage.warning(result.error || t('tools.stream.obsProfilesFailed'))
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('obs', error)
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.obsProfilesError', { message }))
-  } finally {
-    if (isCurrent()) loadingObsProfiles.value = false
-  }
-}
-
-async function previewObsProfileSwitch() {
-  const profileName = obsProfileDraft.value.trim()
-  if (!profileName) return
-  await previewStream('stream.profile_switch', { profileName })
 }
 
 async function previewStream(kind: string, params: Record<string, unknown> = {}, loadingKey = kind) {

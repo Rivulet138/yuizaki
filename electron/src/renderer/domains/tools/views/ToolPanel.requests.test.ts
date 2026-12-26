@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { panelDeclarations } from '../tests/panel-script.mjs'
+import { useStreamControls } from '../composables/useStreamControls'
+
+const { obsProfiles } = vi.hoisted(() => ({ obsProfiles: vi.fn() }))
+vi.mock('@/api/client', () => ({ systemClient: { obsProfiles } }))
 
 const loaders = [
   ['loadStream', 'stream', 'loadingStream', { state: 'disconnected' }],
   ['loadStreamEvents', 'streamEvents', 'loadingStreamEvents', { events: [] }],
   ['loadStreamDrafts', 'streamDrafts', 'loadingStreamDrafts', { drafts: [] }],
   ['loadStreamActions', 'streamActions', 'loadingStreamActions', { ok: true, actions: [], unresolvedRequestIds: [] }],
-  ['loadObsProfiles', 'obsProfiles', 'loadingObsProfiles', { profiles: [] }],
 ] as const
 
 describe('tool list request ownership', () => {
@@ -36,5 +39,41 @@ describe('tool list request ownership', () => {
     await latest
     expect(loading.value).toBe(false)
     expect(env.listFailed).not.toHaveBeenCalled()
+  })
+})
+
+
+describe('OBS profile request ownership', () => {
+  it('keeps the latest request loading state until the current response settles', async () => {
+    const pending: Array<(value: unknown) => void> = []
+    obsProfiles.mockImplementation(() => new Promise(resolve => pending.push(resolve)))
+    let sequence = 0
+    const loading = ref(false)
+    const controls = useStreamControls({
+      state: {
+        actionResult: ref(''), obsEndpoint: ref(''), obsPassword: ref(''), obsAllowRemote: ref(false),
+        obsProfileDraft: ref(''), configuringObs: ref(false), obsProfiles: ref([]), obsCurrentProfile: ref(''),
+        loadingObsProfiles: loading, streamLoadError: ref(''), moderationLoading: ref(false),
+        moderationEnabled: ref(true), moderationTerms: ref(''), moderationSlowModeSeconds: ref(0),
+        moderationMaxMessagesPerMinute: ref(30),
+      },
+      beginListRead: () => {
+        const current = ++sequence
+        return () => current === sequence
+      },
+      listSucceeded: vi.fn(), listFailed: vi.fn(),
+      loadStream: vi.fn(), probeStream: vi.fn(), previewStream: vi.fn(),
+      translate: (key) => key,
+      notify: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
+    })
+
+    const previous = controls.loadObsProfiles()
+    const current = controls.loadObsProfiles()
+    pending[0]!({ ok: true, profiles: [] })
+    await previous
+    expect(loading.value).toBe(true)
+    pending[1]!({ ok: true, profiles: [] })
+    await current
+    expect(loading.value).toBe(false)
   })
 })
