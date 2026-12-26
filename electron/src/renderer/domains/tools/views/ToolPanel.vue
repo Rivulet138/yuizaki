@@ -938,11 +938,7 @@ const mcpRows = computed<MCPRow[]>(() => {
 const mcpErrorCount = computed(() => mcpLoadError.value ? 1 : mcpRows.value.filter(isMcpErrored).length)
 const streamCapabilities = computed<StreamCapabilityDescriptor[]>(() => streamSnapshot.value?.capabilities ?? [])
 const streamDraftByEventId = computed(() => {
-  const index = new Map<string, StreamReplyDraft>()
-  for (const draft of streamDrafts.value) {
-    if (draft.eventId) index.set(draft.eventId, draft)
-  }
-  return index
+  return indexStreamDrafts(streamDrafts.value)
 })
 const streamStatusLabel = computed(() => {
   const state = streamSnapshot.value?.state || 'disconnected'
@@ -959,9 +955,7 @@ const streamStatusTagType = computed<TagType>(() => {
   return 'info'
 })
 const streamPreviewExecutionReady = computed(() => {
-  const action = streamSnapshot.value?.preview?.action || streamSnapshot.value?.preview?.kind
-  if (!action) return false
-  return streamCapabilities.value.find(item => item.id === action)?.executionReady === true
+  return isStreamPreviewExecutionReady(streamSnapshot.value?.preview, streamCapabilities.value)
 })
 function streamActionLabel(action: unknown) {
   const labels: Record<string, string> = {
@@ -980,14 +974,10 @@ const twitchSubscriptionOptions = computed(() => [
   { value: 'channel.follow', label: t('tools.stream.subscriptionFollow') },
   { value: 'channel.subscribe', label: t('tools.stream.subscriptionSubscribe') },
 ])
-const streamSubscriptionStatusLabel = computed(() => {
-  const plan = streamSnapshot.value?.platforms?.twitch?.subscriptionPlan
-  if (!plan) return t('tools.state.notLoaded')
-  if (plan.status === 'planned') return t('tools.stream.subscriptionSaved', { count: plan.desired?.length || 0 })
-  if (plan.status === 'revoked') return t('tools.stream.subscriptionRevoked')
-  if (plan.status === 'unconfigured') return t('tools.stream.subscriptionMissingSecret')
-  return t('tools.state.notSelected')
-})
+const streamSubscriptionStatusLabel = computed(() => getStreamSubscriptionStatusLabel(
+  streamSnapshot.value?.platforms?.twitch?.subscriptionPlan,
+  t,
+))
 
 const skillCategoryOptions = computed(() => (
   [...new Set(allSkillItems.value.map(item => item.category).filter(Boolean))]
