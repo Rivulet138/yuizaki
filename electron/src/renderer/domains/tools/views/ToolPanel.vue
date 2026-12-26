@@ -602,6 +602,7 @@ import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
 import { useImportedSkills } from '../composables/useImportedSkills'
+import { skillCategoryLabel as projectSkillCategoryLabel } from '../skillCatalogProjection'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
 import type { AgentTraceSnapshot, MCPSnapshot } from '../../../../shared/agent'
@@ -989,23 +990,7 @@ function applyHealthAction(action: HealthActionKey) {
   }
 }
 
-function skillCategoryLabel(category: string) {
-  const labels: Record<string, string> = {
-    companion: t('tools.skillCategory.companion'),
-    perception: t('tools.skillCategory.perception'),
-    development: t('tools.skillCategory.development'),
-    frontend: t('tools.skillCategory.frontend'),
-    research: t('tools.skillCategory.research'),
-    automation: t('tools.skillCategory.automation'),
-    document: t('tools.skillCategory.document'),
-    mcp: t('tools.skillCategory.mcp'),
-    governance: t('tools.skillCategory.governance'),
-    media: t('tools.skillCategory.media'),
-    authoring: t('tools.skillCategory.authoring'),
-    general: t('tools.skillCategory.general'),
-  }
-  return labels[category] || category
-}
+const skillCategoryLabel = (category: string) => projectSkillCategoryLabel(category, t)
 
 const { openSkillImport, handleSkillFileImport, mergeImportedSkills, removeImportedSkill, loadImportedSkills, isSkillSelected, toggleSkillSelection, toggleFilteredSkillSelection, selectFilteredImportedSkills, clearSkillSelection, deleteSelectedSkills, deleteFilteredImportedSkills, pruneSelectedSkillIds } = useImportedSkills({
   skillImportInput, importedSkillItems, selectedSkillIds, loadingImportedSkills, savingImportedSkills,
