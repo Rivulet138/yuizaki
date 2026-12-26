@@ -738,6 +738,7 @@ import { LLM_PROVIDER_BASE_URLS, choosePreferredLlmModel, getLlmProviderOptions,
 import type { LlmProviderPreset } from '../llmProviders'
 import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '../resourceStatus'
 import { describeFailure } from '@/shared/errors/describe-error'
+import { createSettingsAdminActions } from '../settings-admin-operations'
 
 type SaveTimeout = ReturnType<typeof window.setTimeout>
 type SettingSectionId = 'access' | 'llm' | 'voice' | 'asr' | 'memory' | 'summary' | 'svc' | 'resources' | 'system' | 'runtime-guide'
@@ -2794,81 +2795,6 @@ const handleTestSvc = async () => {
   }
 }
 
-const loadSettingsAdmin = async () => {
-  try {
-    const [metadata, history] = await Promise.all([settingsClient.metadata(), settingsClient.history()])
-    settingsMetadata.value = metadata
-    settingsHistory.value = history.history.filter(isPlainRecord)
-  } catch (error) {
-    settingsMetadata.value = null
-    settingsHistory.value = []
-    console.info('[Settings] Admin metadata unavailable:', error)
-  }
-}
-
-const rollbackSettings = async () => {
-  if (keyOperation.value) return
-  keyOperation.value = 'rollback'
-  keyError.value = ''
-  const steps = rollbackSteps.value
-  try {
-    await ElMessageBox.confirm(
-      t('settings.confirm.rollbackMessage', { steps: steps }),
-      t('settings.confirm.rollbackTitle'),
-      {
-        confirmButtonText: t('common.rollback'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    finishKeyOperation()
-    return
-  }
-
-  try {
-    keyMutationAcquired = await beginSettingsMutation()
-    if (!keyMutationAcquired) {
-      keyError.value = t('settings.messages.saveFailed')
-      return
-    }
-    const before = captureFormDraft()
-    await settingsClient.rollback(steps)
-    await refreshSettingsPreservingDraft(before)
-    recordSettingsSaved({})
-    await refreshRuntimeApplication()
-    ElMessage.success(t('settings.messages.rollbackOk'))
-  } catch (error) {
-    keyError.value = describeFailure(error, t('common.error.unknown'))
-  } finally {
-    finishKeyOperation()
-  }
-}
-
-const clearSettingsHistory = async () => {
-  try {
-    await ElMessageBox.confirm(
-      t('settings.confirm.clearHistoryMessage'),
-      t('settings.confirm.clearHistoryTitle'),
-      {
-        confirmButtonText: t('settings.admin.clearHistory'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  try {
-    await settingsClient.clearHistory()
-    settingsHistory.value = []
-    ElMessage.success(t('settings.messages.historyCleared'))
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('common.error.unknown')))
-  }
-}
-
 const stopResourceProgressPolling = () => {
   if (resourceProgressPollTimer === null) return
   window.clearInterval(resourceProgressPollTimer)
@@ -3688,6 +3614,23 @@ const refreshRuntimeApplication = async () => {
   syncRuntimeReloadDisplay()
   scheduleRuntimeStatusPoll()
 }
+
+const { loadSettingsAdmin, rollbackSettings, clearSettingsHistory } = createSettingsAdminActions({
+  client: settingsClient,
+  metadata: settingsMetadata,
+  history: settingsHistory,
+  rollbackSteps,
+  keyOperation,
+  keyError,
+  beginMutation: beginSettingsMutation,
+  finishMutation: finishSettingsMutation,
+  captureDraft: captureFormDraft,
+  refreshSettingsPreservingDraft: (before) => refreshSettingsPreservingDraft(before),
+  recordSettingsSaved,
+  refreshRuntimeApplication,
+  describeFailure,
+  translate: t,
+})
 const loadPanelSettings = async () => {
   const completionBefore = saveQueue.completion.value
   const loaded = await loadSettings()
