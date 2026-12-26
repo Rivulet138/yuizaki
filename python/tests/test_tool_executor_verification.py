@@ -313,3 +313,63 @@ async def test_permission_interruption_replay_matches_available_args(tmp_path, f
     assert retried.success is (not sensitive)
     assert len(approvals) == (0 if sensitive else 1)
     assert calls == ([] if sensitive else [args])
+
+
+@pytest.mark.asyncio
+async def test_recheck_uses_side_effect_free_probe_and_appends_evidence(tmp_path):
+    primary_calls = []
+    probe_calls = []
+
+    def handler(args):
+        primary_calls.append(args)
+        return ToolResultEnvelope(True, "primary", "builtin", "demo.recheck")
+
+    def probe(args, _ctx):
+        probe_calls.append(args)
+        return {"status": "verified", "evidence": ["done"]}
+
+    registry = ToolRegistry()
+    registry.register(ToolDefinition(
+        name="demo.recheck",
+        description="recheck boundary test tool",
+        source="builtin",
+        parameters={"type": "object"},
+        handler=handler,
+        recheck_handler=probe,
+    ))
+    log = CompanionJobEventLog()
+    log.append(
+        workspace_id="workspace-a",
+        session_id="session",
+        turn_id="turn",
+        job_id="job-recheck",
+        run_id="run-recheck",
+        request_id="request-recheck",
+        interruption_epoch=0,
+        source="test",
+        timestamp=1.0,
+        status="completed",
+        data={
+            "toolName": "demo.recheck",
+            "args": {"value": "x"},
+            "recheckAvailable": True,
+            "effectOutcome": "known_success",
+        },
+    )
+    executor = ToolExecutor(
+        registry, PolicyEngine(store_file=tmp_path / "permissions.json"), job_event_log=log,
+    )
+
+    result = await executor.recheck(
+        "demo.recheck", {"value": "x"},
+        ctx=SimpleNamespace(workspace_id="workspace-a", extra={}), request_id="request-recheck",
+        run_id="run-recheck", job_id="job-recheck",
+    )
+
+    assert result["status"] == "verified", result
+    assert result["evidence"] == ["done"]
+    assert primary_calls == []
+    assert probe_calls == [{"value": "x"}]
+    latest = log.latest("job-recheck", "workspace-a")
+    assert latest["data"]["verificationStatus"] == "verified"
+    assert latest["data"]["recheck"] is True
