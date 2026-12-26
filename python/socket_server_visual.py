@@ -18,6 +18,11 @@ from modules.llm.client import LLMClient
 from modules.ocr.payload import MAX_OCR_IMAGE_BYTES, estimate_base64_decoded_bytes
 from socket_events import ScreenshotEvents
 from socket_server_payloads import _as_float, _as_int, _as_json_dict, _as_text, _optional_float
+from socket_server_visual_identity import (
+    visual_capture_identity_matches,
+    visual_frame_matches_context,
+    visual_frame_matches_identity,
+)
 
 logger = logging.getLogger("socket-server")
 JsonDict = dict[str, object]
@@ -38,16 +43,7 @@ class VisualContextMixin:
         *,
         expected_frame_id: str,
     ) -> bool:
-        return VisualContextMixin._visual_frame_matches_identity(
-            frame,
-            expected_frame_id=expected_frame_id,
-            workspace_id=_as_text(ctx.workspace_id),
-            session_id=_as_text(ctx.session_id),
-            turn_id=_as_text(ctx.extra.get("turn_id")),
-            request_id=_as_text(ctx.request_id),
-            generation_id=_as_text(ctx.extra.get("generation_id")),
-            interruption_epoch=_as_int(ctx.extra.get("interruption_epoch"), -2),
-        )
+        return visual_frame_matches_context(frame, ctx, expected_frame_id=expected_frame_id)
 
     @staticmethod
     def _visual_frame_matches_identity(
@@ -61,24 +57,16 @@ class VisualContextMixin:
         generation_id: str,
         interruption_epoch: int,
     ) -> bool:
-        if not all((
-            expected_frame_id,
-            workspace_id,
-            session_id,
-            turn_id,
-            request_id,
-            generation_id,
-        )) or interruption_epoch < 0:
-            return False
-        return all((
-            _as_text(frame.get("frame_id")) == expected_frame_id,
-            _as_text(frame.get("workspace_id")) == workspace_id,
-            _as_text(frame.get("session_id")) == session_id,
-            _as_text(frame.get("turn_id")) == turn_id,
-            _as_text(frame.get("request_id")) == request_id,
-            _as_text(frame.get("generation_id")) == generation_id,
-            _as_int(frame.get("interruption_epoch"), -1) == interruption_epoch,
-        ))
+        return visual_frame_matches_identity(
+            frame,
+            expected_frame_id=expected_frame_id,
+            workspace_id=workspace_id,
+            session_id=session_id,
+            turn_id=turn_id,
+            request_id=request_id,
+            generation_id=generation_id,
+            interruption_epoch=interruption_epoch,
+        )
 
     def _latest_visual_frame_for_sid(self, sid: str) -> JsonDict | None:
         frame = self._latest_visual_frames.get(sid)
@@ -279,16 +267,7 @@ class VisualContextMixin:
 
     @staticmethod
     def _visual_capture_identity_matches(request: Mapping[str, object], sid: str, data: Mapping[str, object]) -> bool:
-        return request.get('visual_job_terminal') is not True and all((
-            _as_text(request.get('sid')) == sid,
-            _as_text(request.get('workspace_id')) == _as_text(data.get('workspace_id')),
-            _as_text(request.get('session_id')) == _as_text(data.get('session_id')),
-            _as_text(request.get('turn_id')) == _as_text(data.get('turn_id')),
-            _as_text(request.get('request_id')) == _as_text(data.get('request_id')),
-            _as_text(request.get('frame_id')) == _as_text(data.get('frame_id')),
-            _as_text(request.get('generation_id')) == _as_text(data.get('generation_id')),
-            _as_int(request.get('interruption_epoch'), 0) == _as_int(data.get('interruption_epoch'), 0),
-        ))
+        return visual_capture_identity_matches(request, sid, data)
 
     def _discard_pending_visual_requests(
         self,
