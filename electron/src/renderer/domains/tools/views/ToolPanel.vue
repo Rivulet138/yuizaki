@@ -602,10 +602,11 @@ import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
-import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, SkillCatalogItem, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
+import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
 import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot, RuntimeLoopRecord, StepExecutionRecord } from '../../../../shared/agent'
 import { projectToolActionStatus, toolActionStatusLabel, toolEvidenceFromRecord, type ToolActionStatus } from '../toolActionProjection'
 import { describeFailure } from '@/shared/errors/describe-error'
+import { normalizeImportedSkill, parseImportedSkillJson, parseImportedSkillMarkdown, type ImportedSkillCatalogItem } from '../importedSkillFormat'
 
 type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
 type CapabilityKindFilter = CapabilityKind | ''
@@ -613,7 +614,6 @@ type CapabilityRiskFilter = CapabilityRiskLevel | ''
 type ApprovalFilter = 'all' | 'required' | 'free'
 type MetricTone = 'blue' | 'amber' | 'rose' | 'emerald'
 type SkillCategoryFilter = 'all' | string
-type ImportedSkillCatalogItem = SkillCatalogItem & { imported?: boolean }
 type HealthActionKey = 'ready' | 'approval' | 'mcp-error' | 'plugin-error' | 'trace'
 type ToolViewId = 'status' | 'stream' | 'capabilities' | 'skills' | 'history'
 
@@ -1368,147 +1368,13 @@ async function importSkillFiles(files: File[]) {
   for (const file of files) {
     const text = await file.text()
     if (file.name.toLowerCase().endsWith('.json')) {
-      imported.push(...parseSkillJson(text, file.name))
+      imported.push(...parseImportedSkillJson(text, file.name, t('tools.skills.importedDescription'), t('tools.skills.invalidJson', { fileName: file.name })))
     } else {
-      const skill = parseSkillMarkdown(text, file.name)
+      const skill = parseImportedSkillMarkdown(text, file.name, t('tools.skills.importedDescription'))
       if (skill) imported.push(skill)
     }
   }
   return imported
-}
-
-function parseSkillJson(text: string, fileName: string): ImportedSkillCatalogItem[] {
-  let payload: unknown
-  try {
-    payload = JSON.parse(text)
-  } catch {
-    throw new Error(t('tools.skills.invalidJson', { fileName }))
-  }
-
-  const candidates = Array.isArray(payload)
-    ? payload
-    : isRecord(payload) && Array.isArray(payload.items)
-      ? payload.items
-      : isRecord(payload) && Array.isArray(payload.skills)
-        ? payload.skills
-        : [payload]
-
-  return candidates
-    .map((candidate, index) => normalizeImportedSkill(candidate, `${fileName}-${index + 1}`))
-    .filter((item): item is ImportedSkillCatalogItem => Boolean(item))
-}
-
-function parseSkillMarkdown(text: string, fileName: string): ImportedSkillCatalogItem | null {
-  const frontmatter = parseFrontmatter(text)
-  const body = text.replace(/^---\s*[\s\S]*?\s*---/, '').trim()
-  const heading = body.match(/^#\s+(.+)$/m)?.[1]?.trim()
-  const firstParagraph = body
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .find(line => line && !line.startsWith('#') && !line.startsWith('---'))
-  const name = frontmatter.name || frontmatter.title || heading || fileName.replace(/\.(md|markdown)$/i, '')
-  const description = frontmatter.description || firstParagraph || t('tools.skills.importedDescription')
-
-  return normalizeImportedSkill({
-    id: frontmatter.id,
-    name,
-    description,
-    category: frontmatter.category,
-    fit: frontmatter.fit,
-    tags: frontmatter.tags,
-  }, fileName)
-}
-
-function parseFrontmatter(text: string): Record<string, string> {
-  const match = text.match(/^---\s*\r?\n([\s\S]*?)\r?\n---/)
-  if (!match) return {}
-  return Object.fromEntries(
-    match[1]
-      .split(/\r?\n/)
-      .map((line) => line.match(/^([A-Za-z0-9_-]+):\s*(.+)$/))
-      .filter((item): item is RegExpMatchArray => Boolean(item))
-      .map((item) => [item[1], item[2].replace(/^['"]|['"]$/g, '').trim()]),
-  )
-}
-
-function normalizeImportedSkill(candidate: unknown, fallbackId: string): ImportedSkillCatalogItem | null {
-  if (!isRecord(candidate)) return null
-  const name = stringField(candidate.name) || stringField(candidate.title) || stringField(candidate.id) || fallbackId
-  const description = stringField(candidate.description) || stringField(candidate.desc) || stringField(candidate.summary) || t('tools.skills.importedDescription')
-  const tags = normalizeTags(candidate.tags)
-  const category = normalizeSkillCategory(stringField(candidate.category), name, description, tags)
-
-  return {
-    id: normalizeSkillId(stringField(candidate.id) || name || fallbackId),
-    name,
-    description,
-    category,
-    source: 'imported',
-    status: 'built-in',
-    fit: normalizeSkillFit(stringField(candidate.fit)),
-    installed: true,
-    enabled_codex: true,
-    executionReady: false,
-    runtimeBinding: 'catalog_only',
-    directory: stringField(candidate.directory) || null,
-    tags,
-    imported: true,
-  }
-}
-
-function normalizeTags(value: unknown): string[] {
-  if (Array.isArray(value)) {
-    return value.map(item => String(item).trim()).filter(Boolean)
-  }
-  if (typeof value === 'string') {
-    return value.split(/[,\s]+/).map(item => item.trim()).filter(Boolean)
-  }
-  return []
-}
-
-function normalizeSkillCategory(category: string, name: string, description: string, tags: string[]) {
-  const allowed = new Set(['companion', 'development', 'frontend', 'research', 'automation', 'document', 'mcp', 'governance', 'media', 'authoring', 'general'])
-  if (allowed.has(category)) return category
-  const haystack = `${name} ${description} ${tags.join(' ')}`.toLowerCase()
-  if (haystack.includes('mcp')) return 'mcp'
-  if (/(ui|ux|frontend|visual|design|\u754c\u9762)/i.test(haystack)) return 'frontend'
-  if (/(memory|dialogue|companion|voice|tts|asr|\u684c\u5ba0|\u8bed\u97f3|\u8bb0\u5fc6)/i.test(haystack)) return 'companion'
-  if (/(doc|pdf|sheet|ppt|document|\u6587\u6863|\u8868\u683c)/i.test(haystack)) return 'document'
-  if (/(test|debug|review|code|ci|repo|\u6d4b\u8bd5|\u4ee3\u7801)/i.test(haystack)) return 'development'
-  if (/(image|media|audio|video|\u56fe\u50cf|\u5a92\u4f53)/i.test(haystack)) return 'media'
-  if (/(research|search|docs|\u8c03\u7814|\u641c\u7d22)/i.test(haystack)) return 'research'
-  if (/(plan|quality|cleanup|\u6cbb\u7406)/i.test(haystack)) return 'governance'
-  if (/(skill|author|prompt|\u7f16\u5199)/i.test(haystack)) return 'authoring'
-  if (/(task|file|automation|\u81ea\u52a8\u5316|\u4efb\u52a1|\u6587\u4ef6)/i.test(haystack)) return 'automation'
-  return 'general'
-}
-
-function normalizeSkillFit(value: string): SkillCatalogItem['fit'] {
-  if (value === 'high' || value === 'medium' || value === 'low') return value
-  return 'medium'
-}
-
-function normalizeSkillId(value: string) {
-  const raw = value.trim() || 'skill'
-  if (/^[a-z0-9_.:-]+$/i.test(raw)) return raw
-  const slug = raw
-    .normalize('NFKD')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-  return `imported.skill.${slug || hashString(raw)}`
-}
-
-function hashString(value: string) {
-  let hash = 0
-  for (let index = 0; index < value.length; index += 1) {
-    hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0
-  }
-  return Math.abs(hash).toString(36)
-}
-
-function stringField(value: unknown) {
-  return typeof value === 'string' ? value.trim() : ''
 }
 
 async function mergeImportedSkills(skills: ImportedSkillCatalogItem[]) {
@@ -1600,7 +1466,7 @@ async function saveImportedSkillsToBackend(skills: ImportedSkillCatalogItem[]) {
 
 function normalizeImportedSkillList(items: unknown[]) {
   return items
-    .map((item, index) => normalizeImportedSkill(item, `stored-${index + 1}`))
+    .map((item, index) => normalizeImportedSkill(item, `stored-${index + 1}`, t('tools.skills.importedDescription')))
     .filter((item): item is ImportedSkillCatalogItem => Boolean(item))
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
 }
