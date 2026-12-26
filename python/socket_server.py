@@ -12,10 +12,11 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from importlib import import_module
-from typing import Any, Protocol, TypeVar, cast, overload
+from typing import Any
+
+from starlette.types import ASGIApp
 
 from modules.agent import (
     AgentRuntime,
@@ -45,28 +46,6 @@ from modules.llm.client import LLMClient
 from modules.ocr.recognizer import OCRClient
 from modules.svc.converter import SVCClient
 from modules.system.experience_metrics import ExperienceMetricsStore
-from socket_server_avatar import SocketAvatarCommandBuilder
-from socket_server_security import _parse_socket_allowed_origins
-from socket_server_schedule import build_schedule_context
-from socket_server_voice import schedule_voice_turn_preparation
-from socket_server_errors import SocketTaskErrorReportingMixin
-from socket_server_desktop_actions import (
-    desktop_action_status, disable_desktop_actions, discover_desktop_actions, enable_desktop_actions,
-    emergency_stop_desktop_actions, grant_desktop_app, heartbeat_desktop_actions, rearm_desktop_actions,
-)
-from socket_server_payloads import (
-    _agent_result_payload, _as_int, _as_text, _event_payload,
-    _optional_int, _proactive_session_id,
-)
-from socket_server_handlers import SocketHandlerRegistrationMixin
-from socket_server_plugin_runtime import SocketPluginRuntimeMixin
-from socket_server_proactive import dispatch_plugin_proactive_message
-from socket_server_tts import forward_tts_message, schedule_tts_for_generation
-from socket_server_turns import build_turn_commit_fields
-from socket_server_desktop_control import SocketDesktopControlMixin
-from socket_server_runtime_context import SocketRuntimeContext, SocketRuntimeContextMixin
-from socket_server_visual import VisualContextMixin
-from socket_server_perception import create_socket_perception_registry
 from modules.tts.synthesizer import TTSClient
 from modules.tts.visemes import normalize_viseme_cues
 from socket_events import (
@@ -77,62 +56,47 @@ from socket_events import (
     SystemEvents,
     TTSEvents,
 )
-from starlette.types import ASGIApp
-
-logger = logging.getLogger("socket-server")
-
-JsonDict = dict[str, object]
-PermissionRequestCallback = Callable[..., Awaitable[None]]
-_SocketHandlerT = TypeVar("_SocketHandlerT", bound=Callable[..., Awaitable[None]])
+from socket_server_avatar import SocketAvatarCommandBuilder
+from socket_server_desktop_actions import (
+    desktop_action_status,
+    disable_desktop_actions,
+    discover_desktop_actions,
+    emergency_stop_desktop_actions,
+    enable_desktop_actions,
+    grant_desktop_app,
+    heartbeat_desktop_actions,
+    rearm_desktop_actions,
+)
+from socket_server_desktop_control import SocketDesktopControlMixin
+from socket_server_errors import SocketTaskErrorReportingMixin
+from socket_server_handlers import SocketHandlerRegistrationMixin
+from socket_server_payloads import (
+    _agent_result_payload,
+    _as_int,
+    _as_text,
+    _event_payload,
+    _optional_int,
+    _proactive_session_id,
+)
+from socket_server_perception import create_socket_perception_registry
+from socket_server_plugin_runtime import SocketPluginRuntimeMixin
+from socket_server_proactive import dispatch_plugin_proactive_message
+from socket_server_runtime_context import (
+    SocketRuntimeContext,
+    SocketRuntimeContextMixin,
+)
+from socket_server_schedule import build_schedule_context
+from socket_server_security import _parse_socket_allowed_origins
+from socket_server_transport import JsonDict, SocketIOAsyncServer, socketio
+from socket_server_tts import forward_tts_message, schedule_tts_for_generation
+from socket_server_turns import build_turn_commit_fields
+from socket_server_visual import VisualContextMixin
+from socket_server_voice import schedule_voice_turn_preparation
 
 _DEFAULT_RAG_LAYERS = ['profile', 'working', 'episodic', 'relationship', 'reflective', 'semantic']
 
 
-
-
-class JsonSender(Protocol):
-    async def send_json(self, msg: JsonDict) -> None: ...
-
-
-class SocketIOAsyncServer(Protocol):
-    def event(self, handler: _SocketHandlerT) -> _SocketHandlerT: ...
-
-    @overload
-    def on(self, event: str, handler: Callable[..., Awaitable[None]], namespace: str | None = None) -> None: ...
-    @overload
-    def on(self, event: str, handler: None = None, namespace: str | None = None) -> Callable[[_SocketHandlerT], _SocketHandlerT]: ...
-
-    async def emit(
-        self,
-        event: str,
-        data: object | None = None,
-        to: str | None = None,
-        room: str | None = None,
-        skip_sid: str | None = None,
-        namespace: str | None = None,
-        callback: object | None = None,
-        ignore_queue: bool = False,
-    ) -> None: ...
-
-
-class SocketIOAsyncServerFactory(Protocol):
-    def __call__(self, **kwargs: object) -> SocketIOAsyncServer: ...
-
-
-class SocketIOASGIAppFactory(Protocol):
-    def __call__(self, socketio_server: SocketIOAsyncServer, socketio_path: str = "socket.io") -> ASGIApp: ...
-
-
-class SocketIOModule(Protocol):
-    AsyncServer: SocketIOAsyncServerFactory
-    ASGIApp: SocketIOASGIAppFactory
-
-
-socketio = cast(SocketIOModule, cast(object, import_module("socketio")))
-
-
-
-
+logger = logging.getLogger("socket-server")
 
 class DesktopPetSocketServer(
     SocketHandlerRegistrationMixin,
