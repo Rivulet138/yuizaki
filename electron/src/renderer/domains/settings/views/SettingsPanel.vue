@@ -736,6 +736,7 @@ import SettingsResourcesSection from '../components/SettingsResourcesSection.vue
 import { isGpt61SolModel, isLocalLlmEndpoint, migrateLegacyLlmDefaults, normalizeOpenAiBaseUrl, shouldAutoDiscoverLlmModels } from '../llmDiscovery'
 import { LLM_PROVIDER_BASE_URLS, choosePreferredLlmModel, getLlmProviderOptions, inferLlmProviderPreset } from '../llmProviders'
 import type { LlmProviderPreset } from '../llmProviders'
+import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
 import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '../resourceStatus'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
@@ -750,22 +751,6 @@ const DEFAULT_EMBEDDING_MODEL = 'Qwen/Qwen3-Embedding-0.6B'
 type LlmModelDiscoveryOptions = {
   forceAutoSelect?: boolean
   manual?: boolean
-}
-type LlmProfile = {
-  provider: LlmProviderPreset
-  base_url: string
-  api_key: string
-  model: string
-  temperature: number
-  top_p: number
-  top_k: number
-  min_p: number
-  frequency_penalty: number
-  presence_penalty: number
-  repetition_penalty: number
-  timeout: number
-  context_max_tokens: number
-  default_max_output_tokens: number
 }
 type LlmProfileField = keyof LlmProfile
 type LlmProfiles = Partial<Record<LlmProviderPreset, LlmProfile>>
@@ -805,7 +790,6 @@ type TtsProfile = {
 }
 type TtsProfileField = keyof TtsProfile
 
-const KEYLESS_LLM_PROVIDERS = new Set<LlmProviderPreset>(['ollama', 'lmstudio'])
 const llmProfileNeedsApiKey = (profile: Pick<LlmProfile, 'provider' | 'base_url'>): boolean => {
   return !KEYLESS_LLM_PROVIDERS.has(profile.provider) && !isLocalLlmEndpoint(normalizeOpenAiBaseUrl(profile.base_url))
 }
@@ -1371,58 +1355,10 @@ const mergePatch = (base: SettingsPatch, patch: SettingsPatch): SettingsPatch =>
   return merged
 }
 
-const numberValue = (value: unknown, fallback: number): number => {
-  const next = Number(value)
-  return Number.isFinite(next) ? next : fallback
-}
-
-const stringValue = (value: unknown, fallback = ''): string => {
-  return typeof value === 'string' ? value : fallback
-}
-
 const clearReactiveRecord = (record: Record<string, unknown>) => {
   Object.keys(record).forEach((key) => {
     delete record[key]
   })
-}
-
-const defaultLlmProfile = (provider: LlmProviderPreset): LlmProfile => ({
-  provider,
-  base_url: LLM_PROVIDER_BASE_URLS[provider] || '',
-  api_key: '',
-  model: '',
-  temperature: DEFAULT_LLM_TEMPERATURE,
-  top_p: DEFAULT_LLM_TOP_P,
-  top_k: DEFAULT_LLM_TOP_K,
-  min_p: DEFAULT_LLM_MIN_P,
-  frequency_penalty: DEFAULT_LLM_FREQUENCY_PENALTY,
-  presence_penalty: DEFAULT_LLM_PRESENCE_PENALTY,
-  repetition_penalty: DEFAULT_LLM_REPETITION_PENALTY,
-  timeout: DEFAULT_LLM_TIMEOUT_SECONDS,
-  context_max_tokens: DEFAULT_LLM_CONTEXT_MAX_TOKENS,
-  default_max_output_tokens: DEFAULT_LLM_MAX_OUTPUT_TOKENS,
-})
-
-const sanitizeLlmProfile = (provider: LlmProviderPreset, value?: Partial<LlmProfile> | null): LlmProfile => {
-  const defaults = defaultLlmProfile(provider)
-  const nextProvider = normalizeLlmProviderValue(stringValue(value?.provider, provider), stringValue(value?.base_url, defaults.base_url))
-  const baseUrl = normalizeOpenAiBaseUrl(stringValue(value?.base_url, defaults.base_url || LLM_PROVIDER_BASE_URLS[nextProvider] || ''))
-  return {
-    provider: nextProvider,
-    base_url: baseUrl,
-    api_key: KEYLESS_LLM_PROVIDERS.has(nextProvider) ? '' : stringValue(value?.api_key, ''),
-    model: stringValue(value?.model, defaults.model),
-    temperature: numberValue(value?.temperature, defaults.temperature),
-    top_p: numberValue(value?.top_p, defaults.top_p),
-    top_k: numberValue(value?.top_k, defaults.top_k),
-    min_p: numberValue(value?.min_p, defaults.min_p),
-    frequency_penalty: numberValue(value?.frequency_penalty, defaults.frequency_penalty),
-    presence_penalty: numberValue(value?.presence_penalty, defaults.presence_penalty),
-    repetition_penalty: numberValue(value?.repetition_penalty, defaults.repetition_penalty),
-    timeout: numberValue(value?.timeout, defaults.timeout),
-    context_max_tokens: numberValue(value?.context_max_tokens, defaults.context_max_tokens),
-    default_max_output_tokens: numberValue(value?.default_max_output_tokens, defaults.default_max_output_tokens),
-  }
 }
 
 const snapshotLlmProfile = (provider = llmProviderPreset.value): LlmProfile => sanitizeLlmProfile(provider, form.llm)
@@ -1445,23 +1381,6 @@ const applyLlmProfileToForm = (profile: LlmProfile) => {
   form.llm.context_max_tokens = profile.context_max_tokens
   form.llm.default_max_output_tokens = profile.default_max_output_tokens
 }
-
-const llmRuntimePatchFromProfile = (profile: LlmProfile): SettingsPatch => ({
-  provider: profile.provider,
-  base_url: profile.base_url,
-  api_key: profile.api_key,
-  model: profile.model,
-  temperature: profile.temperature,
-  top_p: profile.top_p,
-  top_k: profile.top_k,
-  min_p: profile.min_p,
-  frequency_penalty: profile.frequency_penalty,
-  presence_penalty: profile.presence_penalty,
-  repetition_penalty: profile.repetition_penalty,
-  timeout: profile.timeout,
-  context_max_tokens: profile.context_max_tokens,
-  default_max_output_tokens: profile.default_max_output_tokens,
-})
 
 const saveActiveLlmPatch = (patch: SettingsPatch) => {
   const activeProfile = snapshotLlmProfile()
@@ -2632,19 +2551,6 @@ const llmModelDiscoveryKey = (): string => JSON.stringify([
   llmProviderNeedsApiKey.value ? (form.llm.api_key.trim() || (llmApiKeyStored.value ? SETTINGS_SECRET_MASK : '')) : '',
   form.llm.timeout,
 ])
-
-const normalizeLlmProviderValue = (value: string | undefined, baseUrl = ''): LlmProviderPreset => {
-  const normalized = value?.trim().toLowerCase()
-  if (normalized && normalized in LLM_PROVIDER_BASE_URLS) return normalized as LlmProviderPreset
-  if (normalized === 'openai') return 'chatgpt'
-  if (normalized === 'anthropic') return 'claude'
-  if (normalized === 'xai' || normalized === 'x-ai') return 'grok'
-  if (normalized === 'dashscope') return 'qwen'
-  if (normalized === 'ollama') return 'ollama'
-  if (normalized === 'lm-studio' || normalized === 'lm_studio') return 'lmstudio'
-  if (normalized === 'azure' || normalized === 'azure-compatible' || normalized === 'openai-compatible') return 'custom'
-  return inferLlmProviderPreset(baseUrl)
-}
 
 const refreshBackendTokenStatus = async () => {
   const result = await backendTokenStatusRequest.execute(() => settingsClient.backendTokenStatus())
