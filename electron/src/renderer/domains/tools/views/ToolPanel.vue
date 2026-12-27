@@ -294,85 +294,27 @@
         <el-empty v-else :description="t('tools.stream.emptyDrafts')" :image-size="40" />
       </section>
 
-      <section v-show="activeToolView === 'capabilities'" class="capability-workspace panel-card">
-        <div class="capability-list-pane">
-          <div class="section-heading compact">
-            <div>
-              <h3>{{ activeFilterLabel }}</h3>
-            </div>
-            <div class="section-actions">
-              <el-button v-if="filterKind === 'mcp-tool'" plain size="small" @click="openMcpManagement">{{ t('tools.manageMcp') }}</el-button>
-              <el-button plain :icon="Refresh" :loading="loadingSnapshots" @click="refreshSnapshots">{{ t('tools.refreshCapabilities') }}</el-button>
-            </div>
-          </div>
-
-          <div class="toolbar">
-            <el-input v-model="searchText" clearable :placeholder="t('tools.searchPlaceholder')">
-              <template #prefix>
-                <el-icon><Search /></el-icon>
-              </template>
-            </el-input>
-            <el-select v-model="filterKind" :placeholder="t('tools.sourcePlaceholder')" class="toolbar-select" @change="activeHealthKey = ''">
-              <el-option v-for="item in sourceCards" :key="item.kind || 'all'" :label="`${item.title} (${item.count})`" :value="item.kind" />
-            </el-select>
-            <el-select v-model="filterRisk" clearable :placeholder="t('tools.riskPlaceholder')" class="toolbar-select">
-              <el-option v-for="risk in riskOptions" :key="risk.value" :label="risk.label" :value="risk.value" />
-            </el-select>
-            <el-select v-model="filterApproval" :placeholder="t('tools.approvalPlaceholder')" class="toolbar-select">
-              <el-option :label="t('tools.approvalAll')" value="all" />
-              <el-option :label="t('tools.approvalRequired')" value="required" />
-              <el-option :label="t('tools.approvalFree')" value="free" />
-            </el-select>
-          </div>
-
-          <el-alert v-if="capabilityLoadError" class="panel-alert" type="warning" :closable="false" show-icon>
-            <div class="alert-row">
-              <span>{{ capabilityLoadError }}</span>
-              <el-button size="small" text :loading="loadingCapabilities" @click.stop="loadCapabilities">{{ t('tools.retry') }}</el-button>
-            </div>
-          </el-alert>
-
-          <div v-if="filteredCapabilities.length" class="capability-list">
-            <button
-              v-for="item in filteredCapabilities"
-              :key="item.id"
-              type="button"
-              class="capability-row"
-              :class="{ active: selectedCapability?.id === item.id }"
-              @click="selectedCapabilityId = item.id"
-            >
-              <div class="row-title">
-                <strong>{{ item.name }}</strong>
-                <el-tag size="small" :type="kindTagType(item.kind)" effect="light">{{ kindLabel(item.kind) }}</el-tag>
-                <el-tag size="small" :type="riskTagType(item.riskLevel)" effect="plain">{{ riskLabel(item.riskLevel) }}</el-tag>
-              </div>
-              <p>{{ displayCapabilityDescription(item) }}</p>
-              <div class="row-meta">
-                <span>{{ executionLabel(item) }}</span>
-                <span>{{ item.observability?.trace ? t('tools.recordedCall') : t('tools.unrecordedCall') }}</span>
-                <span>{{ t('tools.timeoutInline', { value: formatTimeout(item.timeoutMs) }) }}</span>
-                <span v-if="item.hasPostcondition" class="completion-meta">{{ t('tools.verifiableCompletion') }}</span>
-                <span v-else-if="item.hasRecheck" class="completion-meta">{{ t('tools.recheckable') }}</span>
-              </div>
-            </button>
-          </div>
-          <el-empty v-else :description="t('tools.emptyCapabilities')" />
-        </div>
-
-        <ToolCapabilityDetail
-          :capability="selectedCapability"
-          :kind-tag-type="kindTagType"
-          :kind-label="kindLabel"
-          :display-capability-description="displayCapabilityDescription"
-          :risk-label="riskLabel"
-          :risk-hint="riskHint"
-          :owner-label="ownerLabel"
-          :format-timeout="formatTimeout"
-          :capability-tags="capabilityTags"
-          :schema-summary="schemaSummary"
-          :schema-preview="schemaPreview"
-        />
-      </section>
+      <CapabilityWorkspacePanel
+        v-show="activeToolView === 'capabilities'"
+        v-model:search-text="searchText"
+        v-model:filter-kind="filterKind"
+        v-model:filter-risk="filterRisk"
+        v-model:filter-approval="filterApproval"
+        :active-filter-label="activeFilterLabel"
+        :source-cards="sourceCards"
+        :risk-options="riskOptions"
+        :loading-snapshots="loadingSnapshots"
+        :loading-capabilities="loadingCapabilities"
+        :capability-load-error="capabilityLoadError"
+        :filtered-capabilities="filteredCapabilities"
+        :selected-capability="selectedCapability"
+        :presentation="capabilityPresentation"
+        @source-change="activeHealthKey = ''"
+        @select="selectedCapabilityId = $event"
+        @refresh="refreshSnapshots"
+        @retry="loadCapabilities"
+        @manage-mcp="openMcpManagement"
+      />
 
       <ToolSkillsPanel
         v-show="activeToolView === 'skills'"
@@ -412,10 +354,9 @@
 </template>
 
 <script setup lang="ts">
-import { ElAlert, ElEmpty, ElIcon } from 'element-plus'
+import { ElAlert, ElEmpty } from 'element-plus'
 import 'element-plus/es/components/alert/style/css'
 import 'element-plus/es/components/empty/style/css'
-import 'element-plus/es/components/icon/style/css'
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
 import { ElCheckbox, ElCheckboxGroup, ElSwitch } from 'element-plus'
@@ -436,22 +377,23 @@ import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
 import { useUiCapabilities } from '@/app/composables/useUiCapabilities'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, Search } from '@element-plus/icons-vue'
+import { Refresh } from '@element-plus/icons-vue'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import ToolHistoryPanel from './ToolHistoryPanel.vue'
 import ToolSkillsPanel from './ToolSkillsPanel.vue'
 import ToolHealthSummary from './ToolHealthSummary.vue'
-import ToolCapabilityDetail from './ToolCapabilityDetail.vue'
+import CapabilityWorkspacePanel from './CapabilityWorkspacePanel.vue'
 import { t } from '@/i18n'
 import { pluginClient, systemClient } from '@/api/client'
 import { curatedSkillRecommendations } from '../skillRecommendations'
 import { useImportedSkills } from '../composables/useImportedSkills'
 import { useTwitchConfig } from '../composables/useTwitchConfig'
 import { useStreamControls } from '../composables/useStreamControls'
+import { useObsPanelState } from '../composables/useObsPanelState'
 import { useStreamExecution } from '../composables/useStreamExecution'
 import { describeFailure } from '@/shared/errors/describe-error'
 import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
-import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamObsProfile, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
+import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
 import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot } from '../../../../shared/agent'
 import type { ImportedSkillCatalogItem } from '../importedSkillFormat'
 import { mergeSkillCatalogItems } from '../skillCatalogProjection'
@@ -554,8 +496,10 @@ const agentTrace = ref<AgentTraceSnapshot | null>(null)
 const mcpSnapshot = ref<MCPSnapshot | null>(null)
 const streamSnapshot = ref<StreamRuntimeSnapshot | null>(null)
 const streamProbe = ref<Record<string, unknown> | null>(null)
-const obsProfiles = ref<StreamObsProfile[]>([])
-const obsCurrentProfile = ref('')
+const {
+  obsProfiles, obsCurrentProfile, obsEndpointDraft, obsPasswordDraft,
+  obsAllowRemote, obsProfileDraft, configuringObs, loadingObsProfiles, initializeObsFromSnapshot,
+} = useObsPanelState(streamSnapshot)
 const streamEvents = ref<StreamLocalEvent[]>([])
 const streamDrafts = ref<StreamReplyDraft[]>([])
 const streamActions = ref<StreamActionRecord[]>([])
@@ -584,7 +528,6 @@ const loadingPlugins = ref(false)
 const loadingMcp = ref(false)
 const loadingStream = ref(false)
 const loadingStreamProbe = ref(false)
-const loadingObsProfiles = ref(false)
 const loadingStreamEvents = ref(false)
 const loadingStreamDrafts = ref(false)
 const loadingStreamActions = ref(false)
@@ -604,11 +547,6 @@ const streamModerationEnabled = ref(true)
 const streamModerationTermsInput = ref('')
 const streamModerationSlowModeSeconds = ref(0)
 const streamModerationMaxMessagesPerMinute = ref(30)
-const obsEndpointDraft = ref('')
-const obsPasswordDraft = ref('')
-const obsAllowRemote = ref(false)
-const obsProfileDraft = ref('')
-const configuringObs = ref(false)
 const savingTwitchConfig = ref(false)
 const probingTwitchConfig = ref(false)
 const twitchConfigStatus = ref<Awaited<ReturnType<typeof systemClient.twitchConfig>> | null>(null)
@@ -647,20 +585,7 @@ const riskOptions = computed<RiskOption[]>(() => [
 
 const capabilityDescriptionOverrides = computed(() => createToolCapabilityDescriptionOverrides(t))
 
-const {
-  kindLabel,
-  kindTagType,
-  displayCapabilityDescription,
-  executionLabel,
-  ownerLabel,
-  riskLabel,
-  riskTagType,
-  riskHint,
-  capabilityTags,
-  schemaSummary,
-  schemaPreview,
-  formatTimeout,
-} = createCapabilityPresentation({
+const capabilityPresentation = createCapabilityPresentation({
   translate: t,
   descriptionOverrides: () => ({
     byId: capabilityDescriptionOverrides.value.byId,
@@ -669,6 +594,8 @@ const {
   }),
   riskOptions: () => riskOptions.value,
 })
+
+const { displayCapabilityDescription, riskLabel } = capabilityPresentation
 
 const normalizedSearch = computed(() => searchText.value.trim().toLowerCase())
 const normalizedSkillSearch = computed(() => skillSearchText.value.trim().toLowerCase())
@@ -971,8 +898,7 @@ async function loadStream() {
     }
     if (streamDraftsInitialized) { listSucceeded('stream'); return }
     streamDraftsInitialized = true
-    obsEndpointDraft.value = streamSnapshot.value.adapter?.endpoint || ''
-    obsAllowRemote.value = streamSnapshot.value.adapter?.remoteAllowed === true
+    initializeObsFromSnapshot()
     streamTakeoverEnabled.value = streamSnapshot.value.policy?.humanTakeover !== false
     const moderation = streamSnapshot.value.policy?.moderation
     streamModerationEnabled.value = moderation?.enabled !== false
