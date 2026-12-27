@@ -339,7 +339,7 @@ import 'element-plus/es/components/dropdown-item/style/css'
 import 'element-plus/es/components/dropdown-menu/style/css'
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import type { Component } from 'vue'
-import { ElDialog, ElMessage, ElMessageBox, ElInput } from 'element-plus'
+import { ElDialog, ElMessage, ElInput } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
 import 'element-plus/es/components/input/style/css'
 import {
@@ -374,6 +374,7 @@ import { useComposerAttachments } from '../composables/useComposerAttachments'
 import { useChatTranslation } from '../composables/useChatTranslation'
 import { useMessageSearch } from '../composables/useMessageSearch'
 import { useMessageActions } from '../composables/useMessageActions'
+import { useSessionActions } from '../composables/useSessionActions'
 import { useSessionDrafts } from '../composables/useSessionDrafts'
 import { useSessionViewState } from '../composables/useSessionViewState'
 import ChatMessageList from '../components/ChatMessageList.vue'
@@ -507,7 +508,6 @@ const modelDiscoveryKey = computed(() => [
 ].join('\u0000'))
 
 let warmupTimer: number | null = null
-const isCreatingSession = ref(false)
 const voiceMode = ref<'tap' | 'hold'>('tap')
 const isHoldActive = ref(false)
 const holdStartPending = ref(false)
@@ -1153,192 +1153,29 @@ const openPetSettings = () => {
   void router.push(`/w/${encodeURIComponent(workspaceId)}/pet`)
 }
 
-const chatRouteForSession = (sessionId?: string, workspaceIdOverride?: string) => {
-  const workspaceId = workspaceIdOverride || String(route.params.workspaceId || chatState.currentWorkspaceId || 'default')
-  return sessionId && sessionId !== 'default'
-    ? `/w/${encodeURIComponent(workspaceId)}/chat/${encodeURIComponent(sessionId)}`
-    : `/w/${encodeURIComponent(workspaceId)}/chat`
-}
-
-const sessionWorkspaceId = (sessionId: string) =>
-  sessionStore.sessions.find((session) => session.id === sessionId)?.workspace_id || chatState.currentWorkspaceId || workspaceStore.activeWorkspaceId || 'default'
-
-const syncActiveWorkspaceForSessionView = async (workspaceId: string) => {
-  if (workspaceStore.activeWorkspaceId === workspaceId) return
-  await workspaceStore.setActiveWorkspaceSynced(workspaceId)
-  await sessionStore.loadSessions()
-}
-
-const handleCreateSession = async () => {
-  if (isCreatingSession.value) return
-  isCreatingSession.value = true
-  let selectionEpoch = ++sessionSelectionEpoch
-  try {
-    const workspaceId = workspaceStore.activeWorkspaceId || chatState.currentWorkspaceId || 'default'
-    const session = await sessionStore.createSession(t('chat.feedback.newSession', {
-      time: new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' }),
-    }))
-    if (panelDisposed || selectionEpoch !== sessionSelectionEpoch) return
-    sessionStore.setActiveSession(session.id)
-    selectionEpoch = sessionSelectionEpoch
-    chatStore.clearLocalMessages()
-    chatStore.setWorkspaceContext(workspaceId, session.id)
-    inputText.value = ''
-    attachments.value = []
-    closeQuickPanel()
-    if (!showSessionRail.value) {
-      toggleSessionRail()
-    }
-    try {
-      await chatStore.loadHistory(session.id, workspaceId)
-    } catch (historyError) {
-      if (panelDisposed || selectionEpoch !== sessionSelectionEpoch) return
-      console.debug('[ChatPanel] new session history is not ready yet:', historyError)
-      chatStore.clearLocalMessages()
-      chatStore.setWorkspaceContext(workspaceId, session.id)
-    }
-    if (panelDisposed || selectionEpoch !== sessionSelectionEpoch) return
-    await router.replace(chatRouteForSession(session.id))
-    if (panelDisposed || selectionEpoch !== sessionSelectionEpoch) return
-    restoreSessionScroll(session.id)
-    ElMessage.success(t('chat.feedback.sessionCreated'))
-  } catch (error) {
-    console.warn('[ChatPanel] failed to create session:', error)
-    const message = error instanceof Error && error.message ? error.message : t('chat.feedback.backendHint')
-    ElMessage.error(t('chat.feedback.createFailed', { message }))
-  } finally {
-    isCreatingSession.value = false
-  }
-}
-
-const handleSelectSession = async (sessionId: string) => {
-  if (!sessionId || sessionId === sessionStore.activeSessionId) return
-  const selectedSession = sessionStore.sessions.find((session) => session.id === sessionId)
-  const targetWorkspaceId = selectedSession?.workspace_id || chatState.currentWorkspaceId || 'default'
-  sessionStore.setActiveSession(sessionId)
-  const selectionEpoch = sessionSelectionEpoch
-  chatStore.clearLocalMessages()
-  chatStore.setWorkspaceContext(targetWorkspaceId, sessionId)
-  await syncActiveWorkspaceForSessionView(targetWorkspaceId)
-  if (panelDisposed || selectionEpoch !== sessionSelectionEpoch) return
-  await router.replace(chatRouteForSession(sessionId, targetWorkspaceId))
-  if (panelDisposed || selectionEpoch !== sessionSelectionEpoch) return
-  try {
-    await chatStore.loadHistory(sessionId, targetWorkspaceId)
-  } catch (error) {
-    if (panelDisposed || selectionEpoch !== sessionSelectionEpoch) return
-    console.warn('[ChatPanel] failed to load session history:', error)
-    ElMessage.error(t('chat.feedback.loadSessionFailed'))
-  }
-  if (!panelDisposed && selectionEpoch === sessionSelectionEpoch) restoreSessionScroll(sessionId)
-}
-
-const handleTogglePin = async (sessionId: string, pinned: boolean) => {
-  try {
-    await sessionStore.updateSession(sessionId, { pinned }, sessionWorkspaceId(sessionId))
-  } catch (error) {
-    console.warn('[ChatPanel] failed to update session pin:', error)
-    ElMessage.error(t('chat.feedback.pinFailed'))
-  }
-}
-
-const handleRenameSession = async (sessionId: string, title: string) => {
-  try {
-    await sessionStore.updateSession(sessionId, { title }, sessionWorkspaceId(sessionId))
-  } catch (error) {
-    console.warn('[ChatPanel] failed to rename session:', error)
-    ElMessage.error(t('chat.feedback.renameFailed'))
-  }
-}
-
-const handleArchiveSession = async (sessionId: string, archived: boolean) => {
-  try {
-    await sessionStore.updateSession(sessionId, { archived }, sessionWorkspaceId(sessionId))
-    if (archived && sessionId === sessionStore.activeSessionId) {
-      const nextSession = sessionStore.sessions.find((session) => !session.archived && session.id !== sessionId)
-      if (nextSession) {
-        await handleSelectSession(nextSession.id)
-      } else {
-        await handleCreateSession()
-      }
-    }
-  } catch (error) {
-    console.warn('[ChatPanel] failed to archive session:', error)
-    ElMessage.error(archived ? t('chat.feedback.archiveFailed') : t('chat.feedback.restoreFailed'))
-  }
-}
-
-const handleCreateBranch = async (_index: number, message: ChatMessage) => {
-  if (chatState.isGenerating) return
-  const messageId = Number(message.id)
-  if (!Number.isInteger(messageId)) {
-    ElMessage.warning(t('chat.feedback.branchBlocked'))
-    return
-  }
-  const sourceSession = sessionStore.activeSession
-  const sourceSessionId = sourceSession?.id || chatState.currentSessionId
-  const workspaceId = sourceSession?.workspace_id || chatState.currentWorkspaceId || 'default'
-  let selectionEpoch = ++sessionSelectionEpoch
-  const isCurrentSelection = () => !panelDisposed && selectionEpoch === sessionSelectionEpoch
-    && workspaceId === (workspaceStore.activeWorkspaceId || chatState.currentWorkspaceId || 'default')
-  try {
-    const branch = await sessionStore.branchSession(
-      sourceSessionId,
-      messageId,
-      `${sourceSession?.title || t('chat.feedback.currentSession')} · ${t('chat.feedback.branch')}`,
-      workspaceId,
-    )
-    if (!isCurrentSelection()) return
-    sessionStore.setActiveSession(branch.id)
-    selectionEpoch = sessionSelectionEpoch
-    chatStore.clearLocalMessages()
-    chatStore.setWorkspaceContext(workspaceId, branch.id)
-    await router.replace(chatRouteForSession(branch.id, workspaceId))
-    if (!isCurrentSelection()) return
-    await chatStore.loadHistory(branch.id, workspaceId)
-    if (!isCurrentSelection()) return
-    restoreSessionScroll(branch.id)
-    ElMessage.success(t('chat.feedback.branchCreated'))
-  } catch (error) {
-    if (!isCurrentSelection()) return
-    console.warn('[ChatPanel] failed to create session branch:', error)
-    ElMessage.error(t('chat.feedback.branchFailed'))
-  }
-}
-
-const handleDeleteSession = async (sessionId: string) => {
-  const wasActive = sessionId === sessionStore.activeSessionId
-  try {
-    await ElMessageBox.confirm(t('chat.feedback.deleteSessionHint'), t('chat.feedback.deleteSessionTitle'), {
-      confirmButtonText: t('chat.feedback.deleteSessionTitle'),
-      cancelButtonText: t('common.cancel'),
-      type: 'warning',
-      confirmButtonClass: 'el-button--danger',
-    })
-    await sessionStore.deleteSession(sessionId, sessionWorkspaceId(sessionId))
-    sessionDrafts.clearDraft(sessionId)
-    sessionViewState.clearSession(sessionId)
-    if (wasActive) {
-      const nextSession = sessionStore.activeSession
-      if (nextSession) {
-        const nextWorkspaceId = nextSession.workspace_id || workspaceStore.activeWorkspaceId || 'default'
-        await syncActiveWorkspaceForSessionView(nextWorkspaceId)
-        chatStore.setWorkspaceContext(nextWorkspaceId, nextSession.id)
-        await router.replace(chatRouteForSession(nextSession.id, nextWorkspaceId))
-        await chatStore.loadHistory(nextSession.id, nextWorkspaceId)
-      } else {
-        const workspaceId = workspaceStore.activeWorkspaceId || chatState.currentWorkspaceId || 'default'
-        chatStore.clearLocalMessages()
-        chatStore.setWorkspaceContext(workspaceId, 'default')
-        await router.replace(chatRouteForSession(undefined, workspaceId))
-      }
-    }
-  } catch (error) {
-    if (error === 'cancel' || error === 'close') return
-    console.warn('[ChatPanel] failed to delete session:', error)
-    ElMessage.error(t('chat.feedback.deleteSessionFailed'))
-  }
-}
+const {
+  isCreatingSession,
+  handleCreateSession,
+  handleSelectSession,
+  handleTogglePin,
+  handleRenameSession,
+  handleArchiveSession,
+  handleCreateBranch,
+  handleDeleteSession,
+} = useSessionActions({
+  chatState,
+  inputText,
+  attachments,
+  sessionDrafts,
+  sessionViewState,
+  getSelectionEpoch: () => sessionSelectionEpoch,
+  advanceSelectionEpoch: () => ++sessionSelectionEpoch,
+  isDisposed: () => panelDisposed,
+  closeQuickPanel,
+  showSessionRail,
+  toggleSessionRail: () => toggleSessionRail(),
+  restoreSessionScroll: (sessionId) => restoreSessionScroll(sessionId),
+})
 
 const applyQuickPhrase = (text: string) => {
   inputText.value = inputText.value.trim()
