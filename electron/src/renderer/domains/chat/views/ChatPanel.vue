@@ -242,32 +242,20 @@
               </div>
 
               <div class="composer-tools-right">
-                <el-dropdown trigger="click" @command="handleTopMoreCommand">
+                <ChatActionsMenu
+                  :chat-state="chatState"
+                  :has-conversation-content="hasConversationContent"
+                  @clear-context="handleClearContext"
+                  @reset-context="handleResetContextStart"
+                  @clear-conversation="handleClearConversation"
+                  @open-expanded-composer="openExpandedComposer"
+                  @open-quick-phrases="quickPhraseDialogVisible = true"
+                  @interrupt="handleInterrupt"
+                >
                   <button class="tool-button" type="button" :aria-label="t('chat.more')">
                     <el-icon><MoreFilled /></el-icon>
                   </button>
-                  <template #dropdown>
-                    <el-dropdown-menu @click.stop>
-                      <el-dropdown-item command="copy-transcript" :disabled="!chatState.messages.length">{{ t('chat.more.copyTranscript') }}</el-dropdown-item>
-                      <el-dropdown-item command="copy-last" :disabled="!lastAssistantMessage">{{ t('chat.more.copyLast') }}</el-dropdown-item>
-                      <el-dropdown-item command="quick-phrases">{{ t('chat.more.quickPhrases') }}</el-dropdown-item>
-                      <el-dropdown-item command="clear-context" :disabled="!hasConversationContent">{{ t('chat.more.clearContext') }}</el-dropdown-item>
-                      <el-dropdown-item command="reset-context" :disabled="chatState.contextStartIndex <= 0">{{ t('chat.more.resetContext') }}</el-dropdown-item>
-                      <el-dropdown-item divided command="toggle-theme">
-                        <el-icon><Sunny v-if="resolvedTheme === 'dark'" /><Moon v-else /></el-icon>
-                        <span>{{ resolvedTheme === 'dark' ? t('chat.theme.light') : t('chat.theme.dark') }}</span>
-                      </el-dropdown-item>
-                      <el-dropdown-item command="pet-settings" data-testid="chat-pet-settings">
-                        <el-icon><StarFilled /></el-icon><span>{{ t('chat.petSettings') }}</span>
-                      </el-dropdown-item>
-                      <el-dropdown-item command="settings">
-                        <el-icon><Setting /></el-icon><span>{{ t('chat.settings') }}</span>
-                      </el-dropdown-item>
-                      <el-dropdown-item divided command="clear-conversation" :disabled="!hasConversationContent">{{ t('chat.more.clearConversation') }}</el-dropdown-item>
-                      <el-dropdown-item command="interrupt" :disabled="!(chatState.isGenerating || chatState.isTTSPlaying)">{{ t('chat.more.interrupt') }}</el-dropdown-item>
-                    </el-dropdown-menu>
-                  </template>
-                </el-dropdown>
+                </ChatActionsMenu>
                 <button v-if="chatState.isGenerating" class="send-button is-warning" type="button" :aria-label="t('chat.more.interrupt')" @click="handleInterrupt">
                   <el-icon><CircleClose /></el-icon>
                 </button>
@@ -308,16 +296,11 @@
 </template>
 
 <script setup lang="ts">
-import { ElIcon, ElTooltip } from 'element-plus'
+import { ElIcon, ElInput, ElTooltip } from 'element-plus'
 import 'element-plus/es/components/icon/style/css'
 import 'element-plus/es/components/tooltip/style/css'
 import 'element-plus/es/components/button/style/css'
-import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
-import 'element-plus/es/components/dropdown/style/css'
-import 'element-plus/es/components/dropdown-item/style/css'
-import 'element-plus/es/components/dropdown-menu/style/css'
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage, ElInput } from 'element-plus'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import 'element-plus/es/components/dialog/style/css'
 import 'element-plus/es/components/input/style/css'
 import {
@@ -331,24 +314,19 @@ import {
   Fold,
   Microphone,
   MoreFilled,
-  Moon,
   Promotion,
   Search,
-  Setting,
-  StarFilled,
-  Sunny,
   WarningFilled,
 } from '@element-plus/icons-vue'
-import { useRoute, useRouter } from 'vue-router'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { useChatDomain } from '../composables/useChatDomain'
 import { useChatVoiceInput } from '../composables/useChatVoiceInput'
 import { useChatComposer } from '../composables/useChatComposer'
 import { useChatQuickPanel } from '../composables/useChatQuickPanel'
 import { useComposerAttachments } from '../composables/useComposerAttachments'
-import { useChatModelDiscovery } from '../composables/useChatModelDiscovery'
+import { useChatRuntimeOptions } from '../composables/useChatRuntimeOptions'
 import { useChatTranslation } from '../composables/useChatTranslation'
-import { useMessageSearch } from '../composables/useMessageSearch'
+import { useChatPanelSearch } from '../composables/useChatPanelSearch'
 import { useMessageActions } from '../composables/useMessageActions'
 import { useSessionActions } from '../composables/useSessionActions'
 import { useSessionDrafts } from '../composables/useSessionDrafts'
@@ -358,46 +336,18 @@ import { useComposerToolRegistry, type ComposerToolDefinition } from '../composa
 import ChatMessageList from '../components/ChatMessageList.vue'
 import SessionRail from '../components/SessionRail.vue'
 import ChatPlaybackBar from '../components/ChatPlaybackBar.vue'
-import ChatRuntimeSettings, { type ChatRuntimeSettingsModel } from '../components/ChatRuntimeSettings.vue'
+import ChatRuntimeSettings from '../components/ChatRuntimeSettings.vue'
+import ChatActionsMenu from '../components/ChatActionsMenu.vue'
 import ChatVoiceStatus from '../components/ChatVoiceStatus.vue'
 import ChatPanelDialogs from '../components/ChatPanelDialogs.vue'
 import { shouldOfferRealtimeInterrupt, shouldOfferRealtimeRecovery } from '@/app/runtime/realtimeRecoveryPolicy'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
-import { isBuiltinDailyPrompt, isBuiltinWorkPrompt, useWorkspaceStore } from '@/stores/workspaceStore'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSettingsStore } from '@/state/settingsStore'
-import { DEFAULT_LLM_MAX_OUTPUT_TOKENS } from '@/../shared/runtime-defaults'
-import { normalizeGenerationValue, resolveGenerationCapabilities, type GenerationParameter } from '@/../shared/llm-generation-parameters'
 import { useInputBindingsStore } from '@/state/inputBindingsStore'
 import { useI18n } from '@/i18n'
-import type { ChatMessage, ChatOptions } from '@/../shared/types'
-import type { WorkspacePromptMode } from '@/../shared/workspace'
-
-type ReasoningOption = NonNullable<ChatOptions['reasoning_effort']>
-type ResponseModeOption = NonNullable<ChatOptions['response_mode']>
-type PromptModeOption = WorkspacePromptMode
-type RequiredChatOptions = ChatOptions & {
-  model: string
-  temperature: number
-  top_p: number
-  top_k: number
-  min_p: number
-  frequency_penalty: number
-  presence_penalty: number
-  repetition_penalty: number
-  max_tokens: number
-  reasoning_effort: ReasoningOption
-  response_mode: ResponseModeOption
-  voice_mode: 'push-to-talk' | 'continuous'
-  vad_eagerness: 'low' | 'medium' | 'high' | 'auto'
-  audio_input_device_id: string
-  mcp_enabled: boolean
-  web_search_enabled: boolean
-  tts_enabled: boolean
-  pet_link_enabled: boolean
-  translation_target: string
-  prompt_mode: PromptModeOption
-}
+import type { ChatMessage } from '@/../shared/types'
 
 const {
   socketDomain,
@@ -434,10 +384,23 @@ const inputText = computed({
   get: () => sessionDrafts.getDraft(sessionStore.activeSessionId),
   set: (value: string) => sessionDrafts.setDraft(sessionStore.activeSessionId, value),
 })
-const chatOptions = chatStore.chatOptions as RequiredChatOptions
-const { modelOptions, modelsLoading, refreshModelOptions } = useChatModelDiscovery({ llm: settingsStore.state.llm, chatOptions })
-const route = useRoute()
-const router = useRouter()
+const {
+  chatOptions,
+  modelOptions,
+  modelsLoading,
+  refreshModelOptions,
+  runtimeChatOptions,
+  generationCapabilities,
+  reasoningOptions,
+  responseModeOptions,
+  pendingAssistantLabel,
+  effectiveModelLabel,
+  promptProfileActive,
+  maxChatOutputTokens,
+  updateRuntimeChatOption,
+  openPromptPanel,
+  toggleTtsOutput,
+} = useChatRuntimeOptions({ chatStore, settingsStore, workspaceStore })
 
 const messagesContainer = ref<HTMLElement | null>(null)
 const isComposing = ref(false)
@@ -518,113 +481,12 @@ const {
   translateText: (text, target) => chatStore.translateText(text, target),
 })
 
-const generationCapabilities = computed(() => resolveGenerationCapabilities(
-  settingsStore.state.llm.provider,
-  chatOptions.model || settingsStore.state.llm.model,
-  chatOptions.reasoning_effort,
-))
-const reasoningOptions = computed<Array<{ label: string; value: ReasoningOption }>>(() => [
-  { label: t('chat.reasoning.default'), value: 'default' },
-  ...generationCapabilities.value.reasoningEfforts.map((value) => ({
-    label: value === 'none' ? t('chat.reasoning.none') : value.charAt(0).toUpperCase() + value.slice(1),
-    value: value as ReasoningOption,
-  })),
-])
-const runtimeChatOptions = computed(() => {
-  const options = { ...chatOptions }
-  for (const [field, range] of Object.entries(generationCapabilities.value.parameters)) {
-    const parameter = field as GenerationParameter
-    // Zero keeps the model's default top-k; the request adapter omits it.
-    if (parameter !== 'top_k' || options.top_k !== 0) options[parameter] = normalizeGenerationValue(options[parameter], range)
-  }
-  if (!reasoningOptions.value.some((option) => option.value === options.reasoning_effort)) options.reasoning_effort = 'default'
-  return options
-})
-watch(() => [settingsStore.state.llm.provider, settingsStore.state.llm.base_url], () => {
-  chatStore.setChatOptions({ model: '', reasoning_effort: 'default' })
-})
-watch(() => [settingsStore.state.llm.provider, chatOptions.model || settingsStore.state.llm.model], () => {
-  if (!reasoningOptions.value.some((option) => option.value === chatOptions.reasoning_effort)) {
-    chatStore.setChatOptions({ reasoning_effort: 'default' })
-  }
-}, { immediate: true })
-
-const responseModeOptions = computed<Array<{ label: string; value: ResponseModeOption }>>(() => [
-  { label: t('chat.response.instant'), value: 'instant' },
-  { label: t('chat.response.balanced'), value: 'balanced' },
-  { label: t('chat.response.deep'), value: 'deep' },
-])
-
-const pendingAssistantLabel = computed(() => {
-  if (chatOptions.reasoning_effort && !['none', 'default'].includes(chatOptions.reasoning_effort)) return t('chat.status.thinking')
-  return t('chat.status.waiting')
-})
-const lastAssistantMessage = computed(() => {
-  for (let index = chatState.messages.length - 1; index >= 0; index -= 1) {
-    const message = chatState.messages[index]
-    if (message?.role === 'assistant') return message
-  }
-  return undefined
-})
 const hasConversationContent = computed(() => Boolean(chatState.messages.length || chatState.currentText || chatState.asrPartialText))
 const workspaceNameMap = computed(() => Object.fromEntries(workspaceStore.workspaces.map((workspace) => [workspace.id, workspace.name])))
-const effectiveModelLabel = computed(() => chatOptions.model || settingsStore.state.llm.model || t('chat.model.default'))
 const webSearchLabel = computed(() => chatOptions.web_search_enabled ? t('common.enabled') : t('common.disabled'))
-const openPromptPanel = () => {
-  const workspaceId = String(route.params.workspaceId || workspaceStore.activeWorkspaceId || 'default')
-  void router.push(`/w/${encodeURIComponent(workspaceId)}/prompt`)
-}
-const activePromptProfile = computed(() => ({
-  mode: workspaceStore.activeWorkspace.context.promptMode || 'auto',
-  promptEngineering: workspaceStore.activeWorkspace.context.promptEngineering,
-  roleCard: workspaceStore.activeWorkspace.context.roleCard,
-  worldBook: workspaceStore.activeWorkspace.context.worldBook,
-}))
-const roleCardHasContent = computed(() => {
-  const roleCard = workspaceStore.activeWorkspace.context.roleCard
-  return roleCard.enabled !== false && [
-    roleCard.name,
-    roleCard.description,
-    roleCard.personality,
-    roleCard.scenario,
-    roleCard.instructions,
-    roleCard.firstMessage,
-    roleCard.exampleDialogue,
-    ...(roleCard.alternateGreetings || []),
-  ].some((value) => value?.trim())
-})
-const basePromptCustomized = computed(() => {
-  const promptEngineering = workspaceStore.activeWorkspace.context.promptEngineering
-  return !isBuiltinWorkPrompt(promptEngineering.workPrompt) || !isBuiltinDailyPrompt(promptEngineering.dailyPrompt)
-})
-const promptProfileActive = computed(() => {
-  const context = workspaceStore.activeWorkspace.context
-  return basePromptCustomized.value || roleCardHasContent.value || context.worldBook.enabled === true
-})
-watch(activePromptProfile, (profile) => {
-  chatStore.setPromptProfile(profile)
-}, { immediate: true, deep: true })
-const maxChatOutputTokens = computed(() => {
-  const configured = Number(settingsStore.state.llm.default_max_output_tokens || DEFAULT_LLM_MAX_OUTPUT_TOKENS)
-  const safeConfigured = Number.isFinite(configured) ? Math.round(configured) : DEFAULT_LLM_MAX_OUTPUT_TOKENS
-  return Math.max(256, Math.min(65535, safeConfigured))
-})
-const updateRuntimeChatOption = (field: keyof ChatRuntimeSettingsModel, value: string | number | boolean) => {
-  chatStore.setChatOptions({ [field]: value } as Partial<ChatOptions>)
-}
 const togglePetLink = (enabled: boolean) => {
   chatStore.setChatOptions({ pet_link_enabled: enabled })
 }
-const resolvedTheme = computed(() => {
-  const preferred = settingsStore.state.system.theme || 'light'
-  if (preferred !== 'system') return preferred
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-})
-watch(maxChatOutputTokens, (limit) => {
-  if (chatOptions.max_tokens > limit) {
-    chatStore.setChatOptions({ max_tokens: limit })
-  }
-}, { immediate: true })
 const { visibleComposerTools } = useComposerToolRegistry({
   t,
   inputText,
@@ -660,20 +522,17 @@ const messageRoleLabel = (role: ChatMessage['role']) => {
   return t('chat.message.system')
 }
 const {
-  state: messageSearch,
-  matches: messageSearchMatches,
-  activeMessageIndex: activeSearchMessageIndex,
-  resultLabel: searchResultLabel,
-  open: openMessageSearchState,
-  close: closeMessageSearch,
-  toggle: toggleMessageSearchState,
-  jump: jumpSearchResult,
-  handleGlobalKeydown: handleMessageSearchKeydown,
-} = useMessageSearch({
-  messages: () => chatState.messages,
-  roleLabel: messageRoleLabel,
-  onMatchSelected: (index) => scrollToMessage(index),
-})
+  messageSearch,
+  messageSearchMatches,
+  activeSearchMessageIndex,
+  searchResultLabel,
+  closeMessageSearch,
+  jumpSearchResult,
+  scrollToMessage,
+  toggleMessageSearch,
+  handleGlobalKeydown,
+} = useChatPanelSearch({ messages: () => chatState.messages, messageRoleLabel, messagesContainer })
+
 const runComposerTool = (tool: ComposerToolDefinition) => {
   if (tool.disabled) return
   closeQuickPanel()
@@ -738,88 +597,6 @@ const {
   cancelMessageEdit: () => cancelMessageEdit(),
   advanceSelectionEpoch: () => { sessionSelectionEpoch += 1 },
 })
-
-const scrollToMessage = (index: number) => nextTick(() => {
-  const container = messagesContainer.value
-  if (!container) return
-  const target = container.querySelector<HTMLElement>(`[data-message-index="${index}"]`)
-  target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-})
-
-const focusMessageSearchInput = () => nextTick(() => {
-  const input = document.querySelector<HTMLInputElement>('.chat-search-input input')
-  input?.focus()
-  input?.select()
-})
-
-const openMessageSearch = () => {
-  openMessageSearchState()
-  focusMessageSearchInput()
-}
-
-const toggleMessageSearch = () => {
-  if (!messageSearch.visible) {
-    openMessageSearch()
-    return
-  }
-  toggleMessageSearchState()
-}
-
-const handleGlobalKeydown = (event: KeyboardEvent) => {
-  const wasOpen = messageSearch.visible
-  handleMessageSearchKeydown(event)
-  if (!wasOpen && messageSearch.visible) focusMessageSearchInput()
-}
-
-const handleTopMoreCommand = (command: string) => {
-  switch (command) {
-    case 'toggle-theme':
-      void toggleTheme()
-      break
-    case 'pet-settings':
-      openPetSettings()
-      break
-    case 'settings':
-      openSettings()
-      break
-    case 'copy-transcript':
-      void chatStore.copyTranscript()
-      break
-    case 'copy-last':
-      void chatStore.copyLastAssistantMessage()
-      break
-    case 'clear-context':
-      void handleClearContext()
-      break
-    case 'reset-context':
-      handleResetContextStart()
-      break
-    case 'clear-conversation':
-      void handleClearConversation()
-      break
-    case 'open-expanded-composer':
-      openExpandedComposer()
-      break
-    case 'quick-phrases':
-      quickPhraseDialogVisible.value = true
-      break
-    case 'interrupt':
-      handleInterrupt()
-      break
-    default:
-      break
-  }
-}
-
-const openSettings = () => {
-  const workspaceId = String(route.params.workspaceId || 'default')
-  void router.push(`/w/${encodeURIComponent(workspaceId)}/settings`)
-}
-
-const openPetSettings = () => {
-  const workspaceId = String(route.params.workspaceId || 'default')
-  void router.push(`/w/${encodeURIComponent(workspaceId)}/pet`)
-}
 
 const {
   isCreatingSession,
@@ -888,29 +665,8 @@ const toggleSessionRail = () => {
   }
 }
 
-const applyDocumentTheme = () => {
-  const theme = resolvedTheme.value
-  document.documentElement.setAttribute('data-theme', theme)
-  document.documentElement.style.colorScheme = theme
-}
-
-const toggleTheme = async () => {
-  const nextTheme = resolvedTheme.value === 'dark' ? 'light' : 'dark'
-  settingsStore.state.system.theme = nextTheme
-  applyDocumentTheme()
-  try {
-    await settingsStore.saveSettings({ system: { ...settingsStore.state.system, theme: nextTheme } })
-  } catch {
-    ElMessage.warning(t('chat.feedback.themeLocal'))
-  }
-}
-
 const toggleWebSearch = () => {
   chatStore.setChatOptions({ web_search_enabled: !chatOptions.web_search_enabled })
-}
-
-const toggleTtsOutput = (value: string | number | boolean) => {
-  chatStore.setTtsEnabled(value === true)
 }
 
 const handleDrop = async (event: DragEvent) => {
