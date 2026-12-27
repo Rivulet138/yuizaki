@@ -19,6 +19,7 @@ import { resolveProactiveDeliveryMessage } from '@/i18n/proactiveMessages'
 import { createReducedMotionObserver, type ReducedMotionObserver } from './reducedMotion'
 import { behaviorForPresentation, embodimentStateForPresentation, eventIdentity } from './companion-runtime-presentation'
 import { nextCompanionRuntimeSequence } from './companion-runtime-facade'
+import { createCompanionPollScheduler } from './companion-runtime-poll-scheduler'
 
 export type CompanionActivity = 'idle' | 'listening' | 'thinking' | 'speaking' | 'executing'
 export type CompanionAvailability = 'online' | 'offline' | 'degraded' | 'error'
@@ -213,9 +214,7 @@ export const createCompanionRuntimeController = (initialDependencies: CompanionR
   }
   const activeJobIdsBySource = new Map<CompanionRuntimeSource, Set<string>>()
   let terminalJobTimer: ReturnType<typeof setTimeout> | null = null
-  let timer: ReturnType<typeof setInterval> | null = null
   let started = false
-  let pollingEnabled = true
   let pollInFlight = false
   let activeOpportunityCandidate: HeartbeatBehaviorEvent | null = null
   let lifecycleEpoch = 0
@@ -737,36 +736,30 @@ export const createCompanionRuntimeController = (initialDependencies: CompanionR
     }
   }
 
-  const startPollingTimer = () => {
-    if (!started || !pollingEnabled || timer !== null) return
-    timer = setInterval(() => {
-      state.reducedMotion = reducedMotionObserver.reduced.value
-      void pollOnce().then((result) => dependencies.onPollResult?.(result))
-    }, dependencies.pollIntervalMs ?? DEFAULT_COMPANION_POLL_INTERVAL_MS)
-  }
+  const pollScheduler = createCompanionPollScheduler({
+    getIntervalMs: () => dependencies.pollIntervalMs ?? DEFAULT_COMPANION_POLL_INTERVAL_MS,
+    isActive: () => started,
+    poll: () => pollOnce(),
+    onTick: () => { state.reducedMotion = reducedMotionObserver.reduced.value },
+    onResult: (result) => dependencies.onPollResult?.(result),
+    onDisable: abortActivePoll,
+  })
 
   const start = () => {
     if (started) return
     started = true
-    pollingEnabled = true
     lifecycleEpoch += 1
     abortActivePoll()
     for (const source of activityExpiryTimers.keys()) clearActivityExpiry(source)
     reducedMotionObserver.start()
     state.reducedMotion = reducedMotionObserver.reduced.value
-    startPollingTimer()
+    pollScheduler.setEnabled(true)
+    pollScheduler.start()
   }
 
   const setPollingEnabled = (enabled: boolean) => {
-    if (pollingEnabled === enabled) return
-    pollingEnabled = enabled
-    if (!enabled) {
-      abortActivePoll()
-      if (timer !== null) clearInterval(timer)
-      timer = null
-      return
-    }
-    startPollingTimer()
+    if (pollScheduler.isEnabled() === enabled) return
+    pollScheduler.setEnabled(enabled)
   }
 
   const stop = () => {
@@ -783,8 +776,7 @@ export const createCompanionRuntimeController = (initialDependencies: CompanionR
     state.lastRequestId = null
     state.interruptedAtEpoch = null
     recomputeActivity()
-    if (timer) clearInterval(timer)
-    timer = null
+    pollScheduler.stop()
     if (wasStarted) reducedMotionObserver.stop()
     void applyPresentation()
   }
