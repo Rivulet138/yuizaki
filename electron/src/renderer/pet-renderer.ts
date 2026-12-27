@@ -42,6 +42,7 @@ import {
 	type PetRendererWindowInteractionState,
 } from "./pet-renderer-window-interaction";
 import { applyPetRendererConfig } from "./pet-renderer-config";
+import { loadPetRendererModel } from "./pet-renderer-model-loading";
 import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
 import { PetRenderCoordinator } from "./pet-render-coordinator";
 import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
@@ -57,7 +58,6 @@ import {
 	type CompatiblePixiApp,
 	createPixiApp,
 	getPixiCanvas,
-	getReadableError,
 	resolveRendererAsset,
 } from "./pet-renderer-core";
 import {
@@ -449,162 +449,47 @@ class PetRenderer {
 	}
 
 	async loadModel(modelPath: string, propagateFailure = false): Promise<void> {
-		if (!this.app || this.destroyed || !this.embeddedActive) {
-			return;
-		}
-		// A hidden Electron window may have its ticker paused by the performance
-		// controller. Model loading must still receive render frames.
-		this.app.ticker.start();
-		const loadGeneration = this.beginModelLoadGeneration();
-		const modelLabel = this.config.modelType === "vrm" ? "VRM" : "Live2D";
-		this.showNotice(t("petRenderer.loadingModel", { model: modelLabel }));
-		const reusableRuntime = this.config.modelType === "vrm"
-			? this.vrmRuntime
-			: this.live2dRuntime;
-		if (reusableRuntime) {
-			try {
-				await this.loadRuntimeWithRecovery(
-					() => reusableRuntime.loadModel({ modelPath, animationPaths: this.resolveAnimationPaths() }),
-					loadGeneration,
-					this.config.modelType,
-					() => reusableRuntime.cancelPendingLoad?.(),
-				);
-				if (loadGeneration !== this.modelLoadRecovery.generation) return;
-				reusableRuntime.setCompanionIdleProfile?.(this.modelInteraction.companionIdleProfile);
-				this.applyRuntimePerformancePolicy();
-				this.publishAvatarCapabilities();
-				this.reportState(true);
-			} catch (error) {
-				if (loadGeneration !== this.modelLoadRecovery.generation) return;
-				this.reportModelLoadTerminal(this.config.modelType, modelPath, error);
-				this.showNotice(
-					t("petRenderer.loadFailed", {
-						model: modelLabel,
-						detail: error instanceof Error ? ` ${error.message}` : "",
-					}),
-				);
-				this.reportState(true);
-				if (propagateFailure) throw error;
-			}
-			this.startPerformanceController();
-			return;
-		}
-
-		this.avatarCommandController.clearCapabilities();
-		this.invalidateLive2DVisualCalibration();
-		this.live2dBaseScale = null;
-		this.avatarCommandController.clearScheduling();
-		this.live2dRuntime?.destroy();
-		this.vrmRuntime?.destroy();
-		this.live2dRuntime = null;
-		this.vrmRuntime = null;
-		// Publish the teardown boundary immediately so the main process cannot
-		// keep advertising the previous model as ready during a replacement.
-		this.reportState(true);
-
-		if (this.config.modelType !== "live2d") {
-			try {
-				const { VrmRuntimeAdapter } = await import("./runtime/vrm-runtime-adapter");
-				if (this.destroyed || loadGeneration !== this.modelLoadRecovery.generation) return;
-				this.vrmRuntime = new VrmRuntimeAdapter({
-					container: this.container,
-					config: this.config,
-					showNotice: (text) => this.showNotice(text),
-					hideNotice: () => this.hideNotice(),
-					reportState: (force) => this.reportState(force),
-					markActivity: (reason) => this.markActivity(reason),
-				});
-				this.applyRuntimePerformancePolicy();
-				const runtime = this.vrmRuntime;
-				await this.loadRuntimeWithRecovery(
-					() => runtime.loadModel({ modelPath, animationPaths: this.resolveAnimationPaths() }),
-					loadGeneration,
-					"vrm",
-					() => runtime.cancelPendingLoad(),
-				);
-				if (loadGeneration !== this.modelLoadRecovery.generation) {
-					return;
-				}
-				runtime.setCompanionIdleProfile?.(this.modelInteraction.companionIdleProfile);
-				this.applyRuntimePerformancePolicy();
-				this.publishAvatarCapabilities();
-				this.reportState(true);
-			} catch (error) {
-				if (loadGeneration !== this.modelLoadRecovery.generation) {
-					return;
-				}
-				this.reportModelLoadTerminal("vrm", modelPath, error);
-				this.showNotice(
-					`Failed to load VRM model: ${error instanceof Error ? error.message : String(error)}`,
-				);
-				console.error("[PetRenderer] failed to load VRM model:", error);
-				this.reportState(true);
-				if (propagateFailure) throw error;
-			}
-			this.startPerformanceController();
-			return;
-		}
-
-		try {
-			this.live2dRuntime = new Live2DRuntimeAdapter({
-				app: this.app,
-				getModel: () => this.model,
-				setModel: (model) => {
-					this.model = model;
-				},
-				getViewport: () => this.live2dViewport,
-				ensureViewport: () => {
-					if (!this.app) {
-						throw new Error("Pixi app not initialized");
-					}
-					if (!this.live2dViewport) {
-						this.live2dViewport = new PIXI.Container();
-						this.live2dViewport.eventMode = "none";
-						this.live2dViewport.interactiveChildren = false;
-						this.app.stage.addChild(this.live2dViewport);
-					}
-					return this.live2dViewport;
-				},
-				config: this.config,
-				showNotice: (text) => this.showNotice(text),
-				hideNotice: () => this.hideNotice(),
-				installEasyLive2DInteractivity: () =>
-					this.installEasyLive2DInteractivity(),
-				setupModelInteractivity: () => this.setupModelInteractivity(),
-				applyModelTransform: () => this.applyModelTransform(),
-				scheduleVisualCalibration: () => this.scheduleLive2DVisualCalibration(),
-				reportState: (force) => this.reportState(force),
-				syncMouseCaptureFromLastPoint: (reason, immediate) =>
-					this.syncMouseCaptureFromLastPoint(reason, immediate),
-				markActivity: (reason) => this.markActivity(reason),
-			});
-			const runtime = this.live2dRuntime;
-			await this.loadRuntimeWithRecovery(
-				() => runtime.loadModel({ modelPath, animationPaths: this.resolveAnimationPaths() }),
-				loadGeneration,
-				"live2d",
-				() => runtime.cancelPendingLoad(),
-			);
-			if (loadGeneration !== this.modelLoadRecovery.generation) {
-				return;
-			}
-			this.live2dRuntime.setCompanionIdleProfile(this.modelInteraction.companionIdleProfile);
-			this.scheduleLive2DVisualCalibration();
-			this.publishAvatarCapabilities();
-			console.info("[PetRenderer] model loaded:", modelPath);
-		} catch (error) {
-			if (loadGeneration !== this.modelLoadRecovery.generation) {
-				return;
-			}
-			this.reportModelLoadTerminal("live2d", modelPath, error);
-			this.showNotice(getReadableError(error));
-			if (propagateFailure) throw error;
-			console.error("[PetRenderer] failed to load model:", error);
-			this.reportState(true);
-		}
-		this.startPerformanceController();
+		return loadPetRendererModel(modelPath, propagateFailure, {
+			getApp: () => this.app,
+			isDestroyed: () => this.destroyed,
+			isEmbeddedActive: () => this.embeddedActive,
+			getConfig: () => this.config,
+			getContainer: () => this.container,
+			getModel: () => this.model,
+			setModel: (model) => { this.model = model; },
+			getLive2dViewport: () => this.live2dViewport,
+			setLive2dViewport: (viewport) => { this.live2dViewport = viewport; },
+			getLive2dRuntime: () => this.live2dRuntime,
+			setLive2dRuntime: (runtime) => { this.live2dRuntime = runtime; },
+			getVrmRuntime: () => this.vrmRuntime,
+			setVrmRuntime: (runtime) => { this.vrmRuntime = runtime; },
+			getCompanionIdleProfile: () => this.modelInteraction.companionIdleProfile,
+			resolveAnimationPaths: () => this.resolveAnimationPaths(),
+			beginModelLoadGeneration: () => this.beginModelLoadGeneration(),
+			getModelLoadGeneration: () => this.modelLoadRecovery.generation,
+			loadRuntimeWithRecovery: (load, generation, modelType, cancelPendingLoad) =>
+				this.loadRuntimeWithRecovery(load, generation, modelType, cancelPendingLoad),
+			showNotice: (text) => this.showNotice(text),
+			hideNotice: () => this.hideNotice(),
+			reportModelLoadTerminal: (modelType, path, error) =>
+				this.reportModelLoadTerminal(modelType, path, error),
+			applyRuntimePerformancePolicy: () => this.applyRuntimePerformancePolicy(),
+			publishAvatarCapabilities: () => this.publishAvatarCapabilities(),
+			reportState: (force) => this.reportState(force),
+			startPerformanceController: () => this.startPerformanceController(),
+			clearAvatarCapabilities: () => this.avatarCommandController.clearCapabilities(),
+			invalidateLive2DVisualCalibration: () => this.invalidateLive2DVisualCalibration(),
+			resetLive2dBaseScale: () => { this.live2dBaseScale = null; },
+			clearAvatarScheduling: () => this.avatarCommandController.clearScheduling(),
+			installEasyLive2DInteractivity: () => this.installEasyLive2DInteractivity(),
+			setupModelInteractivity: () => this.setupModelInteractivity(),
+			applyModelTransform: () => this.applyModelTransform(),
+			scheduleLive2DVisualCalibration: () => this.scheduleLive2DVisualCalibration(),
+			syncMouseCaptureFromLastPoint: (reason, immediate) =>
+				this.syncMouseCaptureFromLastPoint(reason, immediate),
+			markActivity: (reason) => this.markActivity(reason),
+		});
 	}
-
 	private async loadRuntimeWithRecovery(
 		load: () => Promise<void>,
 		generation: number,
