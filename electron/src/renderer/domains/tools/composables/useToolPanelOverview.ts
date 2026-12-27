@@ -1,7 +1,6 @@
 import { computed, ref } from "vue";
 import { t } from "@/i18n";
-import { pluginClient, systemClient } from "@/api/client";
-import { describeFailure } from "@/shared/errors/describe-error";
+import { useToolPanelOverviewData } from "./useToolPanelOverviewData";
 import type {
   PluginLoadFailure,
   PluginRuntimeState,
@@ -38,7 +37,6 @@ import {
 import type { ToolPanelRequests } from "./useToolPanelRequests";
 
 export function useToolPanelOverview(requests: ToolPanelRequests) {
-  const { beginListRead, listSucceeded, listFailed } = requests;
   type TagType = "success" | "warning" | "danger" | "info" | "primary";
 
   type CapabilityKindFilter = CapabilityKind | "";
@@ -99,14 +97,29 @@ export function useToolPanelOverview(requests: ToolPanelRequests) {
   const capabilityLoadError = ref("");
 
   const mcpLoadError = ref("");
+  const {
+    loadCapabilities,
+    refresh,
+    pause,
+  } = useToolPanelOverviewData({
+    requests,
+    state: {
+      logs,
+      pluginTools,
+      pluginStates,
+      pluginLoadFailures,
+      capabilities,
+      agentTrace,
+      mcpSnapshot,
+      selectedCapabilityId,
+      loadingCapabilities,
+      loadingPlugins,
+      loadingMcp,
+      capabilityLoadError,
+      mcpLoadError,
+    },
+  });
 
-  let pluginLoadSequence = 0;
-
-  let capabilityLoadSequence = 0;
-
-  let toolTraceLoadSequence = 0;
-
-  let mcpLoadSequence = 0;
 
   const riskOptions = computed<RiskOption[]>(() => [
     { value: "safe", label: t("tools.risk.safe") },
@@ -346,132 +359,6 @@ export function useToolPanelOverview(requests: ToolPanelRequests) {
     }
   }
 
-  const pushLog = (text: string) => {
-    const now = new Date();
-    logs.value.unshift({
-      time: now.toLocaleTimeString(),
-      text,
-      source: t("tools.stream.localSource"),
-      status: "ok",
-      sortKey: now.toISOString(),
-    });
-    if (logs.value.length > 20) logs.value.pop();
-  };
-
-  async function loadPlugins() {
-    const isCurrent = beginListRead("plugins");
-    const requestId = ++pluginLoadSequence;
-    loadingPlugins.value = true;
-    try {
-      const payload = await pluginClient.list();
-      if (!isCurrent()) return;
-      if (requestId !== pluginLoadSequence) return;
-      pluginTools.value = payload.toolCapabilities ?? [];
-      pluginStates.value = payload.pluginStates ?? [];
-      pluginLoadFailures.value = payload.loadFailures ?? [];
-      listSucceeded("plugins");
-    } catch (error) {
-      if (!isCurrent()) return;
-      listFailed("plugins", error);
-      if (requestId !== pluginLoadSequence) return;
-      const message = describeFailure(error, t("tools.log.unknownError"));
-      pushLog(t("tools.log.pluginLoadFailed", { message }));
-    } finally {
-      if (requestId === pluginLoadSequence) loadingPlugins.value = false;
-    }
-  }
-
-  async function loadCapabilities() {
-    const isCurrent = beginListRead("capabilities");
-    const requestId = ++capabilityLoadSequence;
-    loadingCapabilities.value = true;
-    capabilityLoadError.value = "";
-    try {
-      const snapshot = await systemClient.capabilities();
-      if (!isCurrent()) return;
-      if (requestId !== capabilityLoadSequence) return;
-      capabilities.value = snapshot.capabilities ?? [];
-      if (
-        !capabilities.value.some(
-          (item) => item.id === selectedCapabilityId.value,
-        ) &&
-        capabilities.value[0]
-      ) {
-        selectedCapabilityId.value = capabilities.value[0].id;
-      }
-      listSucceeded("capabilities");
-    } catch (error) {
-      if (!isCurrent()) return;
-      listFailed("capabilities", error);
-      if (requestId !== capabilityLoadSequence) return;
-      const message = describeFailure(error, t("tools.log.unknownError"));
-      capabilityLoadError.value = t("tools.log.capabilityLoadFailed", {
-        message,
-      });
-    } finally {
-      if (requestId === capabilityLoadSequence)
-        loadingCapabilities.value = false;
-    }
-  }
-
-  async function loadToolTrace() {
-    const isCurrent = beginListRead("history");
-    const requestId = ++toolTraceLoadSequence;
-    try {
-      const snapshot = await systemClient.agentTrace();
-      if (!isCurrent()) return;
-      if (requestId !== toolTraceLoadSequence) return;
-      agentTrace.value = snapshot;
-      listSucceeded("history");
-    } catch (error) {
-      if (!isCurrent()) return;
-      listFailed("history", error);
-      if (requestId !== toolTraceLoadSequence) return;
-      const message = describeFailure(error, t("tools.log.unknownError"));
-      pushLog(t("tools.log.traceLoadFailed", { message }));
-    }
-  }
-
-  async function loadMcpServers() {
-    const isCurrent = beginListRead("mcp");
-    const requestId = ++mcpLoadSequence;
-    loadingMcp.value = true;
-    mcpLoadError.value = "";
-    try {
-      const snapshot = await systemClient.mcp();
-      if (!isCurrent()) return;
-      if (requestId !== mcpLoadSequence) return;
-      mcpSnapshot.value = snapshot;
-      listSucceeded("mcp");
-    } catch (error) {
-      if (!isCurrent()) return;
-      listFailed("mcp", error);
-      if (requestId !== mcpLoadSequence) return;
-      const message = describeFailure(error, t("tools.log.unknownError"));
-      mcpLoadError.value = t("tools.log.mcpLoadFailed", { message });
-    } finally {
-      if (requestId === mcpLoadSequence) loadingMcp.value = false;
-    }
-  }
-
-  async function refresh() {
-    await Promise.all([
-      loadPlugins(),
-      loadCapabilities(),
-      loadToolTrace(),
-      loadMcpServers(),
-    ]);
-  }
-
-  function pause() {
-    pluginLoadSequence += 1;
-    capabilityLoadSequence += 1;
-    toolTraceLoadSequence += 1;
-    mcpLoadSequence += 1;
-    loadingPlugins.value = false;
-    loadingCapabilities.value = false;
-    loadingMcp.value = false;
-  }
   return {
     logs,
     pluginStates,
