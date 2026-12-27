@@ -1,13 +1,11 @@
 import { computed, ref, watch } from 'vue'
 import { settingsClient } from '@/api/client'
+import type { LlmSettingsResponse } from '@/api/clients/settings-client'
 
-export type ChatModelDiscoverySettings = {
-  provider: string
-  base_url: string
-  api_key: string
-  timeout: number
-  model: string
-}
+export type ChatModelDiscoverySettings = Pick<
+  LlmSettingsResponse,
+  'provider' | 'base_url' | 'api_key' | 'timeout' | 'model'
+>
 
 type ModelDiscoveryOptions = {
   llm: ChatModelDiscoverySettings
