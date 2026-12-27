@@ -52,6 +52,7 @@ import { PetModelInteractionController } from "./pet-model-interaction-controlle
 import { PetWindowDragController } from "./pet-window-drag-controller";
 import { PetMouseCaptureController } from "./pet-mouse-capture-controller";
 import { bindPetRendererModelInteractivity } from "./pet-renderer-model-interactivity-bindings";
+import { resizePetRenderer } from "./pet-renderer-window-resize";
 import {
 	clamp,
 } from "./pet-interaction-utils";
@@ -927,20 +928,19 @@ class PetRenderer {
 	}
 
 	private readonly resizeRenderer = (width: number, height: number): void => {
-		if (!this.app) {
-			return;
-		}
-
-		this.app.renderer.resize(width, height);
-		this.live2dBaseScale = null;
-		this.invalidateLive2DVisualCalibration();
-		this.vrmRuntime?.resize(width, height);
-		this.applyModelTransform();
-		if (this.browserMode) this.scheduleLive2DVisualCalibration();
-		this.reportRendererMetrics("resize");
-
-		this.syncMouseCaptureFromLastPoint("resize", true);
+		resizePetRenderer(width, height, {
+			getApp: () => this.app,
+			resetLive2DBaseScale: () => { this.live2dBaseScale = null; },
+			invalidateLive2DVisualCalibration: () => this.invalidateLive2DVisualCalibration(),
+			getVrmRuntime: () => this.vrmRuntime,
+			applyModelTransform: () => this.applyModelTransform(),
+			isBrowserMode: () => this.browserMode,
+			scheduleLive2DVisualCalibration: () => this.scheduleLive2DVisualCalibration(),
+			reportRendererMetrics: (reason) => this.reportRendererMetrics(reason),
+			syncMouseCaptureFromLastPoint: (reason, immediate) => this.syncMouseCaptureFromLastPoint(reason, immediate),
+		});
 	};
+
 
 	private readonly handleResize = (): void => {
 		const viewport = this.viewportOverride ?? {
