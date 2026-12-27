@@ -443,9 +443,9 @@ import { ElTag } from 'element-plus'
 import { ElCard } from 'element-plus'
 import 'element-plus/es/components/card/style/css'
 import 'element-plus/es/components/tag/style/css'
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElForm, ElFormItem, ElMessage, ElMessageBox, ElOption, ElSelect, ElTabPane, ElTabs } from 'element-plus'
+import { ElForm, ElFormItem, ElMessage, ElOption, ElSelect, ElTabPane, ElTabs } from 'element-plus'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/table-column/style/css'
 import 'element-plus/es/components/collapse/style/css'
@@ -466,21 +466,17 @@ import { DEFAULT_QDRANT_DOCKER_IMAGE } from '@/../shared/runtime-defaults'
 import { useSettingsInputBindings } from '../composables/useSettingsInputBindings'
 import { createSettingsForm, DEFAULT_EMBEDDING_MODEL, useSettingsForm } from '../composables/useSettingsForm'
 import { settingsClient, type GenieCharacterResource, type GenieCharacterResourcesResponse, type TtsRuntimeStatusResponse, type SettingsMutationResponse } from '@/api/clients/settings-client'
-import { settingValueAt, snapshotSettingsDraft } from '../settingsDraft'
-import { memoryClient, type MemoryIndexRebuildJob, type MemoryIndexStatus } from '@/api/clients/memory-client'
 import { useSettingsLlmConfiguration } from '../composables/useSettingsLlmConfiguration'
 import { useSettingsTtsConfiguration } from '../composables/useSettingsTtsConfiguration'
 import { useSettingsSave } from '../composables/useSettingsSave'
 import { useSettingsBackendToken } from '../composables/useSettingsBackendToken'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
-import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
+import { useSettingsPanelLifecycle, type SettingSectionId } from '../composables/useSettingsPanelLifecycle'
 import { useSettingsResources } from '../composables/useSettingsResources'
 import { useMemoryIndexRebuild } from '../composables/useMemoryIndexRebuild'
-import { useSettingsKeyOperations } from '../composables/useSettingsKeyOperations'
 import { useSettingsLlmModelDiscovery } from '../composables/useSettingsLlmModelDiscovery'
 import { useSettingsLocalRuntime } from '../composables/useSettingsLocalRuntime'
 import { useSettingsRuntimeStatus } from '../composables/useSettingsRuntimeStatus'
-import { settingsSaveState as saveQueue, acknowledgeSettingsFailures } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
 import { openOnboarding } from '@/domains/onboarding/onboardingEvents'
@@ -499,13 +495,10 @@ import SettingsResourcesSection from '../components/SettingsResourcesSection.vue
 import { normalizeOpenAiBaseUrl } from '../llmDiscovery'
 import type { LlmProviderPreset } from '../llmProviders'
 import { defaultLlmProfile, llmProfileNeedsApiKey, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
-import { isPlainRecord } from '../resourceStatus'
-import { describeFailure } from '@/shared/errors/describe-error'
-import { createSettingsAdminActions } from '../settings-admin-operations'
+import { useSettingsCredentials } from '../composables/useSettingsCredentials'
+import { useSettingsAdmin } from '../composables/useSettingsAdmin'
 import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
 
-type SettingSectionId = 'access' | 'llm' | 'voice' | 'asr' | 'memory' | 'summary' | 'svc' | 'resources' | 'system' | 'runtime-guide'
-type SettingsPatch = Record<string, unknown>
 type AlertType = 'success' | 'warning' | 'info' | 'error'
 type LlmProfiles = Record<string, LlmProfile>
 type LlmVisionPatch = Partial<{
@@ -608,39 +601,9 @@ const settingSectionGroups = computed(() => [
     ],
   },
 ])
-const activeSection = ref<SettingSectionId>('llm')
-const settingSectionIds: SettingSectionId[] = ['access', 'llm', 'voice', 'asr', 'memory', 'summary', 'svc', 'resources', 'system', 'runtime-guide']
-const syncSectionFromRoute = () => {
-  const requested = Array.isArray(route.query.section) ? route.query.section[0] : route.query.section
-  if (typeof requested === 'string' && settingSectionIds.includes(requested as SettingSectionId)) {
-    activeSection.value = requested as SettingSectionId
-  }
-}
-const adminCollapseNames = ref<string[]>([])
 const lastSavedAt = ref('')
 const lastApplied = ref<string[]>([])
 const lastRuntimePending = ref<string[]>([])
-let unmounted = false
-const settingsMetadata = ref<Record<string, unknown> | null>(null)
-const settingsHistory = ref<Record<string, unknown>[]>([])
-const memoryRebuildRequest = useDomainRequest<Awaited<ReturnType<typeof memoryClient.rebuildIndex>>>()
-const memoryIndexStatus = ref<MemoryIndexStatus | null>(null)
-const memoryIndexStatusLoading = ref(false)
-const memoryIndexStatusError = ref('')
-const memoryRebuildJob = ref<MemoryIndexRebuildJob | null>(null)
-const memoryRebuildError = ref('')
-const memoryRebuildStarting = ref(false)
-const memoryRebuildCancelling = ref(false)
-const memoryRebuildRefreshing = ref(false)
-const rollbackSteps = ref(1)
-const deleteKey = ref('')
-const lookupKey = ref('')
-const lookupResult = ref('')
-const setKey = ref('')
-const setValueJson = ref('')
-const setValueMode = ref<'json' | 'string'>('json')
-const keyOperation = ref<'read' | 'write' | 'reset' | 'rollback' | ''>('')
-const keyError = ref('')
 const {
   backendTokenInput,
   backendTokenStatus,
@@ -693,7 +656,7 @@ const {
   cleanupStorage,
   cleanupAllStorage,
 } = useSettingsResources({
-  isUnmounted: () => unmounted,
+  isUnmounted: () => isUnmounted(),
   isResourceSectionVisible: () => isSectionVisible('resources'),
   getTtsProvider: () => form.tts.provider,
 })
@@ -727,7 +690,7 @@ const {
 } = useSettingsSave({
   form, llmProfiles, llmProviderPreset, settings, patchSettings, updateRequest,
   localSettingsReadbackFailed,
-  isUnmounted: () => unmounted,
+  isUnmounted: () => isUnmounted(),
   hydrateForm: (source) => hydrateForm(source),
   stripDeletingSensitiveKeys: (patch) => stripDeletingSensitiveKeys(patch),
   recordSettingsSaved: (result) => recordSettingsSaved(result),
@@ -753,7 +716,7 @@ const {
   llmModelsRequest,
   loadLlmModels,
   flushPendingSave: () => flushPendingSave(),
-  isUnmounted: () => unmounted,
+  isUnmounted: () => isUnmounted(),
   isSectionVisible: () => isSectionVisible('llm'),
   saveLlmField: (field, value) => saveLlmField(field, value),
   translate: t,
@@ -813,48 +776,26 @@ const { hydrateForm } = useSettingsForm({
   applyTtsProfileToForm,
 })
 
-const clearLlmApiKey = async () => {
-  const key = 'llm.api_key'
-  if (deletingSensitiveKeys.value.has(key)) return
-  setSensitiveDeleting(key, true)
-  pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
-  failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
-  let acquired = false
-  try {
-    acquired = await beginSettingsMutation()
-    if (!acquired) return
-    await settingsClient.deleteSetting(`llm.profiles.${form.llm.profile_id}.api_key`)
-    await settingsClient.deleteSetting(key)
-    publishCredentialDeletion(key)
-    form.llm.api_key = ''
-    llmApiKeyStored.value = false
-    if (llmProfiles[form.llm.profile_id]) llmProfiles[form.llm.profile_id].api_key = ''
-    clearSettingValue(settingsStore.state, key)
-    clearSettingValue(settings.value, key)
-    pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
-    failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
-    // The DELETE endpoint removes the vault value, but the backend settings
-    // document may still contain legacy nested profile keys. Persist the
-    // scrubbed profile payload immediately so a later reload cannot restore it.
-    finishSettingsMutation()
-    acquired = false
-    debouncedSave({
-      llm: {
-        api_key: '',
-        profiles: { [form.llm.profile_id]: { api_key: '' } },
-      },
-    })
-    if (!(await flushPendingSave())) {
-      throw new Error(t('settings.messages.saveFailed'))
-    }
-    ElMessage.success(t('settings.llm.apiKeyCleared'))
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('common.error.unknown')))
-  } finally {
-    if (acquired) finishSettingsMutation()
-    setSensitiveDeleting(key, false)
-  }
-}
+const {
+  isCredentialKey, isSensitiveDeleting, setSensitiveDeleting, removeQueuedCredential,
+  stripDeletingSensitiveKeys, clearDeletedCredentialDraft, publishCredentialDeletion, clearCredential,
+} = useSettingsCredentials({
+  form, llmProfiles, storeState: settingsStore.state, settings, saveOwner, deletingSensitiveKeys,
+  pendingSavePatch, failedSavePatch, beginSettingsMutation, finishSettingsMutation, finishSubmission,
+  debouncedSave, flushPendingSave,
+  storedKeys: {
+    'llm.api_key': llmApiKeyStored,
+    'llm.vision_api_key': visionApiKeyStored,
+    'tts.api_key': ttsApiKeyStored,
+    'asr.api_key': asrApiKeyStored,
+    'memory.qdrant_api_key': memoryApiKeyStored,
+  },
+})
+const clearLlmApiKey = () => clearCredential('llm.api_key')
+const clearVisionApiKey = () => clearCredential('llm.vision_api_key')
+const clearTtsApiKey = () => clearCredential('tts.api_key')
+const clearAsrApiKey = () => clearCredential('asr.api_key')
+const clearMemoryApiKey = () => clearCredential('memory.qdrant_api_key')
 
 const loadGenieCharacters = async () => {
   const result = await genieCharactersRequest.execute(() => settingsClient.ttsCharacters())
@@ -1019,6 +960,13 @@ const handleMemoryBackendChange = (value: string | number | boolean) => {
 }
 
 const {
+  memoryIndexStatus,
+  memoryIndexStatusLoading,
+  memoryIndexStatusError,
+  memoryRebuildJob,
+  memoryRebuildError,
+  memoryRebuildCancelling,
+  memoryRebuildRefreshing,
   memoryIndexWorking,
   refreshMemoryIndexStatus,
   stopMemoryRebuildPolling,
@@ -1027,26 +975,13 @@ const {
   cancelMemoryRebuild,
   handleRebuildMemoryIndex,
 } = useMemoryIndexRebuild({
-  state: {
-    indexStatus: memoryIndexStatus,
-    indexStatusLoading: memoryIndexStatusLoading,
-    indexStatusError: memoryIndexStatusError,
-    rebuildJob: memoryRebuildJob,
-    rebuildError: memoryRebuildError,
-    rebuildStarting: memoryRebuildStarting,
-    rebuildCancelling: memoryRebuildCancelling,
-    rebuildRefreshing: memoryRebuildRefreshing,
-  },
-  isUnmounted: () => unmounted,
-  isSectionVisible: (section) => isSectionVisible(section),
+  isUnmounted: () => isUnmounted(),
+  isMemorySectionVisible: () => isSectionVisible('memory'),
   getBackend: () => form.memory.backend,
-  flushPendingSave: () => flushPendingSave(),
-  executeRebuild: () => memoryRebuildRequest.execute(() => memoryClient.rebuildIndex()),
-  getRebuildRequestError: () => memoryRebuildRequest.error,
+  flushPendingSave,
   translate: t,
   notifySuccess: (message) => ElMessage.success(message),
   notifyWarning: (message) => ElMessage.warning(message),
-  describeFailure,
 })
 void applyMemoryRebuildJob
 
@@ -1078,7 +1013,7 @@ const {
 } = useSettingsLocalRuntime({
   form: { asr: form.asr, tts: form.tts, svc: form.svc, memory: form.memory },
   flushPendingSave,
-  isUnmounted: () => unmounted,
+  isUnmounted: () => isUnmounted(),
   captureFormDraft,
   debouncedSave,
   saveActiveTtsPatch,
@@ -1106,15 +1041,15 @@ const resetSvcSettings = () => {
 }
 
 const openServiceSettings = async (section: 'llm' | 'voice' | 'asr') => {
-  if (!(await flushPendingSave()) || unmounted) return
+  if (!(await flushPendingSave()) || isUnmounted()) return
   activeSection.value = section
 }
 
 const handleTestLlm = async () => {
-  if (!(await flushPendingSave()) || unmounted) return
+  if (!(await flushPendingSave()) || isUnmounted()) return
   const tested = JSON.stringify(form.llm)
   const res = await testLlm()
-  if (unmounted || tested !== JSON.stringify(form.llm)) return
+  if (isUnmounted() || tested !== JSON.stringify(form.llm)) return
   if (res?.ready ?? res?.ok ?? res?.status === 'ok') {
     ElMessage.success(t('settings.messages.llmOk'))
   } else if (res) {
@@ -1134,12 +1069,12 @@ const refreshTtsStatus = async (): Promise<TtsRuntimeStatusResponse | null> => {
 
 const queueTtsWarmup = async () => {
   if (!isSectionVisible('voice')) return
-  if (unmounted || !settings.value || !hasTtsVoice.value || !(await flushPendingSave())) return
+  if (isUnmounted() || !settings.value || !hasTtsVoice.value || !(await flushPendingSave())) return
   if (!isSectionVisible('voice')) return
   const snapshot = ttsStatus.value
   if (warmupTtsRequest.loading || snapshot?.warmup_done || snapshot?.warmup_running || snapshot?.warming_up) return
   const result = await warmupTts()
-  if (!result && !unmounted) ElMessage.error(warmupTtsRequest.error || t('settings.messages.ttsWarmupFailed'))
+  if (!result && !isUnmounted()) ElMessage.error(warmupTtsRequest.error || t('settings.messages.ttsWarmupFailed'))
   if (result?.ok && isSectionVisible('voice')) {
     void loadTtsStatus()
   }
@@ -1150,10 +1085,10 @@ const handleWarmupTts = async () => {
     ElMessage.warning(t('settings.messages.ttsWarmupNeedsConfig'))
     return
   }
-  if (!(await flushPendingSave()) || unmounted) return
+  if (!(await flushPendingSave()) || isUnmounted()) return
   const result = await warmupTts()
   void refreshTtsStatus()
-  if (unmounted) return
+  if (isUnmounted()) return
   if (result?.ok || result?.queued) {
     ElMessage.success(t('settings.messages.ttsWarmupQueued'))
   } else if (result) {
@@ -1164,11 +1099,11 @@ const handleWarmupTts = async () => {
 }
 
 const handleTestTts = async () => {
-  if (!(await flushPendingSave()) || unmounted) return
+  if (!(await flushPendingSave()) || isUnmounted()) return
   const tested = JSON.stringify(form.tts)
   const res = await testTts()
   void refreshTtsStatus()
-  if (unmounted || tested !== JSON.stringify(form.tts)) return
+  if (isUnmounted() || tested !== JSON.stringify(form.tts)) return
   if (res?.ready ?? res?.ok ?? res?.status === 'ok') {
     ElMessage.success(t('settings.messages.ttsOk'))
   } else if (res) {
@@ -1179,11 +1114,11 @@ const handleTestTts = async () => {
 }
 
 const handleTestSvc = async () => {
-  if (!(await flushPendingSave()) || unmounted) return
+  if (!(await flushPendingSave()) || isUnmounted()) return
   svcTestResult.value = null
   const tested = JSON.stringify(form.svc)
   const res = await testSvc()
-  if (unmounted || tested !== JSON.stringify(form.svc)) return
+  if (isUnmounted() || tested !== JSON.stringify(form.svc)) return
   if (res?.ready ?? res?.ok ?? res?.status === 'ok') {
     svcTestResult.value = { ok: true, message: res.message }
     ElMessage.success(res.message || t('settings.messages.svcOk'))
@@ -1195,39 +1130,9 @@ const handleTestSvc = async () => {
   }
 }
 
-const handleResourceProgressVisibility = () => {
-  if (document.hidden || !settingsActive) {
-    stopRuntimeStatusPoll()
-    stopMemoryRebuildPolling()
-    stopResourceProgressPolling()
-    invalidateLlmModelDiscovery({ preserveLast: true })
-    return
-  }
-  void refreshActivatedSettings().then(() => {
-    void refreshRuntimeApplication()
-    return refreshActiveSection()
-  })
-  scheduleRuntimeStatusPoll()
-}
-
 const handleLlmModelChange = (value: string | number | boolean) => {
   llmModelAutoSelected.value = false
   saveLlmField('model', String(value ?? ''))
-}
-
-const refreshSettingsPreservingDraft = async (before: ReturnType<typeof captureFormDraft>, updatedKey?: string) => {
-  const normalized = await loadSettings()
-  if (!normalized) throw new Error([t('settings.messages.readbackFailed'), settingsRequest.error].filter(Boolean).join(' '))
-  for (const [section, values] of Object.entries(normalized)) {
-    const target = settingsStore.state[section as keyof typeof settingsStore.state]
-    if (target && typeof target === 'object' && isPlainRecord(values)) Object.assign(target, values)
-  }
-  const submitted = updatedKey
-    ? updatedKey.split('.').reduceRight<unknown>((value, part) => ({ [part]: value }), settingValueAt(normalized, updatedKey)) as SettingsPatch
-    : {}
-  saveQueue.completion.value = { status: 'ok', normalizedSettings: normalized, submitted, owner: saveOwner }
-  hydratePreservingDraft(before, normalized, submitted, true)
-  await loadSettingsAdmin()
 }
 
 const llmVisionSettings = computed(() => ({
@@ -1243,151 +1148,6 @@ const saveAsrField = (field: keyof AsrSettings, value: string | number) => {
   Object.assign(form.asr, { [field]: value })
   debouncedSave({ asr: { [field]: value } })
 }
-
-const clearSettingValue = (target: unknown, key: string) => {
-  const [section, field] = key.split('.', 2)
-  if (!section || !field || !target || typeof target !== 'object') return
-  const sectionValue = (target as Record<string, unknown>)[section]
-  if (sectionValue && typeof sectionValue === 'object') {
-    ;(sectionValue as Record<string, unknown>)[field] = ''
-  }
-}
-
-const stripPatchPath = (patch: SettingsPatch | null, fieldPath: string, prefix = ''): SettingsPatch | null => {
-  if (!patch) return null
-  const next: SettingsPatch = {}
-  for (const [key, value] of Object.entries(patch)) {
-    const path = prefix ? `${prefix}.${key}` : key
-    if (path === fieldPath) continue
-    if (isPlainRecord(value)) {
-      const child = stripPatchPath(value, fieldPath, path)
-      if (child && Object.keys(child).length) next[key] = child
-      continue
-    }
-    next[key] = value
-  }
-  return Object.keys(next).length ? next : null
-}
-
-const stripDeletingSensitiveKeys = (patch: SettingsPatch | null): SettingsPatch | null => {
-  let next = patch
-  for (const key of deletingSensitiveKeys.value) {
-    next = stripPatchPath(next, key)
-  }
-  return next
-}
-
-const setSensitiveDeleting = (key: string, deleting: boolean) => {
-  const next = new Set(deletingSensitiveKeys.value)
-  if (deleting) next.add(key)
-  else next.delete(key)
-  deletingSensitiveKeys.value = next
-}
-
-const isSensitiveDeleting = (key: string) => deletingSensitiveKeys.value.has(key)
-
-const clearDeletedCredentialDraft = (key: string) => {
-  clearSettingValue(form, key)
-  if (key === 'llm.api_key') {
-    llmApiKeyStored.value = false
-    if (llmProfiles[form.llm.profile_id]) llmProfiles[form.llm.profile_id].api_key = ''
-  }
-  if (key === 'llm.vision_api_key') visionApiKeyStored.value = false
-  if (key === 'tts.api_key') ttsApiKeyStored.value = false
-  if (key === 'asr.api_key') asrApiKeyStored.value = false
-  if (key === 'memory.qdrant_api_key') memoryApiKeyStored.value = false
-}
-
-const publishCredentialDeletion = (key: string) => {
-  const normalized = snapshotSettingsDraft(settings.value || settingsStore.state)
-  clearSettingValue(normalized, key)
-  if (key === 'llm.api_key') {
-    const activeProfile = normalized.llm.profiles?.[form.llm.profile_id]
-    if (activeProfile) activeProfile.api_key = ''
-  }
-  const recoveredFailures = acknowledgeSettingsFailures([JSON.stringify(key.split('.'))])
-  saveQueue.completion.value = { status: 'ok', normalizedSettings: normalized, submitted: {}, owner: saveOwner, deletedKeys: [key], recoveredFailures }
-  finishSubmission(new Map(), recoveredFailures)
-}
-
-const { readSettingKey, writeSettingKey, resetSettingKey } = useSettingsKeyOperations({
-  state: {
-    lookupKey,
-    lookupResult,
-    setKey,
-    setValueJson,
-    setValueMode,
-    deleteKey,
-    operation: keyOperation,
-    error: keyError,
-    settings,
-    pendingSavePatch,
-    failedSavePatch,
-  },
-  beginMutation: beginSettingsMutation,
-  finishMutation: finishSettingsMutation,
-  captureFormDraft,
-  refreshSettingsPreservingDraft,
-  recordSettingsSaved,
-  isSensitiveDeleting,
-  setSensitiveDeleting,
-  stripPatchPath,
-  publishCredentialDeletion,
-  translate: t,
-  confirmDelete: async (key) => {
-    await ElMessageBox.confirm(
-      t('settings.confirm.deleteKeyMessage', { key }),
-      t('settings.confirm.deleteKeyTitle'),
-      { confirmButtonText: t('common.delete'), cancelButtonText: t('common.cancel'), type: 'warning' },
-    )
-  },
-  notifySuccess: (message) => ElMessage.success(message),
-})
-
-const clearSensitiveSetting = async (key: string, clearLocal: () => void) => {
-  if (deletingSensitiveKeys.value.has(key)) return
-  setSensitiveDeleting(key, true)
-  pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
-  failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
-  let acquired = false
-  try {
-    acquired = await beginSettingsMutation()
-    if (!acquired) return
-    await settingsClient.deleteSetting(key)
-    publishCredentialDeletion(key)
-    clearLocal()
-    clearSettingValue(settingsStore.state, key)
-    clearSettingValue(settings.value, key)
-    pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
-    failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
-    ElMessage.success(t('settings.apiKeyCleared'))
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('common.error.unknown')))
-  } finally {
-    if (acquired) finishSettingsMutation()
-    setSensitiveDeleting(key, false)
-  }
-}
-
-const clearVisionApiKey = () => clearSensitiveSetting('llm.vision_api_key', () => {
-  form.llm.vision_api_key = ''
-  visionApiKeyStored.value = false
-})
-
-const clearTtsApiKey = () => clearSensitiveSetting('tts.api_key', () => {
-  form.tts.api_key = ''
-  ttsApiKeyStored.value = false
-})
-
-const clearAsrApiKey = () => clearSensitiveSetting('asr.api_key', () => {
-  form.asr.api_key = ''
-  asrApiKeyStored.value = false
-})
-
-const clearMemoryApiKey = () => clearSensitiveSetting('memory.qdrant_api_key', () => {
-  form.memory.qdrant_api_key = ''
-  memoryApiKeyStored.value = false
-})
 
 const saveMemoryField = (field: keyof MemorySettings, value: MemorySettings[keyof MemorySettings]) => {
   Object.assign(form.memory, { [field]: value })
@@ -1445,10 +1205,6 @@ const themeOptions = computed(() => [
 
 const languageOptions = computed(() => supportedLocales.map((value) => ({ value, label: localeLabel(value) })))
 
-let settingsActive = true
-let initialActivation = true
-const isSectionVisible = (section: SettingSectionId) => settingsActive && !unmounted && !document.hidden && activeSection.value === section
-
 const {
   runtimeFailedSections,
   syncRuntimeReloadDisplay,
@@ -1460,51 +1216,23 @@ const {
   runtimeReload, runtimeStatusRequest, runtimeRetryRequest, loadRuntimeStatus, retryRuntime,
   llmStatus, llmStatusRequest, loadLlmStatus, ttsStatus, ttsStatusRequest, loadTtsStatus,
   lastApplied, lastRuntimePending,
-  isActive: () => settingsActive,
-  isUnmounted: () => unmounted,
-  isSectionVisible,
+  isActive: () => isActive(),
+  isUnmounted: () => isUnmounted(),
+  isSectionVisible: (section) => isSectionVisible(section),
 })
 
-const { loadSettingsAdmin, rollbackSettings, clearSettingsHistory } = createSettingsAdminActions({
-  client: settingsClient,
-  metadata: settingsMetadata,
-  history: settingsHistory,
-  rollbackSteps,
-  keyOperation,
-  keyError,
-  beginMutation: beginSettingsMutation,
-  finishMutation: finishSettingsMutation,
-  captureDraft: captureFormDraft,
-  refreshSettingsPreservingDraft: (before) => refreshSettingsPreservingDraft(before),
-  recordSettingsSaved,
-  refreshRuntimeApplication,
-  describeFailure,
-  translate: t,
+const {
+  adminCollapseNames, settingsMetadata, settingsHistory, rollbackSteps,
+  lookupKey, lookupResult, setKey, setValueJson, setValueMode, deleteKey, keyOperation, keyError,
+  loadSettingsAdmin, rollbackSettings, clearSettingsHistory, readSettingKey, writeSettingKey, resetSettingKey,
+} = useSettingsAdmin({
+  settings, settingsRequest, loadSettings, storeState: settingsStore.state,
+  saveOwner, captureFormDraft, hydratePreservingDraft,
+  beginSettingsMutation, finishSettingsMutation, recordSettingsSaved, refreshRuntimeApplication,
+  isCredentialKey, isSensitiveDeleting, setSensitiveDeleting, removeQueuedCredential, publishCredentialDeletion,
+  isSystemSectionVisible: () => isSectionVisible('system'),
 })
-const loadPanelSettings = async () => {
-  const completionBefore = saveQueue.completion.value
-  const loaded = await loadSettings()
-  // A write from another panel may finish while this GET is still returning an older snapshot.
-  const completion = saveQueue.completion.value
-  if (completion && completion !== completionBefore) {
-    settings.value = completion.normalizedSettings
-    return completion.normalizedSettings
-  }
-  return loaded
-}
-const refreshActivatedSettings = async () => {
-  if (!settingsActive || unmounted || document.hidden) return
-  if (saveQueue.adminInFlight) await new Promise<void>((resolve) => saveQueue.adminResolvers.push(resolve))
-  if (saveInFlight.value) await waitForSaveIdle()
-  if (!settingsActive || unmounted || document.hidden) return
-  const before = captureFormDraft()
-  const loaded = await loadPanelSettings()
-  if (!loaded || unmounted) return
-  hydratePreservingDraft(before, loaded)
-}
 
-// Only the visible subpage starts auxiliary requests. The coordinator deduplicates
-// overlapping mount, route, and activation notifications per section.
 const refreshSettingsSection = async (section: SettingSectionId): Promise<void> => {
   switch (section) {
     case 'access':
@@ -1534,73 +1262,21 @@ const refreshSettingsSection = async (section: SettingSectionId): Promise<void> 
   }
 }
 
-const refreshActiveSection = createSectionRefreshCoordinator<SettingSectionId>({
-  getSection: () => activeSection.value,
-  isReady: () => Boolean(settings.value) && !settingsRequest.loading,
-  isVisible: isSectionVisible,
-  refreshSection: refreshSettingsSection,
-  onError: (error) => console.info('[Settings] Section refresh unavailable:', error),
+const {
+  activeSection, isActive, isUnmounted, isSectionVisible,
+  refreshActivatedSettings, refreshActiveSection, handleResourceProgressVisibility,
+} = useSettingsPanelLifecycle({
+  route, settings, settingsRequest, loadSettings, captureFormDraft, hydratePreservingDraft,
+  saveInFlight, notifySaveIdle, waitForSaveIdle, refreshSettingsSection, refreshRuntimeApplication,
+  scheduleRuntimeStatusPoll, stopRuntimeStatusPoll, stopMemoryRebuildPolling,
+  stopResourceProgressPolling, stopLlmModelDiscoveryTimer, invalidateLlmModelDiscovery,
 })
-
-onActivated(() => {
-  settingsActive = true
-  if (initialActivation) {
-    initialActivation = false
-    return
-  }
-  syncSectionFromRoute()
-  void refreshActivatedSettings().then(() => {
-    void refreshRuntimeApplication()
-    return refreshActiveSection()
-  })
-})
-onDeactivated(() => {
-  settingsActive = false
-  invalidateLlmModelDiscovery({ preserveLast: true })
-  stopRuntimeStatusPoll()
-  stopResourceProgressPolling()
-  stopMemoryRebuildPolling()
-})
-
-onMounted(async () => {
-  syncSectionFromRoute()
-  const before = captureFormDraft()
-  document.addEventListener('visibilitychange', handleResourceProgressVisibility)
-  const loaded = await loadPanelSettings()
-  if (!loaded || unmounted) return
-  hydratePreservingDraft(before, loaded)
-  void refreshRuntimeApplication()
-  void refreshActiveSection()
-})
-
-onUnmounted(() => {
-  unmounted = true
-  stopRuntimeStatusPoll()
-  stopLlmModelDiscoveryTimer()
-  stopResourceProgressPolling()
-  stopMemoryRebuildPolling()
-  document.removeEventListener('visibilitychange', handleResourceProgressVisibility)
-  notifySaveIdle()
-})
-
-watch(lookupKey, () => { lookupResult.value = '' })
-watch([lookupKey, setKey, setValueJson, setValueMode, deleteKey], () => { keyError.value = '' })
+void refreshActivatedSettings
+void refreshActiveSection
+void handleResourceProgressVisibility
 
 watch(currentLocale, (value) => {
   form.system.language = value
-})
-
-watch(() => route.query.section, syncSectionFromRoute)
-
-watch(activeSection, () => {
-  invalidateLlmModelDiscovery({ preserveLast: true })
-  stopResourceProgressPolling()
-  stopMemoryRebuildPolling()
-  void refreshActiveSection()
-})
-
-watch(adminCollapseNames, (names) => {
-  if (isSectionVisible('system') && names.includes('metadata')) void loadSettingsAdmin()
 })
 
 </script>

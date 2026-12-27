@@ -4,7 +4,6 @@ import { settingsClient, type SettingsMutationResponse, type SettingsResponse } 
 import { describeFailure } from '@/shared/errors/describe-error'
 import { parseSettingInput, settingValueAt } from '../settingsDraft'
 
-type SettingsPatch = Record<string, unknown>
 type KeyOperation = 'read' | 'write' | 'reset' | 'rollback' | ''
 type SettingValueMode = 'json' | 'string'
 
@@ -18,8 +17,6 @@ interface SettingsKeyOperationState {
   operation: Ref<KeyOperation>
   error: Ref<string>
   settings: Ref<SettingsResponse | null>
-  pendingSavePatch: Ref<SettingsPatch | null>
-  failedSavePatch: Ref<SettingsPatch | null>
 }
 
 interface SettingsKeyOperationDependencies<TDraft> {
@@ -29,22 +26,15 @@ interface SettingsKeyOperationDependencies<TDraft> {
   captureFormDraft: () => TDraft
   refreshSettingsPreservingDraft: (before: TDraft, updatedKey?: string) => Promise<void>
   recordSettingsSaved: (result: SettingsMutationResponse) => void
+  isCredentialKey: (key: string) => boolean
   isSensitiveDeleting: (key: string) => boolean
   setSensitiveDeleting: (key: string, deleting: boolean) => void
-  stripPatchPath: (patch: SettingsPatch | null, fieldPath: string) => SettingsPatch | null
+  removeQueuedCredential: (key: string) => void
   publishCredentialDeletion: (key: string) => void
   translate: typeof translate
   confirmDelete: (key: string) => Promise<void>
   notifySuccess: (message: string) => void
 }
-
-const sensitiveSettingKeys = new Set([
-  'llm.api_key',
-  'llm.vision_api_key',
-  'tts.api_key',
-  'asr.api_key',
-  'memory.qdrant_api_key',
-])
 
 export function useSettingsKeyOperations<TDraft>(deps: SettingsKeyOperationDependencies<TDraft>) {
   const state = deps.state
@@ -114,7 +104,7 @@ export function useSettingsKeyOperations<TDraft>(deps: SettingsKeyOperationDepen
       finishOperation()
       return
     }
-    const sensitive = sensitiveSettingKeys.has(key)
+    const sensitive = deps.isCredentialKey(key)
     if (sensitive && deps.isSensitiveDeleting(key)) {
       state.error.value = t('settings.status.saving')
       finishOperation()
@@ -122,8 +112,7 @@ export function useSettingsKeyOperations<TDraft>(deps: SettingsKeyOperationDepen
     }
     if (sensitive) {
       deps.setSensitiveDeleting(key, true)
-      state.pendingSavePatch.value = deps.stripPatchPath(state.pendingSavePatch.value, key)
-      state.failedSavePatch.value = deps.stripPatchPath(state.failedSavePatch.value, key)
+      deps.removeQueuedCredential(key)
     }
     try {
       mutationAcquired = await deps.beginMutation()

@@ -1,37 +1,31 @@
 import type { t as translate } from '@/i18n'
-import { computed, type Ref } from 'vue'
+import { computed, ref } from 'vue'
 import { memoryClient, type MemoryIndexRebuildJob, type MemoryIndexStatus } from '@/api/clients/memory-client'
+import { useDomainRequest } from '@/shared/composables/useDomainRequest'
 import { describeFailure } from '@/shared/errors/describe-error'
 
-interface MemoryIndexRebuildState {
-  indexStatus: Ref<MemoryIndexStatus | null>
-  indexStatusLoading: Ref<boolean>
-  indexStatusError: Ref<string>
-  rebuildJob: Ref<MemoryIndexRebuildJob | null>
-  rebuildError: Ref<string>
-  rebuildStarting: Ref<boolean>
-  rebuildCancelling: Ref<boolean>
-  rebuildRefreshing: Ref<boolean>
-}
-
 interface MemoryIndexRebuildDependencies {
-  state: MemoryIndexRebuildState
   isUnmounted: () => boolean
-  isSectionVisible: (section: 'memory') => boolean
+  isMemorySectionVisible: () => boolean
   getBackend: () => string
   flushPendingSave: () => Promise<boolean>
-  executeRebuild: () => Promise<{ job: MemoryIndexRebuildJob } | null>
-  getRebuildRequestError: () => string | null
   translate: typeof translate
   notifySuccess: (message: string) => void
   notifyWarning: (message: string) => void
-  describeFailure: typeof describeFailure
 }
 
 export const useMemoryIndexRebuild = (deps: MemoryIndexRebuildDependencies) => {
-  const state = deps.state
-  const memoryIndexWorking = computed(() => state.rebuildStarting.value || Boolean(
-    state.rebuildJob.value && ['queued', 'running', 'cancelling'].includes(state.rebuildJob.value.state),
+  const memoryIndexStatus = ref<MemoryIndexStatus | null>(null)
+  const memoryIndexStatusLoading = ref(false)
+  const memoryIndexStatusError = ref('')
+  const memoryRebuildJob = ref<MemoryIndexRebuildJob | null>(null)
+  const memoryRebuildError = ref('')
+  const memoryRebuildStarting = ref(false)
+  const memoryRebuildCancelling = ref(false)
+  const memoryRebuildRefreshing = ref(false)
+  const rebuildRequest = useDomainRequest<Awaited<ReturnType<typeof memoryClient.rebuildIndex>>>()
+  const memoryIndexWorking = computed(() => memoryRebuildStarting.value || Boolean(
+    memoryRebuildJob.value && ['queued', 'running', 'cancelling'].includes(memoryRebuildJob.value.state),
   ))
   let statusSequence = 0
   let pollTimer: ReturnType<typeof window.setTimeout> | null = null
@@ -44,9 +38,9 @@ export const useMemoryIndexRebuild = (deps: MemoryIndexRebuildDependencies) => {
   }
 
   const applyMemoryRebuildJob = (job: MemoryIndexRebuildJob, notifyCompletion = true) => {
-    const previous = state.rebuildJob.value
-    state.rebuildJob.value = job
-    state.rebuildError.value = ''
+    const previous = memoryRebuildJob.value
+    memoryRebuildJob.value = job
+    memoryRebuildError.value = ''
     stopMemoryRebuildPolling()
     if (job.state === 'completed') {
       if (notifyCompletion && (previous?.job_id !== job.job_id || previous.state !== 'completed')) {
@@ -56,10 +50,10 @@ export const useMemoryIndexRebuild = (deps: MemoryIndexRebuildDependencies) => {
         }))
       }
     } else if (['failed', 'interrupted'].includes(job.state)) {
-      state.rebuildError.value = job.last_error || t('settings.messages.memoryRebuildFailed')
-    } else if (job.state !== 'cancelled' && deps.isSectionVisible('memory')) {
+      memoryRebuildError.value = job.last_error || t('settings.messages.memoryRebuildFailed')
+    } else if (job.state !== 'cancelled' && deps.isMemorySectionVisible()) {
       if (Date.now() - pollStartedAt >= 10 * 60 * 1000) {
-        state.rebuildError.value = t('settings.memory.rebuildPollStopped')
+        memoryRebuildError.value = t('settings.memory.rebuildPollStopped')
       } else {
         pollTimer = window.setTimeout(() => void refreshMemoryRebuild(), 1500)
       }
@@ -68,22 +62,22 @@ export const useMemoryIndexRebuild = (deps: MemoryIndexRebuildDependencies) => {
 
   const refreshMemoryIndexStatus = async () => {
     const sequence = ++statusSequence
-    state.indexStatusLoading.value = true
-    state.indexStatusError.value = ''
+    memoryIndexStatusLoading.value = true
+    memoryIndexStatusError.value = ''
     try {
       const status = await memoryClient.getIndexStatus()
       if (deps.isUnmounted() || sequence !== statusSequence) return
-      state.indexStatus.value = status
-      if (status.job && !state.rebuildJob.value) {
+      memoryIndexStatus.value = status
+      if (status.job && !memoryRebuildJob.value) {
         pollStartedAt = Date.now()
         applyMemoryRebuildJob(status.job, false)
       }
     } catch (error) {
       if (!deps.isUnmounted() && sequence === statusSequence) {
-        state.indexStatusError.value = deps.describeFailure(error, t('settings.memory.statusFailed'))
+        memoryIndexStatusError.value = describeFailure(error, t('settings.memory.statusFailed'))
       }
     } finally {
-      if (sequence === statusSequence) state.indexStatusLoading.value = false
+      if (sequence === statusSequence) memoryIndexStatusLoading.value = false
     }
   }
 
@@ -92,7 +86,7 @@ export const useMemoryIndexRebuild = (deps: MemoryIndexRebuildDependencies) => {
       if (deps.isUnmounted() || deps.getBackend() !== expectedBackend) return false
       const status = await memoryClient.getIndexStatus()
       if (deps.isUnmounted() || deps.getBackend() !== expectedBackend) return false
-      state.indexStatus.value = status
+      memoryIndexStatus.value = status
       if (status.backend === expectedBackend) return true
       await new Promise<void>((resolve) => window.setTimeout(resolve, 100))
     }
@@ -100,32 +94,32 @@ export const useMemoryIndexRebuild = (deps: MemoryIndexRebuildDependencies) => {
   }
 
   const refreshMemoryRebuild = async () => {
-    const jobId = state.rebuildJob.value?.job_id
-    if (!jobId || state.rebuildRefreshing.value || state.rebuildCancelling.value || deps.isUnmounted()) return
+    const jobId = memoryRebuildJob.value?.job_id
+    if (!jobId || memoryRebuildRefreshing.value || memoryRebuildCancelling.value || deps.isUnmounted()) return
     stopMemoryRebuildPolling()
-    state.rebuildRefreshing.value = true
+    memoryRebuildRefreshing.value = true
     try {
       const result = await memoryClient.getIndexRebuildJob(jobId)
-      if (!deps.isUnmounted() && state.rebuildJob.value?.job_id === jobId) applyMemoryRebuildJob(result.job)
+      if (!deps.isUnmounted() && memoryRebuildJob.value?.job_id === jobId) applyMemoryRebuildJob(result.job)
     } catch (error) {
-      if (!deps.isUnmounted()) state.rebuildError.value = deps.describeFailure(error, t('settings.messages.memoryRebuildFailed'))
+      if (!deps.isUnmounted()) memoryRebuildError.value = describeFailure(error, t('settings.messages.memoryRebuildFailed'))
     } finally {
-      state.rebuildRefreshing.value = false
+      memoryRebuildRefreshing.value = false
     }
   }
 
   const cancelMemoryRebuild = async () => {
-    const jobId = state.rebuildJob.value?.job_id
-    if (!jobId || !memoryIndexWorking.value || state.rebuildRefreshing.value || state.rebuildCancelling.value || deps.isUnmounted()) return
+    const jobId = memoryRebuildJob.value?.job_id
+    if (!jobId || !memoryIndexWorking.value || memoryRebuildRefreshing.value || memoryRebuildCancelling.value || deps.isUnmounted()) return
     stopMemoryRebuildPolling()
-    state.rebuildCancelling.value = true
+    memoryRebuildCancelling.value = true
     try {
       const result = await memoryClient.cancelIndexRebuild(jobId)
-      if (!deps.isUnmounted() && state.rebuildJob.value?.job_id === jobId) applyMemoryRebuildJob(result.job)
+      if (!deps.isUnmounted() && memoryRebuildJob.value?.job_id === jobId) applyMemoryRebuildJob(result.job)
     } catch (error) {
-      if (!deps.isUnmounted()) state.rebuildError.value = deps.describeFailure(error, t('settings.messages.memoryRebuildFailed'))
+      if (!deps.isUnmounted()) memoryRebuildError.value = describeFailure(error, t('settings.messages.memoryRebuildFailed'))
     } finally {
-      state.rebuildCancelling.value = false
+      memoryRebuildCancelling.value = false
     }
   }
 
@@ -135,31 +129,38 @@ export const useMemoryIndexRebuild = (deps: MemoryIndexRebuildDependencies) => {
       deps.notifyWarning(t('settingsPanel.message.inMemoryNoIndex'))
       return
     }
-    state.rebuildStarting.value = true
-    state.rebuildError.value = ''
+    memoryRebuildStarting.value = true
+    memoryRebuildError.value = ''
     try {
       if (!(await deps.flushPendingSave()) || deps.isUnmounted()) return
       const backend = deps.getBackend()
       if (!(await waitForMemoryBackend(backend))) {
-        state.rebuildError.value = t('settingsPanel.message.memoryBackendSwitching')
+        memoryRebuildError.value = t('settingsPanel.message.memoryBackendSwitching')
         return
       }
-      const result = await deps.executeRebuild()
+      const result = await rebuildRequest.execute(() => memoryClient.rebuildIndex())
       if (deps.isUnmounted()) return
       if (!result) {
-        state.rebuildError.value = deps.getRebuildRequestError() || t('settings.messages.memoryRebuildFailed')
+        memoryRebuildError.value = rebuildRequest.error || t('settings.messages.memoryRebuildFailed')
         return
       }
       pollStartedAt = Date.now()
       applyMemoryRebuildJob(result.job)
     } catch (error) {
-      if (!deps.isUnmounted()) state.rebuildError.value = deps.describeFailure(error, t('settings.messages.memoryRebuildFailed'))
+      if (!deps.isUnmounted()) memoryRebuildError.value = describeFailure(error, t('settings.messages.memoryRebuildFailed'))
     } finally {
-      state.rebuildStarting.value = false
+      memoryRebuildStarting.value = false
     }
   }
 
   return {
+    memoryIndexStatus,
+    memoryIndexStatusLoading,
+    memoryIndexStatusError,
+    memoryRebuildJob,
+    memoryRebuildError,
+    memoryRebuildCancelling,
+    memoryRebuildRefreshing,
     memoryIndexWorking,
     refreshMemoryIndexStatus,
     stopMemoryRebuildPolling,
