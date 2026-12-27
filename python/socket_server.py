@@ -12,7 +12,6 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,12 +23,11 @@ from modules.agent import (
 from modules.agent.agent_trace_store import AgentTraceStore
 from modules.agent.context import (
     AgentPipelineResult,
-    AgentRequestContext,
 )
 from modules.agent.mcp_manager import MCPManager
 from modules.agent.pipeline import AgentPipeline
 from modules.agent.policy_engine import PolicyEngine
-from modules.agent.schedule_store import ScheduledTask, ScheduleStore
+from modules.agent.schedule_store import ScheduleStore
 from modules.agent.scheduler import AgentScheduler
 from modules.agent.step_executor import StepExecutor
 from modules.agent.tool_executor import ToolExecutor
@@ -47,10 +45,10 @@ from socket_events import (
     LLMEvents,
     LLMFinalData,
     PetEvents,
-    SystemEvents,
     TTSEvents,
 )
 from socket_server_avatar import SocketAvatarCommandBuilder
+from socket_server_facade import SocketServerFacadeMixin
 from socket_server_desktop_actions import (
     desktop_action_status,
     disable_desktop_actions,
@@ -75,22 +73,18 @@ from socket_server_payloads import (
     _agent_result_payload,
     _as_int,
     _as_text,
-    _event_payload,
     _optional_int,
     _proactive_session_id,
 )
 from socket_server_persistence import ChatPersistenceError
 from socket_server_plugin_runtime import SocketPluginRuntimeMixin
-from socket_server_proactive import dispatch_plugin_proactive_message
 from socket_server_runtime_context import (
     SocketRuntimeContext,
     SocketRuntimeContextMixin,
 )
 from socket_server_bootstrap import BootstrapDependencies, bootstrap_socket_runtime
-from socket_server_schedule import build_schedule_context
 from socket_server_security import _parse_socket_allowed_origins
 from socket_server_transport import JsonDict, SocketIOAsyncServer, socketio
-from socket_server_tts import forward_tts_message, schedule_tts_for_generation
 from socket_server_turns import SocketTurnLifecycleMixin, build_turn_commit_fields
 from socket_server_visual import VisualContextMixin
 from socket_server_voice import (
@@ -112,6 +106,7 @@ class DesktopPetSocketServer(
     SocketDesktopControlMixin,
     SocketRuntimeContextMixin,
     SocketTaskErrorReportingMixin,
+    SocketServerFacadeMixin,
 ):
     """
     Socket.IO 服务器
@@ -238,10 +233,6 @@ class DesktopPetSocketServer(
             capability_revision=capability_revision,
         )
 
-    async def _emit_latency(self, target_sid: str, snapshot: Mapping[str, object]) -> None:
-        self.experience_metrics.record_latency(snapshot)
-        await self.sio.emit(SystemEvents.LATENCY, dict(snapshot), to=target_sid)
-
     def _schedule_voice_turn_preparation(self) -> None:
         schedule_voice_turn_preparation(
             self.llm_client,
@@ -249,77 +240,4 @@ class DesktopPetSocketServer(
             self._voice_prepare_tasks,
         )
 
-    # ─── 注入外部依赖 ─────────────────────────
-
-    def inject_services(
-        self,
-        llm_client: LLMClient | None = None,
-        vision_llm_client: LLMClient | None = None,
-        tts_client: TTSClient | None = None,
-        asr_manager: ASRManager | None = None,
-        svc_client: SVCClient | None = None,
-        generation_mgr: GenerationManager | None = None,
-        ocr_client: OCRClient | None = None,
-    ) -> None:
-        """在 FastAPI lifespan 启动后注入已初始化的服务"""
-        self.llm_client = llm_client
-        self.vision_llm_client = vision_llm_client
-        self.tts_client = tts_client
-        self.asr_manager = asr_manager
-        self.svc_client = svc_client
-        self.generation_mgr = generation_mgr
-        self.ocr_client = ocr_client
-        logger.info("Services injected into SocketIO server")
-
-    def _resolve_target_sid(self, preferred_sid: str | None = None) -> str | None:
-        if preferred_sid and preferred_sid in self.sessions:
-            return preferred_sid
-        return next(iter(self.sessions.keys()), None)
-
-    async def _dispatch_plugin_proactive_message(
-        self,
-        *,
-        plugin_id: str,
-        message: str,
-        session_id: str = "plugin-proactive",
-        sid: str | None = None,
-        pet_control_context: JsonDict | None = None,
-        source: str | None = None,
-        metadata: JsonDict | None = None,
-    ) -> JsonDict:
-        return await dispatch_plugin_proactive_message(
-            self,
-            plugin_id=plugin_id,
-            message=message,
-            session_id=session_id,
-            sid=sid,
-            pet_control_context=pet_control_context,
-            source=source,
-            metadata=metadata,
-        )
-
-    def _build_schedule_context(self, task: ScheduledTask) -> AgentRequestContext:
-        return build_schedule_context(self, task)
-
-    async def _forward_tts_message(self, target_sid: str, session_id: str, msg: JsonDict) -> None:
-        await forward_tts_message(self, target_sid, session_id, msg)
-
-    async def _run_tts_for_generation(self, gen_session_id: str, target_sid: str) -> None:
-        await schedule_tts_for_generation(self, gen_session_id, target_sid)
-
     # ─── 事件处理器注册 ────────────────────────
-
-
-    # ─── 公共方法 ──────────────────────────────
-
-    async def emit_to_all(self, event: str, data: object) -> None:
-        """向所有客户端广播"""
-        await self.sio.emit(event, _event_payload(data))
-
-    async def emit_to(self, sid: str, event: str, data: object) -> None:
-        """向指定客户端发送"""
-        await self.sio.emit(event, _event_payload(data), to=sid)
-
-    @property
-    def connected_count(self) -> int:
-        return len(self.sessions)
