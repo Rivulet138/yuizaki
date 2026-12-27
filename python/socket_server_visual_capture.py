@@ -27,7 +27,7 @@ class SocketVisualCaptureMixin:
         if frame is None:
             return None
         received_at = _as_float(frame.get("received_at"), 0.0)
-        if received_at and time.time() - received_at > _VISUAL_CONTEXT_TTL_SECONDS:
+        if received_at and time.time() - received_at > VISUAL_CONTEXT_TTL_SECONDS:
             self._complete_visual_job(frame, status='cancelled', phase='discarded', reason='frame_expired')
             self._latest_visual_frames.pop(sid, None)
             return None
@@ -154,7 +154,7 @@ class SocketVisualCaptureMixin:
             "generation_id": request.generation_id,
             "interruption_epoch": request.interruption_epoch,
             "captured_at": captured_at,
-            "expires_at": captured_at + _VISUAL_CONTEXT_TTL_SECONDS,
+            "expires_at": captured_at + VISUAL_CONTEXT_TTL_SECONDS,
             "payload": frame,
             "provenance": {
                 "capture_source": "desktop_host",

@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from modules.agent import PerceptionProviderSpec, PerceptionRequest
 from modules.agent.context import AgentRequestContext
