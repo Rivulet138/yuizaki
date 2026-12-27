@@ -14,7 +14,6 @@ import hmac
 import json
 import logging
 import os
-import queue
 import secrets
 import sys
 import threading
@@ -22,11 +21,12 @@ import time
 import weakref
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any, Literal
 
 from .desktop_action_adapters import (
-    MAX_LABEL_LENGTH,
+    MAX_LABEL_LENGTH as MAX_LABEL_LENGTH,  # noqa: PLC0414 - preserve the public adapter export
+)
+from .desktop_action_adapters import (
     MAX_WINDOWS,
     DesktopActionAdapter,
     DesktopActionError,
@@ -38,9 +38,18 @@ from .desktop_action_adapters import (
     X11DesktopActionAdapter,
     _bounded_label,
 )
+from .desktop_action_driver import run_native_driver
+from .desktop_action_scope import (
+    DesktopActionScope,
+    _AppGrant,
+    _HostDiscovery,
+    _opaque,
+    _TargetLease,
+    _validated_scope,
+)
+from .desktop_action_tools import register_desktop_tools
 from .permission_receipt import PermissionReceipt, redact_permission_parameters
-from .tool_registry import ToolDefinition, ToolRegistry, _verify_execution_permit
-from .tool_result import ToolResultEnvelope
+from .tool_registry import ToolRegistry, _verify_execution_permit
 
 
 def create_system_desktop_adapter() -> DesktopActionAdapter:
@@ -99,86 +108,6 @@ MAX_ACTIVE_APP_GRANTS = 512
 MAX_USED_PERMITS = 2048
 DESKTOP_ACTION_SCHEMA_VERSION = "yuizaki.desktop-action.v2"
 activity_logger = logging.getLogger("yuizaki.activity")
-
-
-def _opaque(value: object, field_name: str) -> str:
-    if not isinstance(value, str):
-        raise DesktopActionError("DA_INVALID_SCOPE", f"{field_name} must be an opaque string")
-    clean = value.strip()
-    if not clean or len(clean) > 256 or any(ord(char) < 32 for char in clean):
-        raise DesktopActionError("DA_INVALID_SCOPE", f"{field_name} is invalid")
-    return clean
-
-
-@dataclass(frozen=True)
-class DesktopActionScope:
-    workspace_id: str
-    session_id: str
-    turn_id: str
-    request_id: str
-    generation_id: str
-    interruption_epoch: int
-
-    def to_dict(self) -> dict[str, str | int]:
-        return {
-            "workspace_id": self.workspace_id,
-            "session_id": self.session_id,
-            "turn_id": self.turn_id,
-            "request_id": self.request_id,
-            "generation_id": self.generation_id,
-            "interruption_epoch": self.interruption_epoch,
-        }
-
-
-_SCOPE_FIELDS = (
-    "workspace_id", "session_id", "turn_id", "request_id",
-    "generation_id",
-)
-
-
-def _validated_scope(scope: DesktopActionScope) -> DesktopActionScope:
-    values = scope.to_dict()
-    epoch = values.get("interruption_epoch")
-    if isinstance(epoch, bool) or not isinstance(epoch, int) or epoch < 0:
-        raise DesktopActionError("DA_INVALID_SCOPE", "interruption_epoch must be non-negative")
-    return DesktopActionScope(
-        **{field_name: _opaque(values.get(field_name), field_name) for field_name in _SCOPE_FIELDS},
-        interruption_epoch=epoch,
-    )
-
-
-@dataclass
-class _TargetLease:
-    target: NativeWindowTarget
-    scope: DesktopActionScope
-    expires_at: float
-    feature_revision: int
-    stop_epoch: int
-    revocation_generation: int
-    app_scope_id: str
-    window_scope_id: str
-    app_grant_id: str
-    app_grant_revision: int
-    allowed_actions: frozenset[str]
-    revoked: bool = False
-
-
-@dataclass
-class _AppGrant:
-    grant_id: str
-    app_scope_id: str
-    allowed_actions: frozenset[str]
-    expires_at: float
-    feature_revision: int
-    revision: int
-    revoked: bool = False
-
-
-@dataclass
-class _HostDiscovery:
-    revision: int
-    expires_at: float
-    app_scope_ids: frozenset[str]
 
 
 class DesktopActionController:
@@ -626,20 +555,6 @@ class DesktopActionController:
                 and action in grant.allowed_actions
             )
 
-    @staticmethod
-    def _normalize_adapter_error(value: object) -> DesktopActionError:
-        if isinstance(value, DesktopActionError):
-            return DesktopActionError(
-                value.code,
-                "native desktop operation was rejected",
-                category=value.category or "adapter_rejection",
-            )
-        return DesktopActionError(
-            "DA_ADAPTER_FAILURE",
-            "native desktop adapter failed",
-            category="adapter_error",
-        )
-
     def _latch_outcome_unknown(self) -> None:
         with self._lock:
             self._enabled = False
@@ -656,45 +571,14 @@ class DesktopActionController:
         fence: DesktopActionStopFence,
         effect_possible: bool,
     ) -> object:
-        """Run one complete driver transaction on the serialized host lane."""
-        results: queue.Queue[tuple[bool, object]] = queue.Queue(maxsize=1)
-
-        def run() -> None:
-            try:
-                with self._driver_lock:
-                    fence.raise_if_stopped()
-                    value = callback()
-                    fence.raise_if_stopped()
-                results.put((True, value), block=False)
-            except Exception as exc:  # noqa: BLE001 - adapter boundary normalizes all failures
-                try:
-                    results.put((False, exc), block=False)
-                except queue.Full:
-                    pass
-
-        thread = threading.Thread(target=run, name="desktop-native-driver", daemon=True)
-        thread.start()
-        deadline = time.monotonic() + self._action_timeout_seconds
-        while thread.is_alive():
-            fence.raise_if_stopped()
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                if effect_possible:
-                    self._latch_outcome_unknown()
-                    raise DesktopActionError(
-                        "DA_OUTCOME_UNKNOWN",
-                        "desktop action timed out after a possible native effect",
-                    )
-                raise DesktopActionError("DA_ACTION_TIMEOUT", "desktop discovery timed out")
-            thread.join(min(0.02, remaining))
-        fence.raise_if_stopped()
-        try:
-            succeeded, value = results.get_nowait()
-        except queue.Empty as exc:
-            raise DesktopActionError("DA_ADAPTER_FAILURE", "native driver returned no result") from exc
-        if not succeeded:
-            raise self._normalize_adapter_error(value)
-        return value
+        return run_native_driver(
+            callback,
+            fence=fence,
+            effect_possible=effect_possible,
+            driver_lock=self._driver_lock,
+            timeout_seconds=self._action_timeout_seconds,
+            latch_outcome_unknown=self._latch_outcome_unknown,
+        )
 
     def _prune_leases_locked(self) -> None:
         now = self._clock()
@@ -989,56 +873,6 @@ class DesktopActionController:
         }
 
 
-def _result(tool_name: str, callback: Callable[[], dict[str, Any]]) -> ToolResultEnvelope:
-    try:
-        value = callback()
-        return ToolResultEnvelope(
-            success=True,
-            content=json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")),
-            source="builtin",
-            tool_name=tool_name,
-            data=value,
-        )
-    except DesktopActionError as exc:
-        data: dict[str, Any] = {"code": exc.code}
-        if exc.category:
-            data["failure_category"] = exc.category
-        return ToolResultEnvelope(
-            success=False, content="", source="builtin", tool_name=tool_name,
-            data=data, error=f"{exc.code}: {exc}",
-            outcome="unknown_effect" if exc.code == "DA_OUTCOME_UNKNOWN" else "known_failure",
-            retryable=False if exc.code == "DA_OUTCOME_UNKNOWN" else None,
-        )
-
-
-def _closed_handler(tool_name: str) -> ToolResultEnvelope:
-    return _result(tool_name, lambda: (_ for _ in ()).throw(
-        DesktopActionError("DA_HOST_BINDING_REQUIRED", "direct desktop handlers are disabled")
-    ))
-
-
-def _target_schema(*, with_preview: bool = False) -> dict[str, Any]:
-    properties: dict[str, Any] = {
-        "target_lease": {"type": "string", "minLength": 16, "maxLength": 128},
-    }
-    required = ["target_lease"]
-    if with_preview:
-        properties["preview_digest"] = {"type": "string", "pattern": "^[a-f0-9]{64}$"}
-        properties["confirmation_summary"] = {
-            "type": "object",
-            "properties": {
-                "action": {"enum": ["focus", "request_close"]},
-                "application": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_LENGTH},
-                "window_title": {"type": "string", "minLength": 1, "maxLength": MAX_LABEL_LENGTH},
-            },
-            "required": ["action", "application", "window_title"],
-            "additionalProperties": False,
-        }
-        required.append("preview_digest")
-        required.append("confirmation_summary")
-    return {"type": "object", "properties": properties, "required": required, "additionalProperties": False}
-
-
 def register_desktop_action_tools(
     registry: ToolRegistry,
     *,
@@ -1046,83 +880,4 @@ def register_desktop_action_tools(
     controller: DesktopActionController | None = None,
 ) -> DesktopActionAdapter:
     """Register scoped desktop tools; return the adapter for legacy runtime callers."""
-    resolved = controller or DesktopActionController(adapter=adapter)
-
-    registry.register(ToolDefinition(
-        name="desktop.list_windows",
-        description="List visible desktop windows as short-lived opaque target leases.",
-        source="builtin",
-        parameters={"type": "object", "properties": {}, "additionalProperties": False},
-        handler=lambda _args: _closed_handler("desktop.list_windows"),
-        context_handler=lambda _args, ctx, _receipt, _permit: _result(
-            "desktop.list_windows", lambda: resolved.list_targets(ctx)
-        ),
-        effect_kind="read",
-        risk_level="safe",
-        tags=["desktop", "window", "discovery", "lease"],
-        scopes=["desktop:read"],
-    ), availability_check=resolved.is_available)
-    registry.register(ToolDefinition(
-        name="desktop.preview_action",
-        description="Create a pure digest-bound preview for focus or graceful close.",
-        source="builtin",
-        parameters={
-            "type": "object",
-            "properties": {
-                "target_lease": {"type": "string", "minLength": 16, "maxLength": 128},
-                "action": {"enum": ["focus", "request_close"]},
-            },
-            "required": ["target_lease", "action"],
-            "additionalProperties": False,
-        },
-        handler=lambda _args: _closed_handler("desktop.preview_action"),
-        context_handler=lambda args, ctx, _receipt, _permit: _result(
-            "desktop.preview_action",
-            lambda: resolved.preview(ctx, target_lease=args.get("target_lease"), action=args.get("action")),
-        ),
-        effect_kind="read",
-        risk_level="safe",
-        tags=["desktop", "window", "preview", "dry-run"],
-        scopes=["desktop:preview"],
-    ), availability_check=resolved.is_available)
-
-    def register_live(tool_name: str, action: Literal["focus", "request_close"], *, close: bool) -> None:
-        registry.register(ToolDefinition(
-            name=tool_name,
-            description=(
-                "Request a graceful application close for one previewed target lease."
-                if close else "Focus one previewed target lease after explicit application permission."
-            ),
-            source="builtin",
-                parameters=_target_schema(with_preview=True),
-            handler=lambda _args: _closed_handler(tool_name),
-            context_handler=lambda args, ctx, receipt, permit: _result(
-                tool_name,
-                lambda: resolved.perform(
-                    ctx,
-                    tool_name=tool_name,
-                    target_lease=args.get("target_lease"),
-                    action=action,
-                    preview_digest=args.get("preview_digest"),
-                    confirmation_summary=args.get("confirmation_summary"),
-                    permission_receipt=receipt,
-                    tool_args=args,
-                    execution_permit=permit,
-                ),
-            ),
-            effect_kind="write",
-            execution_permit_claims=lambda args, ctx: resolved._permit_claims(
-                ctx, action, args.get("target_lease")
-            ),
-            require_confirm=True,
-            risk_level="high" if close else "low",
-            tags=["desktop", "window", "side-effect", "close" if close else "focus"],
-            scopes=["desktop:close" if close else "desktop:focus"],
-            allow_remembered_decision=False,
-        ), availability_check=resolved.is_available)
-
-    register_live("desktop.focus_window", "focus", close=False)
-    register_live("desktop.request_close", "request_close", close=True)
-    # Compatibility alias retains the exact same lease/preview/permit contract.
-    register_live("desktop.close_window", "request_close", close=True)
-    return resolved.adapter
+    return register_desktop_tools(registry, controller or DesktopActionController(adapter=adapter))
