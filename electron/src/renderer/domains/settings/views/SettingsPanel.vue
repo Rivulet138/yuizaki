@@ -190,122 +190,14 @@
                       @update="applyLlmVisionPatch"
                     />
 
-                    <div class="inference-title-row"><div class="subsection-title">{{ t('settings.llm.sectionSampling') }}</div><el-button size="small" plain @click="applyRecommendedLlmSettings">{{ t('settings.llm.applyRecommended') }}</el-button></div>
-                    <div class="inference-layout">
-                      <section v-if="llmGenerationCapabilities.parameters.temperature || llmGenerationCapabilities.parameters.top_p" class="inference-group">
-                        <h3 class="inference-group-title">{{ t('settings.llm.sectionGeneration') }}</h3>
-                        <div class="inference-fields">
-                          <div v-if="llmGenerationCapabilities.parameters.temperature" class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.temperatureName') }}</span>
-                              <output>{{ llmParameterValue('temperature').toFixed(2) }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-slider v-if="llmGenerationCapabilities.parameters.temperature!.min < llmGenerationCapabilities.parameters.temperature!.max" :model-value="llmParameterValue('temperature')" @update:model-value="updateLlmParameter('temperature', $event)" :min="llmGenerationCapabilities.parameters.temperature?.min" :max="llmGenerationCapabilities.parameters.temperature?.max" :step="0.1" :aria-label="t('settings.llm.temperatureName')" @change="saveLlmField('temperature', $event)" />
-                            </el-form-item>
-                          </div>
-                          <div v-if="llmGenerationCapabilities.parameters.top_p" class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.topPName') }}</span>
-                              <output>{{ llmParameterValue('top_p').toFixed(2) }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-slider v-if="llmGenerationCapabilities.parameters.top_p!.min < llmGenerationCapabilities.parameters.top_p!.max" :model-value="llmParameterValue('top_p')" @update:model-value="updateLlmParameter('top_p', $event)" :min="llmGenerationCapabilities.parameters.top_p?.min" :max="llmGenerationCapabilities.parameters.top_p?.max" :step="0.05" :aria-label="t('settings.llm.topPName')" @change="saveLlmField('top_p', $event)" />
-                            </el-form-item>
-                          </div>
-                        </div>
-                      </section>
-
-                      <section v-if="llmGenerationCapabilities.parameters.min_p || llmGenerationCapabilities.parameters.top_k" class="inference-group">
-                        <h3 class="inference-group-title">{{ t('settings.llm.sectionFiltering') }}</h3>
-                        <div class="inference-fields">
-                          <div v-if="llmGenerationCapabilities.parameters.min_p" class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.minPName') }}</span>
-                              <output>{{ llmParameterValue('min_p').toFixed(2) }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-slider v-if="llmGenerationCapabilities.parameters.min_p!.min < llmGenerationCapabilities.parameters.min_p!.max" :model-value="llmParameterValue('min_p')" @update:model-value="updateLlmParameter('min_p', $event)" :min="llmGenerationCapabilities.parameters.min_p?.min" :max="llmGenerationCapabilities.parameters.min_p?.max" :step="0.01" :aria-label="t('settings.llm.minPName')" @change="saveLlmField('min_p', $event)" />
-                            </el-form-item>
-                          </div>
-                          <div v-if="llmGenerationCapabilities.parameters.top_k" class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.topKName') }}</span>
-                              <output>{{ llmParameterValue('top_k') }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-input-number :model-value="llmParameterValue('top_k')" @update:model-value="updateLlmParameter('top_k', $event)" class="inference-number" :min="0" :max="llmGenerationCapabilities.parameters.top_k?.max" :step="1" controls-position="right" :aria-label="t('settings.llm.topKName')" @change="saveLlmField('top_k', $event)" />
-                            </el-form-item>
-                          </div>
-                        </div>
-                      </section>
-
-                      <section v-if="llmGenerationCapabilities.parameters.frequency_penalty || llmGenerationCapabilities.parameters.presence_penalty || llmGenerationCapabilities.parameters.repetition_penalty" class="inference-group inference-group-repetition">
-                        <h3 class="inference-group-title">{{ t('settings.llm.sectionRepetition') }}</h3>
-                        <div class="inference-fields">
-                          <div v-if="llmGenerationCapabilities.parameters.frequency_penalty" class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.frequencyPenaltyName') }}</span>
-                              <output>{{ llmParameterValue('frequency_penalty').toFixed(2) }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-slider v-if="llmGenerationCapabilities.parameters.frequency_penalty!.min < llmGenerationCapabilities.parameters.frequency_penalty!.max" :model-value="llmParameterValue('frequency_penalty')" @update:model-value="updateLlmParameter('frequency_penalty', $event)" :min="llmGenerationCapabilities.parameters.frequency_penalty?.min" :max="llmGenerationCapabilities.parameters.frequency_penalty?.max" :step="0.05" :aria-label="t('settings.llm.frequencyPenaltyName')" @change="saveLlmField('frequency_penalty', $event)" />
-                            </el-form-item>
-                          </div>
-                          <div v-if="llmGenerationCapabilities.parameters.presence_penalty" class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.presencePenaltyName') }}</span>
-                              <output>{{ llmParameterValue('presence_penalty').toFixed(2) }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-slider v-if="llmGenerationCapabilities.parameters.presence_penalty!.min < llmGenerationCapabilities.parameters.presence_penalty!.max" :model-value="llmParameterValue('presence_penalty')" @update:model-value="updateLlmParameter('presence_penalty', $event)" :min="llmGenerationCapabilities.parameters.presence_penalty?.min" :max="llmGenerationCapabilities.parameters.presence_penalty?.max" :step="0.05" :aria-label="t('settings.llm.presencePenaltyName')" @change="saveLlmField('presence_penalty', $event)" />
-                            </el-form-item>
-                          </div>
-                          <div v-if="llmGenerationCapabilities.parameters.repetition_penalty" class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.repetitionPenaltyName') }}</span>
-                              <output>{{ llmParameterValue('repetition_penalty').toFixed(2) }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-slider v-if="llmGenerationCapabilities.parameters.repetition_penalty!.min < llmGenerationCapabilities.parameters.repetition_penalty!.max" :model-value="llmParameterValue('repetition_penalty')" @update:model-value="updateLlmParameter('repetition_penalty', $event)" :min="llmGenerationCapabilities.parameters.repetition_penalty?.min" :max="llmGenerationCapabilities.parameters.repetition_penalty?.max" :step="0.05" :aria-label="t('settings.llm.repetitionPenaltyName')" @change="saveLlmField('repetition_penalty', $event)" />
-                            </el-form-item>
-                          </div>
-                        </div>
-                      </section>
-
-                      <section class="inference-group inference-group-limits">
-                        <h3 class="inference-group-title">{{ t('settings.llm.sectionLimits') }}</h3>
-                        <div class="inference-fields">
-                          <div class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.contextTokensName') }}</span>
-                              <output>{{ form.llm.context_max_tokens }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-input-number v-model="form.llm.context_max_tokens" class="inference-number" :min="1000" :max="2000000" :step="1000" controls-position="right" :aria-label="t('settings.llm.contextTokensName')" @change="saveLlmField('context_max_tokens', $event)" />
-                            </el-form-item>
-                          </div>
-                          <div class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.maxOutputTokensName') }}</span>
-                              <output>{{ form.llm.default_max_output_tokens }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-input-number v-model="form.llm.default_max_output_tokens" class="inference-number" :min="256" :max="128000" :step="256" controls-position="right" :aria-label="t('settings.llm.maxOutputTokensName')" @change="saveLlmField('default_max_output_tokens', $event)" />
-                            </el-form-item>
-                          </div>
-                          <div class="inference-field">
-                            <div class="inference-field-head">
-                              <span>{{ t('settings.llm.timeoutName') }}</span>
-                              <output>{{ form.llm.timeout }}</output>
-                            </div>
-                            <el-form-item>
-                              <el-input-number v-model="form.llm.timeout" class="inference-number" :min="10" :max="300" controls-position="right" :aria-label="t('settings.llm.timeoutName')" @change="saveLlmField('timeout', $event)" />
-                            </el-form-item>
-                          </div>
-                        </div>
-                      </section>
-                    </div>
+                    <SettingsLlmGenerationSection
+                      :model-value="form.llm"
+                      :generation-capabilities="llmGenerationCapabilities"
+                      @update-parameter="updateLlmParameter"
+                      @update-limit="updateLlmLimit"
+                      @save-field="saveLlmField"
+                      @apply-recommended="applyRecommendedLlmSettings"
+                    />
                   </div>
                 </div>
               </el-form>
@@ -599,6 +491,7 @@ import SettingsTtsForm from '../components/SettingsTtsForm.vue'
 import SettingsTtsRuntimeDetails from '../components/SettingsTtsRuntimeDetails.vue'
 import SettingsAccessSection from '../components/SettingsAccessSection.vue'
 import SettingsLlmVisionSection from '../components/SettingsLlmVisionSection.vue'
+import SettingsLlmGenerationSection from '../components/SettingsLlmGenerationSection.vue'
 import SettingsMemorySection, { type MemorySettings } from '../components/SettingsMemorySection.vue'
 import SettingsSummarySection, { type SummarySettings } from '../components/SettingsSummarySection.vue'
 import SettingsSvcSection, { type SvcSettings } from '../components/SettingsSvcSection.vue'
@@ -614,6 +507,7 @@ import { formatStorageBytes, storageCategoryLabel } from '../resourcePresentatio
 import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
 import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
+import type { LlmGenerationForm } from '../llmGenerationSettings'
 import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
 import { buildSettingsSavePresentation } from '../settingsSavePresentation'
 import { buildLlmModelSelectOptions, buildLlmRuntimePresentation, getLlmModelStatusLabel } from '../llmRuntimePresentation'
@@ -904,6 +798,14 @@ const llmParameterValue = (parameter: Parameters<typeof readLlmGenerationParamet
 )
 const updateLlmParameter = (parameter: Parameters<typeof updateLlmGenerationParameter>[1], value: unknown) => {
   updateLlmGenerationParameter(form.llm, parameter, value)
+}
+const updateLlmLimit = (
+  field: 'context_max_tokens' | 'default_max_output_tokens' | 'timeout',
+  value: unknown,
+) => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return
+  const generationForm: LlmGenerationForm = form.llm
+  generationForm[field] = value
 }
 
 const llmProfiles = reactive<LlmProfiles>({})

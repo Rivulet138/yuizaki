@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, onMounted, onActivated, onDeactivated, onBeforeUnmount, onUnmounted, type EffectScope } from 'vue'
 import SettingsPanel from './SettingsPanel.vue'
+import SettingsLlmGenerationSection from '../components/SettingsLlmGenerationSection.vue'
 import { settingsClient } from '@/api/clients/settings-client'
 import { resourceClient } from '@/api/clients/resource-client'
 import { memoryClient } from '@/api/clients/memory-client'
@@ -815,14 +816,19 @@ it('keeps old service readiness separate from a pending or failed target', () =>
 
 
 describe('LLM generation capabilities', () => {
+  const generationSection = () => (SettingsLlmGenerationSection as any).setup({
+    get modelValue() { return state.form.llm },
+    get generationCapabilities() { return state.llmGenerationCapabilities.value },
+  }, { expose: vi.fn(), emit: vi.fn() })
+
   it('displays provider bounds without overwriting a saved profile value', () => {
     state.llmProviderPreset.value = 'claude'
     state.form.llm.model = 'claude-3-5-sonnet'
     state.form.llm.temperature = 1.8
-    expect(state.llmParameterValue('temperature')).toBe(1)
+    expect(generationSection().parameterValue('temperature')).toBe(1)
     expect(state.form.llm.temperature).toBe(1.8)
     state.updateLlmParameter('temperature', 0.6)
-    expect(state.llmParameterValue('temperature')).toBe(0.6)
+    expect(generationSection().parameterValue('temperature')).toBe(0.6)
     state.updateLlmParameter('temperature', null)
     expect(state.form.llm.temperature).toBe(0.6)
   })
@@ -838,14 +844,22 @@ describe('LLM generation capabilities', () => {
     expect(state.form.llm.min_p).toBe(0.2)
     state.form.llm.model = 'gpt-4o'
     expect(state.llmGenerationCapabilities.value.parameters.temperature).toBeDefined()
-    expect(state.llmParameterValue('temperature')).toBe(0.7)
+    expect(generationSection().parameterValue('temperature')).toBe(0.7)
+  })
+
+  it('updates token limits before saving and ignores non-numeric updates', () => {
+    state.updateLlmLimit('context_max_tokens', 32000)
+    expect(state.form.llm.context_max_tokens).toBe(32000)
+    state.updateLlmLimit('context_max_tokens', undefined)
+    state.updateLlmLimit('context_max_tokens', Number.NaN)
+    expect(state.form.llm.context_max_tokens).toBe(32000)
   })
 
   it('keeps zero as the default top-k rather than enabling a one-token candidate pool', () => {
     state.llmProviderPreset.value = 'gemini'
     state.form.llm.model = 'gemini-2.5-flash'
     state.form.llm.top_k = 0
-    expect(state.llmParameterValue('top_k')).toBe(0)
+    expect(generationSection().parameterValue('top_k')).toBe(0)
     state.applyRecommendedLlmSettings()
     expect(state.form.llm.top_k).toBe(0)
   })
