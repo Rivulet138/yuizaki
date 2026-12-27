@@ -8,7 +8,7 @@ Start Yuizaki from source. Verify text chat first, then enable voice, vision, Qd
 
 - Windows 10/11 x64 或 x86_64 Linux 图形桌面 / Windows 10/11 x64 or x86_64 Linux desktop
 - Python 3.11–3.14（core 优先 3.14；full/Genie TTS 使用 3.11–3.13） / Python 3.11–3.14 for core, preferably 3.14; Python 3.11–3.13 for full/Genie TTS
-- Node.js `^22.22.0 || >=24.11.0`、npm / Node.js `^22.22.0 || >=24.11.0` and npm
+- Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`、npm / Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` and npm
 - Go 1.27+（构建 Launcher / for launcher builds）
 
 Launcher 会创建并管理 `python/.venv`，创建时优先选择当前安装配置支持的较新 Python。Genie TTS 固定依赖的 ONNX Runtime 1.22.1 尚无 Python 3.14 wheel，因此 `full` 使用 Python 3.11–3.13。

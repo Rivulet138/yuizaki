@@ -179,6 +179,13 @@ explicit npm alias; Vue and ESLint retain TypeScript 6's compiler API.
 See `docs/DEPENDENCY_INTEGRATION_2026-11-03.md` for compatibility validation
 and the remaining unrelated lint/type baselines.
 
+The 2026-12-27 refresh moves Electron's build dependency chain to tar 8,
+including node-gyp 13.2, and updates the glob, minimatch, and semver pins.
+The current supported Node.js range is `^22.22.2 || ^24.15.0 || >=26.0.0`.
+Remove the build-tool overrides when stable upstream versions resolve these
+dependencies themselves. The unreleased Pillow fix is tracked in [#100](https://github.com/Rivulet138/yuizaki/issues/100);
+the corresponding Dependabot alerts remain open.
+
 ## Issue reporting
 
 Include the commit, OS, runtime versions, launcher flags, and a redacted log. Never include API keys, backend tokens, personal chat history, or captured screens. Report security-sensitive issues privately to the maintainers.
