@@ -1,3 +1,4 @@
+import type { t as translate } from '@/i18n'
 import type { Ref } from 'vue'
 import { settingsClient, type SettingsMutationResponse, type SettingsResponse } from '@/api/clients/settings-client'
 import { describeFailure } from '@/shared/errors/describe-error'
@@ -32,7 +33,7 @@ interface SettingsKeyOperationDependencies<TDraft> {
   setSensitiveDeleting: (key: string, deleting: boolean) => void
   stripPatchPath: (patch: SettingsPatch | null, fieldPath: string) => SettingsPatch | null
   publishCredentialDeletion: (key: string) => void
-  translate: (key: string, params?: Record<string, unknown>) => string
+  translate: typeof translate
   confirmDelete: (key: string) => Promise<void>
   notifySuccess: (message: string) => void
 }

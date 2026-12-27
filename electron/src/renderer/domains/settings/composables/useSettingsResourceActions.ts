@@ -1,3 +1,4 @@
+import type { t as translate } from '@/i18n'
 import type { ComputedRef, Ref } from 'vue'
 import type {
   ManagedModelResourceId,
@@ -42,7 +43,7 @@ interface ResourceActionDependencies {
   syncProgressPolling: () => void
   settleCancellation: () => void
   loadResourceStatus: () => Promise<void>
-  translate: (key: string, params?: Record<string, unknown>) => string
+  translate: typeof translate
   notify: {
     warning: (message: string) => void
     info: (message: string) => void

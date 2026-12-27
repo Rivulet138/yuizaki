@@ -1,3 +1,4 @@
+import type { t as translate } from '@/i18n'
 import { computed, type Ref } from 'vue'
 import { memoryClient, type MemoryIndexRebuildJob, type MemoryIndexStatus } from '@/api/clients/memory-client'
 import { describeFailure } from '@/shared/errors/describe-error'
@@ -20,8 +21,8 @@ interface MemoryIndexRebuildDependencies {
   getBackend: () => string
   flushPendingSave: () => Promise<boolean>
   executeRebuild: () => Promise<{ job: MemoryIndexRebuildJob } | null>
-  getRebuildRequestError: () => string
-  translate: (key: string, params?: Record<string, unknown>) => string
+  getRebuildRequestError: () => string | null
+  translate: typeof translate
   notifySuccess: (message: string) => void
   notifyWarning: (message: string) => void
   describeFailure: typeof describeFailure
