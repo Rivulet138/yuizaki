@@ -9,6 +9,7 @@ import { useStreamControls } from "../composables/useStreamControls";
 import { useObsPanelState } from "../composables/useObsPanelState";
 import { useStreamExecution } from "../composables/useStreamExecution";
 import { useToolPanelStreamData } from "./useToolPanelStreamData";
+import { useToolPanelStreamActions } from "./useToolPanelStreamActions";
 import { describeFailure } from "@/shared/errors/describe-error";
 import type {
   StreamActionLookup,
@@ -254,6 +255,17 @@ export function useToolPanelStream(requests: ToolPanelRequests) {
     }
   }
 
+  const { toggleStreamTakeover, probeStream } = useToolPanelStreamActions({
+    state: {
+      streamTakeoverEnabled,
+      loadingStreamTakeover,
+      loadingStreamProbe,
+      streamProbe,
+      streamLoadError,
+      streamSnapshot,
+    },
+    loadStream,
+  });
   const {
     moderationSummary: streamModerationSummary,
     configureObs,
@@ -320,57 +332,6 @@ export function useToolPanelStream(requests: ToolPanelRequests) {
     },
     streamEventId,
   });
-
-  async function toggleStreamTakeover() {
-    loadingStreamTakeover.value = true;
-    try {
-      const result = await systemClient.setStreamTakeover(
-        !streamTakeoverEnabled.value,
-      );
-      if (!result.ok) {
-        ElMessage.warning(result.error || t("tools.stream.takeoverNotUpdated"));
-        return;
-      }
-      streamTakeoverEnabled.value =
-        result.enabled ?? !streamTakeoverEnabled.value;
-      if (result.state && streamSnapshot.value)
-        streamSnapshot.value = {
-          ...streamSnapshot.value,
-          state: result.state,
-          policy: result.policy ?? streamSnapshot.value.policy,
-        };
-      ElMessage.success(
-        streamTakeoverEnabled.value
-          ? t("tools.stream.takeoverEnabledMessage")
-          : t("tools.stream.takeoverDisabledMessage"),
-      );
-    } catch (error) {
-      const message = describeFailure(error, t("tools.log.unknownError"));
-      ElMessage.error(t("tools.stream.takeoverError", { message }));
-    } finally {
-      loadingStreamTakeover.value = false;
-    }
-  }
-
-  async function probeStream() {
-    loadingStreamProbe.value = true;
-    streamLoadError.value = "";
-    try {
-      const result = await systemClient.probeStream();
-      streamProbe.value = result.probe ?? null;
-      if (result.state && streamSnapshot.value)
-        streamSnapshot.value = { ...streamSnapshot.value, state: result.state };
-      await loadStream();
-      if (!result.ok)
-        ElMessage.warning(result.error || t("tools.stream.probeNotPassed"));
-      else ElMessage.success(t("tools.stream.probeDone"));
-    } catch (error) {
-      const message = describeFailure(error, t("tools.log.unknownError"));
-      ElMessage.error(t("tools.stream.probeError", { message }));
-    } finally {
-      loadingStreamProbe.value = false;
-    }
-  }
 
   const {
     previewStream,
