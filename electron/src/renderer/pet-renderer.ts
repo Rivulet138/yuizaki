@@ -1,7 +1,6 @@
 import "pixi.js/unsafe-eval";
 import { t } from "@/i18n";
 import type { Live2DSprite } from "easy-live2d";
-import { Config as Live2DConfig } from "easy-live2d";
 import * as PIXI from "pixi.js";
 import {
 	DEFAULT_PET_CONTROL_STATE,
@@ -44,6 +43,7 @@ import {
 import { applyPetRendererConfig } from "./pet-renderer-config";
 import { loadPetRendererModel } from "./pet-renderer-model-loading";
 import { applyPetRendererTransform } from "./pet-renderer-transform-controller";
+import { initializePetRenderer } from "./pet-renderer-initialization";
 import { disposePetRenderer } from "./pet-renderer-disposal";
 import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
 import { PetRenderCoordinator } from "./pet-render-coordinator";
@@ -57,8 +57,6 @@ import {
 } from "./pet-interaction-utils";
 import {
 	type CompatiblePixiApp,
-	createPixiApp,
-	getPixiCanvas,
 	resolveRendererAsset,
 } from "./pet-renderer-core";
 import {
@@ -352,97 +350,33 @@ class PetRenderer {
 	}
 
 	async init(): Promise<void> {
-		(window as typeof window & { PIXI?: typeof PIXI }).PIXI = PIXI;
-		Live2DConfig.MotionGroupIdle = "Idle";
-		Live2DConfig.MouseFollow = false;
-
-		const initializedApp = await createPixiApp({
-			width: window.innerWidth,
-			height: window.innerHeight,
-			backgroundAlpha: 0,
-			antialias: this.renderCoordinator.budget.antialias,
-			resolution: Math.min(window.devicePixelRatio || 1, this.renderCoordinator.budget.dprCap),
-			autoDensity: true,
-			powerPreference: this.renderCoordinator.budget.powerPreference,
-			eventMode: "none",
-			eventFeatures: {
-				move: false,
-				globalMove: false,
-				click: false,
-				wheel: false,
+		return initializePetRenderer({
+			isDestroyed: () => this.destroyed,
+			getViewportSize: () => this.getViewportSize(),
+			getRenderBudget: () => this.renderCoordinator.budget,
+			getContainer: () => this.container,
+			setApp: (app) => { this.app = app; },
+			setCanvas: (canvas) => { this.canvas = canvas; },
+			initializeRenderCoordinator: (ticker) => this.renderCoordinator.initialize(ticker),
+			createAdjustmentController: () => {
+				this.adjustmentController = new PetAdjustmentController({
+					getInteractMode: () => this.interactMode,
+					getEmbeddedActive: () => this.embeddedActive,
+					completeAdjustment: () => window.live2dApi?.pet.completeAdjustment?.(),
+					cancelAdjustment: () => window.live2dApi?.pet.cancelAdjustment?.(),
+					showNotice: (message) => this.showNotice(message),
+				});
 			},
-		});
-		if (this.destroyed) {
-			initializedApp.destroy(true);
-			return;
-		}
-		this.app = initializedApp;
-		this.renderCoordinator.initialize(this.app.ticker);
-
-		if ("eventMode" in this.app.stage) {
-			(this.app.stage as PIXI.Container & { eventMode?: string }).eventMode =
-				"none";
-		}
-
-		if ("interactiveChildren" in this.app.stage) {
-			(
-				this.app.stage as PIXI.Container & { interactiveChildren?: boolean }
-			).interactiveChildren = false;
-		}
-
-		if (
-			"renderer" in this.app &&
-			this.app.renderer &&
-			"events" in this.app.renderer
-		) {
-			const events = (
-				this.app.renderer as PIXI.Renderer & {
-					events?: {
-						features?: {
-							move?: boolean;
-							globalMove?: boolean;
-							click?: boolean;
-							wheel?: boolean;
-						};
-					};
-				}
-			).events;
-
-			if (events?.features) {
-				events.features.move = false;
-				events.features.globalMove = false;
-				events.features.click = false;
-				events.features.wheel = false;
-			}
-		}
-
-		this.canvas = getPixiCanvas(this.app);
-		this.canvas.style.width = "100%";
-		this.canvas.style.height = "100%";
-		this.canvas.style.touchAction = "none";
-		this.canvas.style.cursor = "default";
-		this.container.appendChild(this.canvas);
-
-		this.adjustmentController = new PetAdjustmentController({
-			getInteractMode: () => this.interactMode,
 			getEmbeddedActive: () => this.embeddedActive,
-			completeAdjustment: () => window.live2dApi?.pet.completeAdjustment?.(),
-			cancelAdjustment: () => window.live2dApi?.pet.cancelAdjustment?.(),
-			showNotice: (message) => this.showNotice(message),
+			setupGlobalListeners: (active) => this.setupGlobalListeners(active),
+			setupModelInteractivity: () => this.setupModelInteractivity(),
+			setupIPCListeners: () => this.setupIPCListeners(),
+			showNotice: (text) => this.showNotice(text),
+			restoringNotice: t("petRenderer.restoringModel"),
+			rendererReady: () => window.live2dApi?.pet.rendererReady(),
+			reportRendererMetrics: (reason) => this.reportRendererMetrics(reason),
 		});
-		this.setupGlobalListeners(this.embeddedActive);
-		this.setupModelInteractivity();
-		this.setupIPCListeners();
-		this.showNotice(t("petRenderer.restoringModel"));
-		// Live2D resolves its ready promise from a render frame. Keep the Pixi
-		// ticker alive while the initial model is loading, even if this window
-		// is still hidden; the visibility policy is restored after load settles.
-		if (this.embeddedActive) this.app.ticker.start();
-		else this.app.ticker.stop();
-		window.live2dApi?.pet.rendererReady();
-		this.reportRendererMetrics("init");
 	}
-
 	async loadModel(modelPath: string, propagateFailure = false): Promise<void> {
 		return loadPetRendererModel(modelPath, propagateFailure, {
 			getApp: () => this.app,
