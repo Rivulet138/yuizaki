@@ -3,7 +3,9 @@ import { RealtimeOutputAudioController } from './realtime-output-audio'
 import { RealtimeServerIdentityState } from './realtime-server-identity-state'
 import { REALTIME_AGENT_TOOL_NAME } from './realtime-agent-protocol'
 import { RealtimeAgentDelegation } from './realtime-agent-delegation'
-import { openRealtimeVoiceConnection, type RealtimeVoiceConnectionIdentity } from './realtime-voice-connection'
+import { RealtimeVoiceConnectionLifecycle } from './realtime-voice-connection-lifecycle'
+import { createComfortObservation, elapsedSinceSpeechEnd } from './realtime-voice-diagnostics'
+import * as turnLifecycle from './realtime-voice-turn'
 
 import type {
   PendingInputCommit,
@@ -16,12 +18,7 @@ import type {
   RealtimeVoiceEventMap,
 } from './realtime-voice-contract'
 import { isRecord, readString } from './realtime-voice-transport'
-import {
-  handleRealtimeServerEvent,
-  REALTIME_COMFORT_SIGNALS,
-  REALTIME_COMFORT_SIGNAL_SOURCES,
-  type RealtimeVoiceServerEventHost,
-} from './realtime-voice-server-events'
+import { handleRealtimeServerEvent } from './realtime-voice-server-events'
 export type {
   RealtimeVoiceStatus,
   RealtimeVoiceScope,
@@ -33,22 +30,11 @@ export type {
 } from './realtime-voice-contract'
 
 const MIN_PUSH_TO_TALK_MS = 120
-// Keep a short tail for provider transcript ordering without adding a full
-// second of dead air after audio has already finished.
-const TRANSCRIPT_GRACE_MS = 600
 const INTERRUPT_ACK_FALLBACK_MS = 250
-const CONTINUOUS_BARGE_IN_CONFIRM_MS = 160
-const DISCONNECT_GRACE_MS = 5_000
-const MAX_REUSABLE_SESSION_MS = 55 * 60 * 1_000
 const MAX_COMPLETED_TOOL_CALL_IDS = 128
-const createTurnId = () => `rt_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
 
 export class RealtimeVoiceSession {
   private status: RealtimeVoiceStatus = 'idle'
-  private peer: RTCPeerConnection | null = null
-  private dataChannel: RTCDataChannel | null = null
-  private mediaStream: MediaStream | null = null
-  private audioElement: HTMLAudioElement | null = null
   private readonly outputAudio = new RealtimeOutputAudioController({
     currentScope: () => this.currentScope(),
     currentOperationEpoch: () => this.operationEpoch,
@@ -56,7 +42,22 @@ export class RealtimeVoiceSession {
     emitPlaybackEnd: () => this.emit('playback-end', {}),
     emitPlaybackRecovery: (payload) => this.emit('playback-recovery', payload),
   })
-  private connectionPromise: Promise<void> | null = null
+  private readonly connection = new RealtimeVoiceConnectionLifecycle({
+    disposeConnection: () => this.disposeConnection(),
+    setStatus: (status) => this.setStatus(status),
+    setConnectionIdentity: (identity) => {
+      this.audioInputDeviceId = identity.audioInputDeviceId
+      this.workspaceId = identity.workspaceId
+      this.sessionId = identity.sessionId
+      this.model = identity.model
+      this.agentModel = identity.agentModel
+    },
+    outputAudio: this.outputAudio,
+    handleServerEvent: (raw) => this.handleServerEvent(raw),
+    setPressStartedAt: (startedAt) => { this.pressStartedAt = startedAt },
+    emitConnect: ({ elapsedMs }) => this.emit('connect', { ...this.currentScope(), elapsedMs }),
+    emitError: (message) => this.emit('error', { message, fatal: true }),
+  })
   private listeners = new Map<keyof RealtimeVoiceEventMap, Set<(payload: never) => void>>()
   private pressStartedAt: number | null = null
   private speechEndedAt: number | null = null
@@ -75,12 +76,10 @@ export class RealtimeVoiceSession {
   private model = ''
   private workspaceId = ''
   private sessionId = ''
-  private connectedAt = 0
-  private disconnectTimer: number | null = null
   private agentModel = ''
   private operationEpoch = 0
-  private currentTurnId = createTurnId()
-  private currentGenerationId = createTurnId()
+  private currentTurnId = turnLifecycle.createTurnId()
+  private currentGenerationId = turnLifecycle.createTurnId()
   private currentRequestId = ''
   private eventSequence = 0
   private currentInterruptionEpoch = 0
@@ -123,11 +122,19 @@ export class RealtimeVoiceSession {
   private agentMcpEnabled = true
   private agentWebSearchEnabled = false
   private voiceMode: 'push-to-talk' | 'continuous' = 'push-to-talk'
-  private vadEagerness: 'low' | 'medium' | 'high' | 'auto' = 'auto'
   private audioInputDeviceId = ''
   private speechStartedAt: number | null = null
   private bargeInCandidateStartedAt: number | null = null
   private bargeInCandidateTimer: number | null = null
+
+  // The provider reducer and turn workflow operate on the same session state.
+  private get turnHost(): turnLifecycle.RealtimeVoiceTurnHost {
+    return this as unknown as turnLifecycle.RealtimeVoiceTurnHost
+  }
+
+  private get audioElement(): HTMLAudioElement | null {
+    return this.connection.audio
+  }
 
   on<K extends keyof RealtimeVoiceEventMap>(
     event: K,
@@ -144,10 +151,7 @@ export class RealtimeVoiceSession {
   }
 
   isConnected(): boolean {
-    return this.dataChannel?.readyState === 'open'
-      && this.peer?.connectionState !== 'failed'
-      && this.peer?.connectionState !== 'closed'
-      && Date.now() - this.connectedAt < MAX_REUSABLE_SESSION_MS
+    return this.connection.isConnected()
   }
 
   isConnectedFor(options: { workspaceId: string; sessionId: string; voiceMode?: 'push-to-talk' | 'continuous'; audioInputDeviceId?: string }): boolean {
@@ -178,22 +182,8 @@ export class RealtimeVoiceSession {
     confidence: number,
     durationMs?: number,
   ): void {
-    if (!REALTIME_COMFORT_SIGNALS.has(signal) || !REALTIME_COMFORT_SIGNAL_SOURCES.has(source)) {
-      throw new Error('Realtime comfort signal is invalid')
-    }
-    if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
-      throw new Error('Realtime comfort signal confidence is invalid')
-    }
-    if (durationMs !== undefined && (!Number.isFinite(durationMs) || durationMs < 0 || durationMs > 120_000)) {
-      throw new Error('Realtime comfort signal duration is invalid')
-    }
-    this.emit('comfort-signal', {
-      ...this.currentScope(),
-      signal,
-      source,
-      confidence,
-      ...(durationMs === undefined ? {} : { durationMs }),
-    })
+    const observation = createComfortObservation(signal, source, confidence, durationMs)
+    this.emit('comfort-signal', { ...this.currentScope(), ...observation })
   }
 
   async connect(options: RealtimeVoiceSessionOptions): Promise<void> {
@@ -202,26 +192,12 @@ export class RealtimeVoiceSession {
     if (
       this.isConnectedFor({ ...options, voiceMode })
     ) return
-    if (this.connectionPromise) return this.connectionPromise
+    if (this.connection.inFlight) return this.connection.inFlight
     this.agentMcpEnabled = options.mcpEnabled !== false
     this.agentWebSearchEnabled = options.webSearchEnabled === true
     this.voiceMode = voiceMode
-    this.vadEagerness = options.vadEagerness ?? 'auto'
 
-    this.connectionPromise = this.openConnection(options)
-      .catch((error) => {
-        this.setStatus('error')
-        this.emit('error', {
-          message: error instanceof Error ? error.message : 'Realtime voice connection failed',
-          fatal: true,
-        })
-        this.disposeConnection()
-        throw error
-      })
-      .finally(() => {
-        this.connectionPromise = null
-      })
-    return this.connectionPromise
+    return this.connection.connect(options, voiceMode, options.vadEagerness ?? 'auto')
   }
 
   async startPushToTalk(options: RealtimeVoiceSessionOptions): Promise<void> {
@@ -238,7 +214,7 @@ export class RealtimeVoiceSession {
     this.petControlContext = options.petControlContext ?? this.petControlContext
     this.resetTurn()
     this.sendEvent({ type: 'input_audio_buffer.clear' })
-    const track = this.mediaStream?.getAudioTracks()[0]
+    const track = this.connection.microphone?.getAudioTracks()[0]
     if (!track) throw new Error('Realtime microphone track is unavailable')
     track.enabled = true
     this.pressStartedAt = performance.now()
@@ -251,13 +227,13 @@ export class RealtimeVoiceSession {
   }
 
   isMicrophoneActive(): boolean {
-    return this.mediaStream?.getAudioTracks().some(track => track.enabled && track.readyState !== 'ended') === true
+    return this.connection.microphone?.getAudioTracks().some(track => track.enabled && track.readyState !== 'ended') === true
   }
 
   stopContinuous(): void {
     if (this.voiceMode !== 'continuous') return
     this.clearBargeInCandidate()
-    const track = this.mediaStream?.getAudioTracks()[0]
+    const track = this.connection.microphone?.getAudioTracks()[0]
     if (track) track.enabled = false
     this.pressStartedAt = null
     this.speechStartedAt = null
@@ -271,7 +247,7 @@ export class RealtimeVoiceSession {
       this.setStatus('recording')
       return false
     }
-    const track = this.mediaStream?.getAudioTracks()[0]
+    const track = this.connection.microphone?.getAudioTracks()[0]
     if (track) track.enabled = false
     const elapsedMs = Math.max(0, performance.now() - this.pressStartedAt)
     this.pressStartedAt = null
@@ -282,7 +258,7 @@ export class RealtimeVoiceSession {
       this.setStatus('ready')
       return false
     }
-    const commitEventId = createTurnId()
+    const commitEventId = turnLifecycle.createTurnId()
     this.pendingInputCommits.push({
       commitEventId,
       generationId: this.currentGenerationId,
@@ -342,46 +318,8 @@ export class RealtimeVoiceSession {
     this.setStatus('closed')
   }
 
-  private async openConnection(options: { workspaceId: string; sessionId: string; audioInputDeviceId?: string }): Promise<void> {
-    await openRealtimeVoiceConnection(options, {
-      voiceMode: this.voiceMode,
-      vadEagerness: this.vadEagerness,
-      disposeConnection: () => this.disposeConnection(),
-      setStatus: (status) => this.setStatus(status),
-      setConnectionIdentity: (identity: RealtimeVoiceConnectionIdentity) => {
-        this.audioInputDeviceId = identity.audioInputDeviceId
-        this.workspaceId = identity.workspaceId
-        this.sessionId = identity.sessionId
-        this.model = identity.model
-        this.agentModel = identity.agentModel
-      },
-      outputAudio: this.outputAudio,
-      clearDisconnectTimer: () => this.clearDisconnectTimer(),
-      handleDisconnected: (peer) => this.handlePeerDisconnected(peer),
-      failConnection: (peer) => this.failConnection(peer),
-      handleServerEvent: (raw) => this.handleServerEvent(raw),
-      setConnectionResources: ({ peer, dataChannel, mediaStream, audioElement }) => {
-        this.peer = peer
-        this.dataChannel = dataChannel
-        this.mediaStream = mediaStream
-        this.audioElement = audioElement
-      },
-      setConnectedAt: (connectedAt) => { this.connectedAt = connectedAt },
-      setPressStartedAt: (startedAt) => { this.pressStartedAt = startedAt },
-      emitConnect: ({ elapsedMs }) => this.emit('connect', { ...this.currentScope(), elapsedMs }),
-    })
-  }
-
-  private handlePeerDisconnected(peer: RTCPeerConnection): void {
-    if (this.disconnectTimer !== null) return
-    this.disconnectTimer = window.setTimeout(() => {
-      this.disconnectTimer = null
-      if (peer.connectionState === 'disconnected') this.failConnection(peer)
-    }, DISCONNECT_GRACE_MS)
-  }
-
   private handleServerEvent(raw: unknown): void {
-    handleRealtimeServerEvent.call(this as unknown as RealtimeVoiceServerEventHost, raw)
+    handleRealtimeServerEvent.call(this.turnHost, raw)
   }
 
   private handleCompletedResponse(value: unknown): boolean {
@@ -435,9 +373,7 @@ export class RealtimeVoiceSession {
   }
 
   private elapsedSinceSpeechEnd(): number | null {
-    return this.speechEndedAt === null
-      ? null
-      : Math.max(0, performance.now() - this.speechEndedAt)
+    return elapsedSinceSpeechEnd(this.speechEndedAt)
   }
 
   private reportPlaybackStart(): void {
@@ -448,69 +384,35 @@ export class RealtimeVoiceSession {
   }
 
   private scheduleFinalizeTurn(): void {
-    if (this.finalizeTimer !== null) window.clearTimeout(this.finalizeTimer)
-    this.finalizeTimer = window.setTimeout(() => {
-      this.finalizeTimer = null
-      this.finalizeTurn()
-    }, TRANSCRIPT_GRACE_MS)
-    this.maybeFinalizeTurn()
+    turnLifecycle.scheduleFinalizeTurn.call(this.turnHost)
   }
 
   private maybeFinalizeTurn(): void {
-    if (!this.responseDone || !this.inputTranscript.trim() || !this.assistantTranscript.trim()) return
-    this.finalizeTurn()
-  }
-
-  private finalizeTurn(): void {
-    if (this.currentTurnCancelled) return
-    const userText = this.inputTranscript.trim()
-    const assistantText = (this.assistantTranscript || this.assistantDeltaText).trim()
-    if (!userText || !assistantText) return
-    if (this.finalizeTimer !== null) {
-      window.clearTimeout(this.finalizeTimer)
-      this.finalizeTimer = null
-    }
-    this.emit('turn-complete', {
-      turnId: this.currentTurnId,
-      generationId: this.currentGenerationId,
-      requestId: this.currentRequestId,
-      sequence: this.nextSequence(),
-      envelopeVersion: 1,
-      userText,
-      assistantText,
-      model: this.model,
-      elapsedMs: this.elapsedSinceSpeechEnd() ?? 0,
-      workspaceId: this.workspaceId,
-      sessionId: this.sessionId,
-      interruptionEpoch: this.currentInterruptionEpoch,
-      ...(this.delegatedActionEnvelope !== undefined
-        ? { actionEnvelope: this.delegatedActionEnvelope }
-        : {}),
-    })
-    this.resetTurn()
+    turnLifecycle.maybeFinalizeTurn.call(this.turnHost)
   }
 
   private resetTurn(): void {
-    this.clearBargeInCandidate()
-    this.serverIdentities.retireCurrent()
-    if (this.finalizeTimer !== null) {
-      window.clearTimeout(this.finalizeTimer)
-      this.finalizeTimer = null
-    }
-    this.inputTranscript = ''
-    this.inputTranscriptStableReported = false
-    this.assistantTranscript = ''
-    this.assistantDeltaText = ''
-    this.responseDone = false
-    this.currentTurnCancelled = false
-    this.playbackReported = false
-    this.speechEndedAt = null
-    this.speechStartedAt = null
-    this.delegatedActionEnvelope = undefined
-    this.currentTurnId = createTurnId()
-    this.currentGenerationId = createTurnId()
-    this.currentRequestId = `voice_${this.currentGenerationId}`
-    this.eventSequence = 0
+    turnLifecycle.resetTurn.call(this.turnHost)
+  }
+
+  private startBargeInCandidate(startedAt: number): void {
+    turnLifecycle.startBargeInCandidate.call(this.turnHost, startedAt)
+  }
+
+  private beginContinuousSpeech(startedAt: number, emitStart = true): void {
+    turnLifecycle.beginContinuousSpeech.call(this.turnHost, startedAt, emitStart)
+  }
+
+  private clearBargeInCandidate(): void {
+    turnLifecycle.clearBargeInCandidate.call(this.turnHost)
+  }
+
+  private settleEmptyInputTurn(commitEventId?: string): void {
+    turnLifecycle.settleEmptyInputTurn.call(this.turnHost, commitEventId)
+  }
+
+  private rememberRetiredInputCommit(commit: PendingInputCommit): void {
+    turnLifecycle.rememberRetiredInputCommit.call(this.turnHost, commit)
   }
 
   private acceptCreatedResponse(value: unknown): boolean {
@@ -536,10 +438,7 @@ export class RealtimeVoiceSession {
   }
 
   private sendEvent(payload: Record<string, unknown>): void {
-    if (this.dataChannel?.readyState !== 'open') {
-      throw new Error('Realtime data channel is not ready')
-    }
-    this.dataChannel.send(JSON.stringify(payload))
+    this.connection.sendEvent(payload)
   }
 
   private setStatus(status: RealtimeVoiceStatus): void {
@@ -548,57 +447,10 @@ export class RealtimeVoiceSession {
     this.emit('status', { status })
   }
 
-  private clearDisconnectTimer(): void {
-    if (this.disconnectTimer === null) return
-    window.clearTimeout(this.disconnectTimer)
-    this.disconnectTimer = null
-  }
-
   private clearInterruptAckTimer(): void {
     if (this.interruptAckTimer === null) return
     window.clearTimeout(this.interruptAckTimer)
     this.interruptAckTimer = null
-  }
-
-  private startBargeInCandidate(startedAt: number): void {
-    if (this.bargeInCandidateTimer !== null) return
-    this.bargeInCandidateStartedAt = startedAt
-    this.emit('speech-start', {
-      ...this.currentScope(),
-      elapsedMs: this.speechEndedAt === null ? 0 : Math.max(0, startedAt - this.speechEndedAt),
-    })
-    this.bargeInCandidateTimer = window.setTimeout(() => {
-      const candidateStartedAt = this.bargeInCandidateStartedAt
-      this.bargeInCandidateTimer = null
-      this.bargeInCandidateStartedAt = null
-      if (candidateStartedAt === null) return
-      if (this.responseActive || this.outputAudio.isActive) {
-        this.interrupt()
-        this.resetTurn()
-      } else if (this.responseDone || this.currentTurnCancelled) {
-        this.resetTurn()
-      }
-      this.beginContinuousSpeech(candidateStartedAt, false)
-    }, CONTINUOUS_BARGE_IN_CONFIRM_MS)
-  }
-
-  private beginContinuousSpeech(startedAt: number, emitStart = true): void {
-    this.speechStartedAt = startedAt
-    if (emitStart) {
-      this.emit('speech-start', {
-        ...this.currentScope(),
-        elapsedMs: this.speechEndedAt === null ? 0 : Math.max(0, startedAt - this.speechEndedAt),
-      })
-    }
-    this.setStatus('recording')
-  }
-
-  private clearBargeInCandidate(): void {
-    if (this.bargeInCandidateTimer !== null) {
-      window.clearTimeout(this.bargeInCandidateTimer)
-      this.bargeInCandidateTimer = null
-    }
-    this.bargeInCandidateStartedAt = null
   }
 
   private acknowledgeInterrupt(): void {
@@ -618,52 +470,9 @@ export class RealtimeVoiceSession {
     if (this.interruptAckPromise) await this.interruptAckPromise
   }
 
-  private settleEmptyInputTurn(commitEventId?: string): void {
-    if (commitEventId) {
-      const retiredIndex = this.retiredInputCommits.findIndex(item => item.commitEventId === commitEventId)
-      if (retiredIndex >= 0) {
-        this.retiredInputCommits.splice(retiredIndex, 1)
-        return
-      }
-      const pendingIndex = this.pendingInputCommits.findIndex(item => item.commitEventId === commitEventId)
-      if (pendingIndex < 0) return
-      const [pending] = this.pendingInputCommits.splice(pendingIndex, 1)
-      if (!pending) return
-      if (pending.retired || pending.generationId !== this.currentGenerationId || pending.turnId !== this.currentTurnId) return
-      this.responseActive = false
-      this.reportEmptyInput()
-      this.resetTurn()
-      this.setStatus(this.voiceMode === 'continuous' ? 'recording' : 'ready')
-      return
-    }
-    // Older providers omit error identity. Never guess while an interrupted
-    // commit or more than one active commit is still in flight.
-    if (this.retiredInputCommits.length > 0 || this.pendingInputCommits.length !== 1) return
-    const pending = this.pendingInputCommits.shift()
-    if (!pending) return
-    if (pending.retired || pending.generationId !== this.currentGenerationId || pending.turnId !== this.currentTurnId) return
-    this.responseActive = false
-    this.reportEmptyInput()
-    this.resetTurn()
-    this.setStatus(this.voiceMode === 'continuous' ? 'recording' : 'ready')
-  }
-
   private reportEmptyInput(): void {
     const elapsedMs = this.elapsedSinceSpeechEnd()
     if (elapsedMs !== null) this.emit('empty-input', { ...this.currentScope(), elapsedMs })
-  }
-
-  private rememberRetiredInputCommit(commit: PendingInputCommit): void {
-    this.retiredInputCommits.push(commit)
-    while (this.retiredInputCommits.length > 16) this.retiredInputCommits.shift()
-  }
-
-  private failConnection(peer: RTCPeerConnection): void {
-    if (this.peer !== peer) return
-    this.clearDisconnectTimer()
-    this.emit('error', { message: 'Realtime voice connection was lost', fatal: true })
-    this.disposeConnection()
-    this.setStatus('error')
   }
 
   private emit<K extends keyof RealtimeVoiceEventMap>(
@@ -685,33 +494,14 @@ export class RealtimeVoiceSession {
     this.resolveInterruptAck = null
     this.interruptAckPromise = null
     this.completedToolCallIds.clear()
-    this.clearDisconnectTimer()
+    this.connection.clearDisconnectTimer()
     if (this.finalizeTimer !== null) {
       window.clearTimeout(this.finalizeTimer)
       this.finalizeTimer = null
     }
-    if (this.dataChannel) {
-      this.dataChannel.close()
-      this.dataChannel = null
-    }
-    if (this.peer) {
-      this.peer.ontrack = null
-      this.peer.onconnectionstatechange = null
-      this.peer.close()
-      this.peer = null
-    }
-    this.mediaStream?.getTracks().forEach((track) => track.stop())
-    this.mediaStream = null
-    this.outputAudio.dispose()
-    if (this.audioElement) {
-      this.audioElement.pause()
-      this.audioElement.srcObject = null
-      this.audioElement.remove()
-      this.audioElement = null
-    }
+    this.connection.dispose()
     this.pressStartedAt = null
     this.speechStartedAt = null
-    this.connectedAt = 0
     this.agentModel = ''
     this.petControlContext = null
     this.agentMcpEnabled = true
