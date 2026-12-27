@@ -1,23 +1,25 @@
 <template>
-  <PanelShell
-    :title="t('tools.title')"
-    tone="tool"
-  >
+  <PanelShell :title="t('tools.title')" tone="tool">
     <div class="tool-panel">
-      <p v-if="actionResult" role="status" aria-live="polite">{{ actionResult }}</p>
-      <div v-if="uncertainStreamRequest" role="alert">
-        <p>{{ t('tools.recovery.pendingEffects', { requestId: uncertainStreamRequest }) }}</p>
-        <el-button size="small" plain :loading="queryingStreamAction" @click="reconcileStreamExecution">{{ t('tools.recovery.queryAuthority') }}</el-button>
-        <template v-if="uncertainStreamAction?.requestId === uncertainStreamRequest && uncertainStreamAction.recovery.canResolve">
-          <el-button v-if="!uncertainStreamAction.recovery.humanTakeover" size="small" plain :loading="resolvingStreamAction" @click="takeOverStreamRecovery">{{ t('tools.recovery.takeOver') }}</el-button>
-          <template v-else>
-            <el-button size="small" type="warning" plain :disabled="resolvingStreamAction || queryingStreamAction" @click="resolveUnknownStreamAction('known_success')">{{ t('tools.recovery.confirmSuccess') }}</el-button>
-            <el-button size="small" type="danger" plain :disabled="resolvingStreamAction || queryingStreamAction" @click="resolveUnknownStreamAction('failed')">{{ t('tools.recovery.confirmFailure') }}</el-button>
-          </template>
-        </template>
-      </div>
-      <p v-for="(status, source) in listStatus" v-show="status.error" :key="`error:${source}`" role="alert">{{ t('tools.recovery.listRefreshFailed', { source: listLabels[source] || source, error: status.error }) }}</p>
-      <nav class="tool-view-nav" :aria-label="t('tools.viewNavAria')" role="tablist">
+      <ToolStreamRecovery :panel="stream" />
+      <p
+        v-for="(status, source) in requests.listStatus.value"
+        v-show="status.error"
+        :key="`error:${source}`"
+        role="alert"
+      >
+        {{
+          t("tools.recovery.listRefreshFailed", {
+            source: requests.listLabels.value[source] || source,
+            error: status.error,
+          })
+        }}
+      </p>
+      <nav
+        class="tool-view-nav"
+        :aria-label="t('tools.viewNavAria')"
+        role="tablist"
+      >
         <button
           v-for="view in toolViews"
           :key="view.id"
@@ -33,1326 +35,148 @@
       </nav>
 
       <div v-show="activeToolView === 'status'" class="tool-view-stack">
-      <ToolHealthSummary
-        :items="healthItems"
-        :active-key="activeHealthKey"
-        @select="applyHealthAction"
-      />
-
+        <ToolHealthSummary
+          :items="overview.healthItems"
+          :active-key="overview.activeHealthKey"
+          @select="applyHealthAction"
+        />
       </div>
 
-      <section v-show="activeToolView === 'stream'" class="stream-summary panel-card" :inert="!uiCapabilities.capability('hostHttp').available" :aria-label="t('tools.stream.sectionAria')">
-        <div class="section-heading">
-          <div>
-            <h3>{{ t('tools.stream.title') }}</h3>
-          </div>
-          <div class="section-actions">
-            <el-tag :type="streamStatusTag" effect="light">{{ streamStatusLabel }}</el-tag>
-            <el-button plain :loading="loadingStreamProbe" @click="probeStream">{{ t('tools.stream.probeAdapter') }}</el-button>
-            <el-button plain :icon="Refresh" :loading="loadingStream" @click="loadStream">{{ t('tools.refresh') }}</el-button>
-          </div>
-        </div>
-        <el-alert v-if="streamLoadError" class="panel-alert" type="warning" :closable="false" show-icon>
-          <div class="alert-row"><span>{{ streamLoadError }}</span></div>
-        </el-alert>
-        <div v-if="streamSnapshot" class="stream-status-line">
-          <span>{{ t('tools.stream.adapterLine', { name: streamSnapshot.adapter?.name || streamSnapshot.adapter?.id || t('tools.state.notConnected') }) }}</span>
-          <span>{{ streamSnapshot.adapter?.configured ? t('tools.state.configured') : t('tools.state.notConfigured') }}</span>
-           <span>{{ t('tools.stream.eventsubLine', { state: streamSnapshot.platforms?.twitch?.revoked ? t('tools.stream.eventsubRevoked') : streamSnapshot.platforms?.twitch?.eventsubConfigured ? t('tools.stream.eventsubInbound') : t('tools.state.notConfigured') }) }}</span>
-           <span>{{ t('tools.stream.outboundLine', { state: streamSnapshot.platforms?.twitch?.outboundActions ? t('tools.stream.outboundNeedsConfirm') : t('tools.state.notConfigured') }) }}</span>
-          <span>{{ t('tools.stream.ircLine', { state: twitchIrcStatusLabel }) }}</span>
-          <el-button
-            v-if="!streamSnapshot.platforms?.twitch?.ircConnection?.desired"
-            size="small"
-            text
-            :loading="connectingTwitch"
-            @click="connectTwitch"
-          >{{ t('tools.stream.connectIrc') }}</el-button>
-          <el-button
-            v-else
-            size="small"
-            text
-            :loading="disconnectingTwitch"
-            @click="disconnectTwitch"
-          >{{ t('tools.stream.disconnectIrc') }}</el-button>
-          <el-button
-            v-if="streamSnapshot.platforms?.twitch?.revoked"
-            size="small"
-            text
-            :loading="reconfiguringTwitch"
-            @click="reconfigureTwitch"
-          >{{ t('tools.stream.markReconfigured') }}</el-button>
-        </div>
-        <div class="stream-safety-controls stream-twitch-config">
-          <div>
-            <strong>{{ t('tools.stream.twitchCredentials') }}</strong>
-            <small>{{ twitchConfigStatusText }}</small>
-          </div>
-          <div class="stream-twitch-fields">
-            <el-input v-model="twitchClientIdDraft" size="small" clearable placeholder="Client ID" />
-            <el-input v-model="twitchEventsubSecretDraft" size="small" type="password" show-password clearable placeholder="EventSub Secret" />
-            <el-input v-model="twitchEventsubTokenDraft" size="small" type="password" show-password clearable :placeholder="t('tools.stream.eventsubTokenPlaceholder')" />
-            <el-input v-model="twitchChatTokenDraft" size="small" type="password" show-password clearable placeholder="Chat Token" />
-            <el-input v-model="twitchBroadcasterIdDraft" size="small" clearable placeholder="Broadcaster ID" />
-            <el-input v-model="twitchSenderIdDraft" size="small" clearable placeholder="Sender ID" />
-            <el-input v-model="twitchModeratorIdDraft" size="small" clearable :placeholder="t('tools.stream.moderatorIdPlaceholder')" />
-            <el-input v-model="twitchChannelDraft" size="small" clearable :placeholder="t('tools.stream.channelPlaceholder')" />
-            <el-input v-model="twitchUsernameDraft" size="small" clearable :placeholder="t('tools.stream.ircUsernamePlaceholder')" />
-            <el-input v-model="twitchEventsubCallbackUrlDraft" size="small" clearable :placeholder="t('tools.stream.callbackUrlPlaceholder')" />
-            <el-select v-model="twitchSubscriptionProviderDraft" size="small" clearable :placeholder="t('tools.stream.subscriptionProviderPlaceholder')">
-              <el-option :label="t('tools.stream.providerLocalOnly')" value="none" />
-              <el-option :label="t('tools.stream.providerLocalStaging')" value="in-memory-staging" />
-              <el-option :label="t('tools.stream.providerHelix')" value="helix" />
-            </el-select>
-            <div class="stream-twitch-actions">
-              <el-button size="small" plain :loading="savingTwitchConfig" @click="saveTwitchConfig">{{ t('tools.stream.saveTwitch') }}</el-button>
-              <el-button size="small" plain :loading="probingTwitchConfig" @click="probeTwitchConfig">{{ t('tools.stream.readOnlyCheck') }}</el-button>
-              <el-button size="small" text type="danger" :loading="savingTwitchConfig" @click="clearTwitchConfig">{{ t('tools.stream.clearCredentials') }}</el-button>
-            </div>
-          </div>
-        </div>
-        <div class="stream-safety-controls stream-obs-config">
-          <div>
-            <strong>OBS WebSocket</strong>
-            <small>{{ streamSnapshot?.adapter?.passwordConfigured ? t('tools.stream.obsPasswordConfigured') : t('tools.stream.obsPasswordNotConfigured') }} 路 {{ t('tools.stream.obsPasswordTemporary') }}</small>
-          </div>
-          <div class="stream-obs-fields">
-            <el-input v-model="obsEndpointDraft" size="small" placeholder="ws://127.0.0.1:4455" clearable />
-            <el-input v-model="obsPasswordDraft" size="small" type="password" show-password clearable :placeholder="t('tools.stream.obsPasswordPlaceholder')" />
-            <el-checkbox v-model="obsAllowRemote" size="small">{{ t('tools.stream.obsAllowRemote') }}</el-checkbox>
-            <el-button size="small" plain :loading="configuringObs" @click="configureObs">{{ t('tools.stream.obsSaveAndProbe') }}</el-button>
-            <el-button v-if="streamSnapshot?.adapter?.passwordConfigured" size="small" text type="danger" :loading="configuringObs" @click="clearObsPassword">{{ t('tools.stream.obsClearPassword') }}</el-button>
-          </div>
-        </div>
-        <div class="stream-safety-controls stream-profile-controls">
-          <div>
-            <strong>{{ t('tools.stream.obsProfileTitle') }}</strong>
-            <small>{{ obsProfiles.length ? `${obsCurrentProfile || t('tools.state.notSelected')} 路 ${t('tools.stream.obsProfileCount', { count: obsProfiles.length })}` : t('tools.state.notLoaded') }}</small>
-          </div>
-          <div class="stream-profile-fields">
-            <el-select v-model="obsProfileDraft" size="small" filterable allow-create clearable :placeholder="t('tools.stream.obsProfileNamePlaceholder')">
-              <el-option v-for="profile in obsProfiles" :key="profile.profileName" :label="profile.profileName" :value="profile.profileName" />
-            </el-select>
-            <el-button size="small" plain :loading="loadingObsProfiles" @click="loadObsProfiles">{{ t('tools.stream.obsReadProfiles') }}</el-button>
-            <el-button size="small" type="warning" plain :loading="previewingStreamCapability === 'stream.profile_switch'" :disabled="!obsProfileDraft.trim() || Boolean(previewingStreamCapability)" @click="previewObsProfileSwitch">{{ t('tools.stream.obsPreviewSwitch') }}</el-button>
-          </div>
-        </div>
-        <div class="stream-safety-controls stream-subscription-controls">
-          <div>
-            <strong>{{ t('tools.stream.subscriptionTitle') }}</strong>
-            <small>{{ streamSubscriptionStatusLabel }}</small>
-          </div>
-          <el-checkbox-group v-model="twitchSubscriptionDraft" class="stream-subscription-options" :disabled="loadingTwitchSubscriptions">
-            <el-checkbox v-for="option in twitchSubscriptionOptions" :key="option.value" :value="option.value">{{ option.label }}</el-checkbox>
-          </el-checkbox-group>
-          <el-button size="small" plain :loading="loadingTwitchSubscriptions" @click="saveTwitchSubscriptions">{{ t('tools.stream.savePlan') }}</el-button>
-        </div>
-        <div class="stream-safety-controls">
-          <div>
-            <strong>{{ t('tools.stream.takeoverTitle') }}</strong>
-            <small>{{ streamTakeoverEnabled ? t('tools.stream.takeoverEnabled') : t('tools.state.disabled') }}</small>
-          </div>
-          <el-button
-            size="small"
-            plain
-            :type="streamTakeoverEnabled ? 'warning' : 'default'"
-            :loading="loadingStreamTakeover"
-            @click="toggleStreamTakeover"
-          >{{ streamTakeoverEnabled ? t('tools.stream.takeoverDisable') : t('tools.stream.takeoverEnable') }}</el-button>
-        </div>
-        <div class="stream-safety-controls stream-moderation-controls">
-          <div>
-            <strong>{{ t('tools.stream.moderationTitle') }}</strong>
-            <small>{{ streamModerationSummary }}</small>
-          </div>
-          <el-switch v-model="streamModerationEnabled" :disabled="loadingStreamModeration" />
-          <el-button size="small" plain :loading="loadingStreamModeration" @click="saveStreamModeration">{{ t('tools.stream.saveModeration') }}</el-button>
-          <div class="stream-moderation-fields">
-            <el-input v-model="streamModerationTermsInput" size="small" clearable :placeholder="t('tools.stream.moderationTermsPlaceholder')" />
-            <el-input-number v-model="streamModerationSlowModeSeconds" size="small" :min="0" :max="3600" :step="1" controls-position="right" :aria-label="t('tools.stream.slowModeSecondsAria')" />
-            <el-input-number v-model="streamModerationMaxMessagesPerMinute" size="small" :min="1" :max="600" :step="1" controls-position="right" :aria-label="t('tools.stream.maxMessagesPerMinuteAria')" />
-          </div>
-        </div>
-        <div class="stream-safety-controls">
-          <div>
-            <strong>{{ t('tools.stream.draftConsumerTitle') }}</strong>
-            <small>{{ streamDraftConsumer?.running ? t('tools.stream.draftConsumerRunning') : streamDraftConsumer?.enabled ? t('tools.state.enabled') : t('tools.state.closed') }}</small>
-          </div>
-          <el-button
-            size="small"
-            plain
-            :type="streamDraftConsumer?.enabled ? 'warning' : 'default'"
-            :loading="loadingStreamDraftConsumer"
-            @click="toggleStreamDraftConsumer"
-          >{{ streamDraftConsumer?.enabled ? t('tools.stream.draftConsumerDisable') : t('tools.stream.draftConsumerEnable') }}</el-button>
-        </div>
-        <div v-if="streamCapabilities.length" class="stream-capability-list">
-          <div v-for="item in streamCapabilities" :key="item.id" class="stream-capability-row">
-            <div>
-              <strong>{{ item.name || item.id }}</strong>
-              <small>{{ item.available ? (item.executionReady ? t('tools.stream.capabilityExecutable') : item.needsConfig ? t('tools.stream.capabilityNeedsObs') : t('tools.stream.capabilityLocalOnly')) : t('tools.state.notConnected') }} 路 {{ streamRiskLabel(item.riskLevel) }}</small>
-            </div>
-            <el-button
-              size="small"
-              plain
-              :loading="previewingStreamCapability === item.id"
-              :disabled="!item.available || Boolean(previewingStreamCapability)"
-              @click="previewStream(item.id)"
-            >{{ t('tools.stream.preview') }}</el-button>
-          </div>
-        </div>
-        <el-empty v-else :description="t('tools.stream.emptyCapabilities')" :image-size="48" />
-        <div v-if="streamSnapshot?.preview" class="stream-preview-note">
-          <strong>{{ t('tools.stream.previewLine', { summary: streamSnapshot.preview.summary || streamActionLabel(streamSnapshot.preview.action || streamSnapshot.preview.kind) }) }}</strong>
-           <span>{{ t('tools.stream.riskLine', { risk: streamRiskLabel(streamSnapshot.preview.riskLevel) }) }}</span>
-          <el-button
-            size="small"
-            type="primary"
-            plain
-            :loading="loadingStreamExecute"
-            :disabled="!streamActionsLoaded || loadingStreamExecute || Boolean(uncertainStreamRequest) || !streamPendingExecution || !streamSnapshot.preview.requestId || Boolean(streamExecution?.ok) || !streamPreviewExecutionReady"
-            @click="confirmStreamExecution"
-          >{{ streamPreviewExecutionReady ? t('tools.stream.confirmExecute') : t('tools.stream.capabilityNeedsObs') }}</el-button>
-        </div>
-        <div v-if="streamExecution" class="stream-execution-note" :class="{ failed: !streamExecution.ok }">
-          <strong>{{ uncertainStreamRequest || streamExecution.outcome === 'unknown_effect' ? t('tools.recovery.unknown') : streamExecution.ok ? t('tools.stream.executionDone') : t('tools.stream.executionFailed') }}</strong>
-          <span>{{ actionResult }}</span>
-          <el-button v-if="uncertainStreamRequest" size="small" plain @click="reconcileStreamExecution">{{ t('tools.recovery.queryOriginal') }}</el-button>
-        </div>
-        <div class="stream-actions-heading">
-          <strong>{{ t('tools.stream.auditTitle') }}</strong>
-          <el-button size="small" text :loading="loadingStreamActions" @click="loadStreamActions">{{ t('tools.stream.refreshAudit') }}</el-button>
-        </div>
-        <div v-if="streamActions.length" class="stream-action-list">
-          <div v-for="action in streamActions" :key="`${action.requestId}:${action.at}:${action.status}`" class="stream-action-row">
-            <div>
-              <strong>{{ action.action }}</strong>
-              <small>{{ formatStreamActionStatus(action.status) }} 路 {{ formatStreamEventTime(action.at) }}</small>
-            </div>
-            <small v-if="action.verificationStatus || action.errorCode">{{ action.verificationStatus || action.errorCode }}</small>
-          </div>
-        </div>
-        <el-empty v-else :description="t('tools.stream.emptyAudit')" :image-size="40" />
-        <div class="stream-events-heading">
-          <strong>{{ t('tools.stream.eventsTitle') }}</strong>
-            <div class="stream-event-heading-actions">
-              <el-button size="small" text :loading="consumingStreamDrafts" @click="consumeStreamDrafts">{{ t('tools.stream.generatePendingDrafts') }}</el-button>
-              <el-button size="small" text :loading="loadingStreamEvents" @click="loadStreamEvents">{{ t('tools.stream.refreshEvents') }}</el-button>
-            </div>
-        </div>
-        <div v-if="streamEvents.length" class="stream-event-list">
-          <div v-for="event in streamEvents" :key="event.eventId || event.id || `${event.kind}-${event.createdAt || event.receivedAt}`" class="stream-event-row">
-            <span>{{ streamEventKindLabel(event.kind) }}</span>
-            <strong>{{ event.text || event.message || t('tools.stream.noText') }}</strong>
-            <small>{{ event.author || event.source || t('tools.stream.localSource') }} 路 {{ formatStreamEventTime(event.createdAt ?? event.receivedAt ?? event.at) }} 路 {{ event.delivered ? t('tools.stream.delivered') : t('tools.stream.localQueueOnly') }}</small>
-            <div class="stream-event-actions">
-              <el-button
-                size="small"
-                text
-                :loading="generatingStreamDraft === streamEventId(event)"
-                :disabled="!streamEventId(event) || Boolean(generatingStreamDraft)"
-                @click="generateStreamDraft(event)"
-              >{{ t('tools.stream.generateDraft') }}</el-button>
-              <span v-if="streamDraftByEventId.get(streamEventId(event))" class="stream-draft-status">
-                {{ streamDraftByEventId.get(streamEventId(event))?.status === 'generated' ? t('tools.stream.draftGenerated') : t('tools.stream.draftFailed') }}
-              </span>
-            </div>
-          </div>
-        </div>
-        <el-empty v-else :description="t('tools.stream.emptyEvents')" :image-size="40" />
-        <div class="stream-drafts-heading">
-          <strong>{{ t('tools.stream.draftsTitle') }}</strong>
-          <el-button size="small" text :loading="loadingStreamDrafts" @click="loadStreamDrafts">{{ t('tools.stream.refreshDrafts') }}</el-button>
-        </div>
-        <div v-if="streamDrafts.length" class="stream-draft-list">
-          <div v-for="draft in streamDrafts" :key="draft.draftId" class="stream-draft-row">
-            <div>
-              <strong>{{ draft.author || t('tools.stream.viewer') }}</strong>
-              <small>{{ draft.eventText || t('tools.stream.noOriginalMessage') }}</small>
-            </div>
-            <p v-if="draft.reply">{{ draft.reply }}</p>
-            <p v-else class="stream-draft-error">{{ draft.error || t('tools.stream.noReply') }}</p>
-            <el-button
-              v-if="draft.status === 'generated' && draft.reply && draft.sendStatus !== 'known_success' && draft.sendStatus !== 'unknown_effect'"
-              size="small"
-              plain
-              :loading="previewingStreamCapability === `stream.chat_send:${draft.draftId}`"
-              :disabled="Boolean(previewingStreamCapability)"
-              @click="previewDraftSend(draft)"
-            >{{ t('tools.stream.previewSend') }}</el-button>
-            <el-button
-              v-if="draft.status === 'failed'"
-              size="small"
-              text
-              :loading="generatingStreamDraft === draft.eventId"
-              :disabled="Boolean(generatingStreamDraft)"
-              @click="retryStreamDraft(draft)"
-            >{{ t('tools.stream.regenerate') }}</el-button>
-            <small>{{ streamDraftDeliveryLabel(draft) }} 路 {{ formatStreamEventTime(draft.createdAt) }}</small>
-          </div>
-        </div>
-        <el-empty v-else :description="t('tools.stream.emptyDrafts')" :image-size="40" />
-      </section>
+      <ToolStreamPanel v-show="activeToolView === 'stream'" :panel="stream" />
 
       <CapabilityWorkspacePanel
         v-show="activeToolView === 'capabilities'"
-        v-model:search-text="searchText"
-        v-model:filter-kind="filterKind"
-        v-model:filter-risk="filterRisk"
-        v-model:filter-approval="filterApproval"
-        :active-filter-label="activeFilterLabel"
-        :source-cards="sourceCards"
-        :risk-options="riskOptions"
-        :loading-snapshots="loadingSnapshots"
-        :loading-capabilities="loadingCapabilities"
-        :capability-load-error="capabilityLoadError"
-        :filtered-capabilities="filteredCapabilities"
-        :selected-capability="selectedCapability"
-        :presentation="capabilityPresentation"
-        @source-change="activeHealthKey = ''"
-        @select="selectedCapabilityId = $event"
+        v-model:search-text="overview.searchText"
+        v-model:filter-kind="overview.filterKind"
+        v-model:filter-risk="overview.filterRisk"
+        v-model:filter-approval="overview.filterApproval"
+        :active-filter-label="overview.activeFilterLabel"
+        :source-cards="overview.sourceCards"
+        :risk-options="overview.riskOptions"
+        :loading-snapshots="overview.loadingSnapshots"
+        :loading-capabilities="overview.loadingCapabilities"
+        :capability-load-error="overview.capabilityLoadError"
+        :filtered-capabilities="overview.filteredCapabilities"
+        :selected-capability="overview.selectedCapability"
+        :presentation="overview.capabilityPresentation"
+        @source-change="overview.activeHealthKey = ''"
+        @select="overview.selectedCapabilityId = $event"
         @refresh="refreshSnapshots"
-        @retry="loadCapabilities"
+        @retry="overview.loadCapabilities"
         @manage-mcp="openMcpManagement"
       />
 
       <ToolSkillsPanel
         v-show="activeToolView === 'skills'"
-        v-model:search-text="skillSearchText"
-        v-model:category-filter="skillCategoryFilter"
-        :all-skill-items="allSkillItems"
-        :filtered-skill-items="filteredSkillItems"
-        :imported-skill-count="importedSkillItems.length"
-        :selected-skill-ids="selectedSkillIds"
-        :has-active-skill-filter="hasActiveSkillFilter"
-        :can-delete-filtered-skills="canDeleteFilteredSkills"
-        :loading-imported-skills="loadingImportedSkills"
-        :saving-imported-skills="savingImportedSkills"
-        :imported-skill-backend-ready="importedSkillBackendReady"
-        :imported-skill-storage-error="importedSkillStorageError"
-        @import-input="skillImportInput = $event"
-        @import-files="handleSkillFileImport"
-        @open-import="openSkillImport"
-        @toggle-selection="toggleSkillSelection"
-        @toggle-filtered="toggleFilteredSkillSelection"
-        @select-filtered="selectFilteredImportedSkills"
-        @clear-selection="clearSkillSelection"
-        @delete-selected="deleteSelectedSkills"
-        @delete-filtered="deleteFilteredImportedSkills"
-        @remove="removeImportedSkill"
+        v-model:search-text="skills.skillSearchText"
+        v-model:category-filter="skills.skillCategoryFilter"
+        :all-skill-items="skills.allSkillItems"
+        :filtered-skill-items="skills.filteredSkillItems"
+        :imported-skill-count="skills.importedSkillItems.length"
+        :selected-skill-ids="skills.selectedSkillIds"
+        :has-active-skill-filter="skills.hasActiveSkillFilter"
+        :can-delete-filtered-skills="skills.canDeleteFilteredSkills"
+        :loading-imported-skills="skills.loadingImportedSkills"
+        :saving-imported-skills="skills.savingImportedSkills"
+        :imported-skill-backend-ready="skills.importedSkillBackendReady"
+        :imported-skill-storage-error="skills.importedSkillStorageError"
+        @import-input="skills.skillImportInput = $event"
+        @import-files="skills.handleSkillFileImport"
+        @open-import="skills.openSkillImport"
+        @toggle-selection="skills.toggleSkillSelection"
+        @toggle-filtered="skills.toggleFilteredSkillSelection"
+        @select-filtered="skills.selectFilteredImportedSkills"
+        @clear-selection="skills.clearSkillSelection"
+        @delete-selected="skills.deleteSelectedSkills"
+        @delete-filtered="skills.deleteFilteredImportedSkills"
+        @remove="skills.removeImportedSkill"
       />
 
       <ToolHistoryPanel
         v-show="activeToolView === 'history'"
-        :plugin-tools="pluginTools"
-        :plugin-health-tag-type="pluginHealthTagType"
-        :plugin-health-label="pluginHealthLabel"
-        :recent-tool-logs="recentToolLogs"
+        :plugin-tools="overview.pluginTools"
+        :plugin-health-tag-type="overview.pluginHealthTagType"
+        :plugin-health-label="overview.pluginHealthLabel"
+        :recent-tool-logs="overview.recentToolLogs"
       />
     </div>
   </PanelShell>
 </template>
 
 <script setup lang="ts">
-import { ElAlert, ElEmpty } from 'element-plus'
-import 'element-plus/es/components/alert/style/css'
-import 'element-plus/es/components/empty/style/css'
-import { ElButton } from 'element-plus'
-import 'element-plus/es/components/button/style/css'
-import { ElCheckbox, ElCheckboxGroup, ElSwitch } from 'element-plus'
-import 'element-plus/es/components/checkbox/style/css'
-import 'element-plus/es/components/checkbox-group/style/css'
-import 'element-plus/es/components/switch/style/css'
-import { ElInput } from 'element-plus'
-import 'element-plus/es/components/input/style/css'
-import { ElOption, ElSelect } from 'element-plus'
-import 'element-plus/es/components/select/style/css'
-import 'element-plus/es/components/option/style/css'
-import { ElInputNumber } from 'element-plus'
-import 'element-plus/es/components/input-number/style/css'
-import { ElTag } from 'element-plus'
-import 'element-plus/es/components/tag/style/css'
-import { computed, ref, watch } from 'vue'
-import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
-import { useUiCapabilities } from '@/app/composables/useUiCapabilities'
-import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh } from '@element-plus/icons-vue'
-import PanelShell from '@/shared/components/panel/PanelShell.vue'
-import ToolHistoryPanel from './ToolHistoryPanel.vue'
-import ToolSkillsPanel from './ToolSkillsPanel.vue'
-import ToolHealthSummary from './ToolHealthSummary.vue'
-import CapabilityWorkspacePanel from './CapabilityWorkspacePanel.vue'
-import { t } from '@/i18n'
-import { pluginClient, systemClient } from '@/api/client'
-import { curatedSkillRecommendations } from '../skillRecommendations'
-import { useImportedSkills } from '../composables/useImportedSkills'
-import { useTwitchConfig } from '../composables/useTwitchConfig'
-import { useStreamControls } from '../composables/useStreamControls'
-import { useObsPanelState } from '../composables/useObsPanelState'
-import { useStreamExecution } from '../composables/useStreamExecution'
-import { describeFailure } from '@/shared/errors/describe-error'
-import type { PluginLoadFailure, PluginRuntimeState, PluginToolCapabilityContribution } from '../../../../shared/plugin'
-import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel, StreamActionLookup, StreamActionRecord, StreamActionsSnapshot, StreamCapabilityDescriptor, StreamDraftConsumerSnapshot, StreamDraftsSnapshot, StreamExecuteResponse, StreamLocalEvent, StreamReplyDraft, StreamRuntimeSnapshot } from '../../../../shared/capability'
-import type { AgentTraceSnapshot, MCPSnapshot, MCPServerConfigSnapshot, MCPServerStatusSnapshot } from '../../../../shared/agent'
-import type { ImportedSkillCatalogItem } from '../importedSkillFormat'
-import { mergeSkillCatalogItems } from '../skillCatalogProjection'
-import { toolLogFromRuntimeLoop, toolLogFromStep, type ToolLogItem } from '../toolLogProjection'
-import { createCapabilityPresentation } from '../capabilityPresentation'
-import { createToolCapabilityDescriptionOverrides } from '../capabilityDescriptionOverrides'
-import { createStreamPresentation, streamStateLabel, streamStatusTagType } from '../streamPresentation'
-import { getStreamSubscriptionStatusLabel, indexStreamDrafts, isStreamPreviewExecutionReady } from '../streamProjections'
-import { filterCapabilityDescriptors, isDirectExecutableCapability } from '../toolCapabilityFilters'
-import { buildCapabilitySourceCards, buildToolHealthItems, type CapabilitySourceCard, type ToolHealthItem } from '../toolPanelOverviewProjection'
-import { canDeleteFilteredImportedSkills, filterImportedSkillItems, filterSkillCatalogItems } from '../skillCatalogProjection'
+import { computed, reactive, ref } from "vue";
+import { useRoute, useRouter } from "vue-router";
+import { usePanelLifecycle } from "@/app/composables/usePanelLifecycle";
+import { useUiCapabilities } from "@/app/composables/useUiCapabilities";
+import PanelShell from "@/shared/components/panel/PanelShell.vue";
+import ToolHistoryPanel from "./ToolHistoryPanel.vue";
+import ToolSkillsPanel from "./ToolSkillsPanel.vue";
+import ToolHealthSummary from "./ToolHealthSummary.vue";
+import CapabilityWorkspacePanel from "./CapabilityWorkspacePanel.vue";
+import ToolStreamPanel from "./ToolStreamPanel.vue";
+import ToolStreamRecovery from "./ToolStreamRecovery.vue";
+import { t } from "@/i18n";
+import { useToolPanelRequests } from "../composables/useToolPanelRequests";
+import { useToolPanelOverview } from "../composables/useToolPanelOverview";
+import { useToolPanelSkills } from "../composables/useToolPanelSkills";
+import { useToolPanelStream } from "../composables/useToolPanelStream";
 
-
-const { streamActionLabel, streamDraftDeliveryLabel, formatStreamEventTime, formatStreamActionStatus, streamEventKindLabel, streamRiskLabel, streamEventId } = createStreamPresentation(t)
-
-type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
-type CapabilityKindFilter = CapabilityKind | ''
-type CapabilityRiskFilter = CapabilityRiskLevel | ''
-type ApprovalFilter = 'all' | 'required' | 'free'
-type SkillCategoryFilter = 'all' | string
-type HealthActionKey = 'ready' | 'approval' | 'mcp-error' | 'plugin-error' | 'trace'
-type ToolViewId = 'status' | 'stream' | 'capabilities' | 'skills' | 'history'
+type ToolViewId = "status" | "stream" | "capabilities" | "skills" | "history";
 
 const toolViews = computed<Array<{ id: ToolViewId; label: string }>>(() => [
-  { id: 'status', label: t('tools.view.status') },
-  { id: 'stream', label: t('tools.view.stream') },
-  { id: 'capabilities', label: t('tools.view.capabilities') },
-  { id: 'skills', label: t('tools.view.skills') },
-  { id: 'history', label: t('tools.view.history') },
-])
-const activeToolView = ref<ToolViewId>('status')
-const route = useRoute()
-const router = useRouter()
+  { id: "status", label: t("tools.view.status") },
+  { id: "stream", label: t("tools.view.stream") },
+  { id: "capabilities", label: t("tools.view.capabilities") },
+  { id: "skills", label: t("tools.view.skills") },
+  { id: "history", label: t("tools.view.history") },
+]);
 
-interface RiskOption {
-  value: CapabilityRiskLevel
-  label: string
-}
+const activeToolView = ref<ToolViewId>("status");
 
-type MCPRow = MCPServerConfigSnapshot & MCPServerStatusSnapshot & {
-  name: string
-  connected: boolean
-  tools_count: number
-  resources_count: number
-  prompts_count: number
-}
+const route = useRoute();
 
-const uiCapabilities = useUiCapabilities()
-const listStatus = ref<Record<string, { error: string; updatedAt: string }>>({})
-const listLabels = computed<Record<string, string>>(() => ({
-  plugins: t('tools.recovery.list.plugins'),
-  capabilities: t('tools.recovery.list.capabilities'),
-  history: t('tools.recovery.list.history'),
-  stream: t('tools.recovery.list.stream'),
-  events: t('tools.recovery.list.events'),
-  drafts: t('tools.recovery.list.drafts'),
-  actions: t('tools.recovery.list.actions'),
-  consumer: t('tools.recovery.list.consumer'),
-  obs: t('tools.recovery.list.obs'),
-  twitch: t('tools.recovery.list.twitch'),
-  skills: t('tools.recovery.list.skills'),
-  mcp: 'MCP',
-}))
-const actionResult = ref('')
-const uncertainRequestKey = `yuizaki.stream.unknown:${String(route.params.workspaceId || 'default')}`
-const readUncertainRequest = () => {
-  try { return window.sessionStorage.getItem(uncertainRequestKey) || '' } catch { return '' }
-}
-const uncertainStreamRequest = ref(readUncertainRequest())
-watch(uncertainStreamRequest, (requestId) => {
-  try {
-    if (requestId) window.sessionStorage.setItem(uncertainRequestKey, requestId)
-    else window.sessionStorage.removeItem(uncertainRequestKey)
-  } catch { /* The in-memory lock and server audit remain available. */ }
-}, { flush: 'sync' })
-const streamActionsLoaded = ref(false)
-const uncertainStreamAction = ref<StreamActionLookup | null>(null)
-const resolvingStreamAction = ref(false)
-const queryingStreamAction = ref(false)
-let streamDraftsInitialized = false
-let pageGeneration = 0
-const listSequences = new Map<string, number>()
-const beginListRead = (key: string) => {
-  const sequence = (listSequences.get(key) || 0) + 1
-  listSequences.set(key, sequence)
-  const generation = pageGeneration
-  listStatus.value[key] = { error: '', updatedAt: listStatus.value[key]?.updatedAt || '' }
-  return () => generation === pageGeneration && listSequences.get(key) === sequence
-}
-const listSucceeded = (key: string) => { listStatus.value[key] = { error: '', updatedAt: new Date().toLocaleString() } }
-const listFailed = (key: string, error: unknown) => {
-  listStatus.value[key] = { error: describeFailure(error, t('tools.recovery.refreshFailed')), updatedAt: listStatus.value[key]?.updatedAt || '' }
-}
-const logs = ref<ToolLogItem[]>([])
-const pluginTools = ref<PluginToolCapabilityContribution[]>([])
-const pluginStates = ref<PluginRuntimeState[]>([])
-const pluginLoadFailures = ref<PluginLoadFailure[]>([])
-const capabilities = ref<CapabilityDescriptor[]>([])
-const agentTrace = ref<AgentTraceSnapshot | null>(null)
-const mcpSnapshot = ref<MCPSnapshot | null>(null)
-const streamSnapshot = ref<StreamRuntimeSnapshot | null>(null)
-const streamProbe = ref<Record<string, unknown> | null>(null)
-const {
-  obsProfiles, obsCurrentProfile, obsEndpointDraft, obsPasswordDraft,
-  obsAllowRemote, obsProfileDraft, configuringObs, loadingObsProfiles, initializeObsFromSnapshot,
-} = useObsPanelState(streamSnapshot)
-const streamEvents = ref<StreamLocalEvent[]>([])
-const streamDrafts = ref<StreamReplyDraft[]>([])
-const streamActions = ref<StreamActionRecord[]>([])
-const streamExecution = ref<StreamExecuteResponse | null>(null)
-const streamPendingExecution = ref<{ requestId: string; action: string; params: Record<string, unknown> } | null>(null)
+const router = useRouter();
 
-const filterKind = ref<CapabilityKindFilter>('')
-const filterRisk = ref<CapabilityRiskFilter>('')
-const filterApproval = ref<ApprovalFilter>('all')
-const searchText = ref('')
-const selectedCapabilityId = ref('')
-const activeHealthKey = ref<HealthActionKey | ''>('')
-const skillSearchText = ref('')
-const skillCategoryFilter = ref<SkillCategoryFilter>('all')
-const skillImportInput = ref<HTMLInputElement | null>(null)
-const importedSkillItems = ref<ImportedSkillCatalogItem[]>([])
-const selectedSkillIds = ref(new Set<string>())
+const uiCapabilities = useUiCapabilities();
 
 const openMcpManagement = () => {
-  const workspaceId = String(route.params.workspaceId || 'default')
-  void router.push(`/w/${encodeURIComponent(workspaceId)}/agent-governance`)
+  const workspaceId = String(route.params.workspaceId || "default");
+  void router.push(`/w/${encodeURIComponent(workspaceId)}/agent-governance`);
+};
+
+const requests = useToolPanelRequests();
+const overview = reactive(useToolPanelOverview(requests));
+const skills = reactive(useToolPanelSkills(requests));
+const stream = reactive(useToolPanelStream(requests));
+
+function applyHealthAction(
+  action: Parameters<typeof overview.applyHealthAction>[0],
+) {
+  overview.applyHealthAction(action);
+  activeToolView.value = "capabilities";
 }
-
-const loadingCapabilities = ref(false)
-const loadingPlugins = ref(false)
-const loadingMcp = ref(false)
-const loadingStream = ref(false)
-const loadingStreamProbe = ref(false)
-const loadingStreamEvents = ref(false)
-const loadingStreamDrafts = ref(false)
-const loadingStreamActions = ref(false)
-const consumingStreamDrafts = ref(false)
-const loadingStreamDraftConsumer = ref(false)
-const loadingTwitchSubscriptions = ref(false)
-const loadingStreamModeration = ref(false)
-const streamDraftConsumer = ref<StreamDraftConsumerSnapshot | null>(null)
-const generatingStreamDraft = ref('')
-const reconfiguringTwitch = ref(false)
-const connectingTwitch = ref(false)
-const disconnectingTwitch = ref(false)
-const loadingStreamTakeover = ref(false)
-const loadingStreamExecute = ref(false)
-const streamTakeoverEnabled = ref(false)
-const streamModerationEnabled = ref(true)
-const streamModerationTermsInput = ref('')
-const streamModerationSlowModeSeconds = ref(0)
-const streamModerationMaxMessagesPerMinute = ref(30)
-const savingTwitchConfig = ref(false)
-const probingTwitchConfig = ref(false)
-const twitchConfigStatus = ref<Awaited<ReturnType<typeof systemClient.twitchConfig>> | null>(null)
-const twitchClientIdDraft = ref('')
-const twitchEventsubSecretDraft = ref('')
-const twitchEventsubTokenDraft = ref('')
-const twitchChatTokenDraft = ref('')
-const twitchBroadcasterIdDraft = ref('')
-const twitchSenderIdDraft = ref('')
-const twitchModeratorIdDraft = ref('')
-const twitchChannelDraft = ref('')
-const twitchUsernameDraft = ref('')
-const twitchEventsubCallbackUrlDraft = ref('')
-const twitchSubscriptionProviderDraft = ref('none')
-const twitchSubscriptionDraft = ref<string[]>([])
-const previewingStreamCapability = ref('')
-const loadingImportedSkills = ref(false)
-const savingImportedSkills = ref(false)
-const capabilityLoadError = ref('')
-const mcpLoadError = ref('')
-const streamLoadError = ref('')
-const importedSkillStorageError = ref('')
-const importedSkillBackendReady = ref(false)
-let pluginLoadSequence = 0
-let capabilityLoadSequence = 0
-let toolTraceLoadSequence = 0
-let mcpLoadSequence = 0
-
-const riskOptions = computed<RiskOption[]>(() => [
-  { value: 'safe', label: t('tools.risk.safe') },
-  { value: 'low', label: t('tools.risk.low') },
-  { value: 'medium', label: t('tools.risk.medium') },
-  { value: 'high', label: t('tools.risk.high') },
-  { value: 'critical', label: t('tools.risk.critical') },
-])
-
-const capabilityDescriptionOverrides = computed(() => createToolCapabilityDescriptionOverrides(t))
-
-const capabilityPresentation = createCapabilityPresentation({
-  translate: t,
-  descriptionOverrides: () => ({
-    byId: capabilityDescriptionOverrides.value.byId,
-    byName: capabilityDescriptionOverrides.value.byName,
-    byDescription: capabilityDescriptionOverrides.value.byDescription,
-  }),
-  riskOptions: () => riskOptions.value,
-})
-
-const { displayCapabilityDescription, riskLabel } = capabilityPresentation
-
-const normalizedSearch = computed(() => searchText.value.trim().toLowerCase())
-const normalizedSkillSearch = computed(() => skillSearchText.value.trim().toLowerCase())
-const loadingSnapshots = computed(() => loadingCapabilities.value || loadingPlugins.value || loadingMcp.value)
-
-const readyCapabilityCount = computed(() => capabilities.value.filter(isDirectExecutableCapability).length)
-const approvalRequiredCount = computed(() => capabilities.value.filter(item => item.requiresApproval).length)
-const pluginIssueCount = computed(() => (
-  pluginLoadFailures.value.length +
-  pluginStates.value.filter(item => ['blocked', 'error', 'degraded'].includes(item.status)).length
-))
-const allSkillItems = computed<ImportedSkillCatalogItem[]>(() => mergeSkillCatalogItems(curatedSkillRecommendations, importedSkillItems.value))
-const mcpRows = computed<MCPRow[]>(() => {
-  const snapshot = mcpSnapshot.value
-  if (!snapshot) return []
-  return Object.entries(snapshot.servers || {})
-    .map(([name, server]) => {
-      const status = snapshot.status?.[name] || {}
-      return {
-        ...server,
-        ...status,
-        name,
-        transport: status.transport || server.transport,
-        enabled: server.enabled,
-        connected: Boolean(status.connected),
-        tools_count: status.tools_count ?? 0,
-        resources_count: status.resources_count ?? 0,
-        prompts_count: status.prompts_count ?? 0,
-      }
-    })
-    .sort((left, right) => Number(right.enabled) - Number(left.enabled) || left.name.localeCompare(right.name, 'zh-CN'))
-})
-const mcpErrorCount = computed(() => mcpLoadError.value ? 1 : mcpRows.value.filter(isMcpErrored).length)
-const streamCapabilities = computed<StreamCapabilityDescriptor[]>(() => streamSnapshot.value?.capabilities ?? [])
-const streamDraftByEventId = computed(() => {
-  return indexStreamDrafts(streamDrafts.value)
-})
-const streamStatusLabel = computed(() => streamStateLabel(streamSnapshot.value?.state, t))
-const streamStatusTag = computed<TagType>(() => streamStatusTagType(streamSnapshot.value?.state))
-const streamPreviewExecutionReady = computed(() => {
-  return isStreamPreviewExecutionReady(streamSnapshot.value?.preview, streamCapabilities.value)
-})
-
-const twitchSubscriptionOptions = computed(() => [
-  { value: 'channel.chat.message', label: t('tools.stream.subscriptionChatMessage') },
-  { value: 'channel.follow', label: t('tools.stream.subscriptionFollow') },
-  { value: 'channel.subscribe', label: t('tools.stream.subscriptionSubscribe') },
-])
-const streamSubscriptionStatusLabel = computed(() => getStreamSubscriptionStatusLabel(
-  streamSnapshot.value?.platforms?.twitch?.subscriptionPlan,
-  t,
-))
-
-
-const healthItems = computed<ToolHealthItem[]>(() => buildToolHealthItems({
-  ready: readyCapabilityCount.value,
-  approval: approvalRequiredCount.value,
-  mcpError: mcpErrorCount.value,
-  pluginError: pluginIssueCount.value,
-  trace: recentToolLogs.value.length,
-}, t))
-
-const sourceCards = computed<CapabilitySourceCard[]>(() => buildCapabilitySourceCards(capabilities.value, t))
-
-const pluginHealthLabel = computed(() => {
-  const blocked = pluginStates.value.filter(item => ['blocked', 'error'].includes(item.status)).length
-  const degraded = pluginStates.value.filter(item => item.status === 'degraded').length
-  if (pluginLoadFailures.value.length) return t('tools.history.pluginLoadFailures', { count: pluginLoadFailures.value.length })
-  if (blocked) return t('tools.history.pluginBlocked', { count: blocked })
-  if (degraded) return t('tools.history.pluginDegraded', { count: degraded })
-  if (pluginStates.value.length) return t('tools.history.pluginLoaded', { count: pluginStates.value.length })
-  return t('tools.history.pluginEmpty')
-})
-
-const pluginHealthTagType = computed<TagType>(() => {
-  if (pluginLoadFailures.value.length) return 'danger'
-  if (pluginStates.value.some(item => ['blocked', 'error'].includes(item.status))) return 'danger'
-  if (pluginStates.value.some(item => item.status === 'degraded')) return 'warning'
-  if (pluginStates.value.length) return 'success'
-  return 'info'
-})
-
-const filteredCapabilities = computed(() => filterCapabilityDescriptors(
-  capabilities.value,
-  {
-    health: activeHealthKey.value === 'ready' || activeHealthKey.value === 'trace' ? activeHealthKey.value : '',
-    kind: filterKind.value,
-    risk: filterRisk.value,
-    approval: filterApproval.value,
-    query: normalizedSearch.value,
-  },
-  displayCapabilityDescription,
-))
-
-const selectedCapability = computed(() => {
-  const selected = filteredCapabilities.value.find(item => item.id === selectedCapabilityId.value)
-  return selected ?? filteredCapabilities.value[0] ?? null
-})
-
-const filteredSkillItems = computed(() => filterSkillCatalogItems(allSkillItems.value, {
-  query: normalizedSkillSearch.value,
-  category: skillCategoryFilter.value,
-}))
-
-const hasActiveSkillFilter = computed(() => Boolean(normalizedSkillSearch.value) || skillCategoryFilter.value !== 'all')
-const filteredImportedSkillItems = computed(() => filterImportedSkillItems(filteredSkillItems.value))
-const filteredImportedSkillIds = computed(() => filteredImportedSkillItems.value.map(skill => skill.id))
-const canDeleteFilteredSkills = computed(() => canDeleteFilteredImportedSkills(hasActiveSkillFilter.value, filteredSkillItems.value))
-const traceToolLogs = computed<ToolLogItem[]>(() => {
-  const snapshot = agentTrace.value
-  if (!snapshot) return []
-  const items: ToolLogItem[] = []
-  for (const step of snapshot.steps || []) {
-    if (!step.tool && !step.capability_id && !step.capability_kind) continue
-    items.push(toolLogFromStep(step, t))
-  }
-  for (const loop of snapshot.runtime_loop || []) {
-    const entry = toolLogFromRuntimeLoop(loop)
-    if (entry) items.push(entry)
-  }
-  return items
-})
-
-const recentToolLogs = computed(() => (
-  [...logs.value, ...traceToolLogs.value]
-    .sort((a, b) => b.sortKey.localeCompare(a.sortKey))
-    .slice(0, 20)
-))
-
-const activeFilterLabel = computed(() => {
-  const kind = sourceCards.value.find(item => item.kind === filterKind.value)?.title || t('tools.source.all')
-  const risk = filterRisk.value ? riskLabel(filterRisk.value) : t('tools.filter.allRisks')
-  const approval = filterApproval.value === 'required' ? t('tools.health.approval') : filterApproval.value === 'free' ? t('tools.approvalFree') : t('tools.filter.allApprovals')
-  const preset = healthItems.value.find(item => item.key === activeHealthKey.value)?.label
-  return `${preset || kind} 路 ${risk} 路 ${approval}`
-})
-
-
-
-
-function isMcpErrored(server: MCPRow) {
-  return Boolean(server.enabled && !server.connected && (server.last_error || server.inventory_error || server.message))
-}
-
-function applyHealthAction(action: HealthActionKey) {
-  activeHealthKey.value = action
-  activeToolView.value = 'capabilities'
-  if (action === 'ready') {
-    filterKind.value = ''
-    filterRisk.value = ''
-    filterApproval.value = 'all'
-    searchText.value = ''
-    return
-  }
-  if (action === 'approval') {
-    filterKind.value = ''
-    filterRisk.value = ''
-    filterApproval.value = 'required'
-    searchText.value = ''
-    return
-  }
-  if (action === 'mcp-error') {
-    filterKind.value = 'mcp-tool'
-    filterRisk.value = ''
-    filterApproval.value = 'all'
-    searchText.value = ''
-    return
-  }
-  if (action === 'plugin-error') {
-    filterKind.value = 'plugin-tool'
-    filterRisk.value = ''
-    filterApproval.value = 'all'
-    searchText.value = ''
-    return
-  }
-  if (action === 'trace') {
-    filterKind.value = ''
-    filterRisk.value = ''
-    filterApproval.value = 'all'
-    searchText.value = ''
-  }
-}
-
-const { openSkillImport, handleSkillFileImport, removeImportedSkill, loadImportedSkills, toggleSkillSelection, toggleFilteredSkillSelection, selectFilteredImportedSkills, clearSkillSelection, deleteSelectedSkills, deleteFilteredImportedSkills, pruneSelectedSkillIds } = useImportedSkills({
-  skillImportInput, importedSkillItems, selectedSkillIds, loadingImportedSkills, savingImportedSkills,
-  importedSkillStorageError, importedSkillBackendReady, hasActiveSkillFilter, filteredImportedSkillIds,
-  canDeleteFilteredSkills, beginListRead, listSucceeded, listFailed,
-})
-
-const pushLog = (text: string) => {
-  const now = new Date()
-  logs.value.unshift({
-    time: now.toLocaleTimeString(),
-    text,
-    source: t('tools.stream.localSource'),
-    status: 'ok',
-    sortKey: now.toISOString(),
-  })
-  if (logs.value.length > 20) logs.value.pop()
-}
-
-async function loadPlugins() {
-  const isCurrent = beginListRead('plugins')
-  const requestId = ++pluginLoadSequence
-  loadingPlugins.value = true
-  try {
-    const payload = await pluginClient.list()
-    if (!isCurrent()) return
-    if (requestId !== pluginLoadSequence) return
-    pluginTools.value = payload.toolCapabilities ?? []
-    pluginStates.value = payload.pluginStates ?? []
-    pluginLoadFailures.value = payload.loadFailures ?? []
-    listSucceeded('plugins')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('plugins', error)
-    if (requestId !== pluginLoadSequence) return
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    pushLog(t('tools.log.pluginLoadFailed', { message }))
-  } finally {
-    if (requestId === pluginLoadSequence) loadingPlugins.value = false
-  }
-}
-
-async function loadCapabilities() {
-  const isCurrent = beginListRead('capabilities')
-  const requestId = ++capabilityLoadSequence
-  loadingCapabilities.value = true
-  capabilityLoadError.value = ''
-  try {
-    const snapshot = await systemClient.capabilities()
-    if (!isCurrent()) return
-    if (requestId !== capabilityLoadSequence) return
-    capabilities.value = snapshot.capabilities ?? []
-    if (!capabilities.value.some(item => item.id === selectedCapabilityId.value) && capabilities.value[0]) {
-      selectedCapabilityId.value = capabilities.value[0].id
-    }
-    listSucceeded('capabilities')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('capabilities', error)
-    if (requestId !== capabilityLoadSequence) return
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    capabilityLoadError.value = t('tools.log.capabilityLoadFailed', { message })
-  } finally {
-    if (requestId === capabilityLoadSequence) loadingCapabilities.value = false
-  }
-}
-
-async function loadToolTrace() {
-  const isCurrent = beginListRead('history')
-  const requestId = ++toolTraceLoadSequence
-  try {
-    const snapshot = await systemClient.agentTrace()
-    if (!isCurrent()) return
-    if (requestId !== toolTraceLoadSequence) return
-    agentTrace.value = snapshot
-    listSucceeded('history')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('history', error)
-    if (requestId !== toolTraceLoadSequence) return
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    pushLog(t('tools.log.traceLoadFailed', { message }))
-  }
-}
-
-async function loadMcpServers() {
-  const isCurrent = beginListRead('mcp')
-  const requestId = ++mcpLoadSequence
-  loadingMcp.value = true
-  mcpLoadError.value = ''
-  try {
-    const snapshot = await systemClient.mcp()
-    if (!isCurrent()) return
-    if (requestId !== mcpLoadSequence) return
-    mcpSnapshot.value = snapshot
-    listSucceeded('mcp')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('mcp', error)
-    if (requestId !== mcpLoadSequence) return
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    mcpLoadError.value = t('tools.log.mcpLoadFailed', { message })
-  } finally {
-    if (requestId === mcpLoadSequence) loadingMcp.value = false
-  }
-}
-
-async function loadStream() {
-  const isCurrent = beginListRead('stream')
-  loadingStream.value = true
-  streamLoadError.value = ''
-  try {
-    const next = await systemClient.stream()
-    if (!isCurrent()) return
-    streamSnapshot.value = next
-    if (!loadingStreamTakeover.value && !resolvingStreamAction.value) {
-      streamTakeoverEnabled.value = next.policy?.humanTakeover !== false
-    }
-    if (streamDraftsInitialized) { listSucceeded('stream'); return }
-    streamDraftsInitialized = true
-    initializeObsFromSnapshot()
-    streamTakeoverEnabled.value = streamSnapshot.value.policy?.humanTakeover !== false
-    const moderation = streamSnapshot.value.policy?.moderation
-    streamModerationEnabled.value = moderation?.enabled !== false
-    streamModerationTermsInput.value = (moderation?.blockedTerms || []).join(', ')
-    streamModerationSlowModeSeconds.value = Number(moderation?.slowModeSeconds || 0)
-    streamModerationMaxMessagesPerMinute.value = Number(moderation?.maxMessagesPerMinute || 30)
-    twitchSubscriptionDraft.value = [...(streamSnapshot.value.platforms?.twitch?.subscriptionPlan?.desired || [])]
-    listSucceeded('stream')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('stream', error)
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    streamLoadError.value = t('tools.log.streamLoadFailed', { message })
-  } finally {
-    if (isCurrent()) loadingStream.value = false
-  }
-}
-
-const twitchDraftFields = {
-  clientId: twitchClientIdDraft, eventsubSecret: twitchEventsubSecretDraft, eventsubToken: twitchEventsubTokenDraft,
-  chatToken: twitchChatTokenDraft, broadcasterId: twitchBroadcasterIdDraft, senderId: twitchSenderIdDraft,
-  moderatorId: twitchModeratorIdDraft, channel: twitchChannelDraft, username: twitchUsernameDraft,
-  eventsubCallbackUrl: twitchEventsubCallbackUrlDraft,
-}
-const {
-  statusText: twitchConfigStatusText,
-  loadConfigStatus: loadTwitchConfigStatus,
-  probeConfig: probeTwitchConfig,
-  saveConfig: saveTwitchConfig,
-  clearConfig: clearTwitchConfig,
-} = useTwitchConfig({
-  state: {
-    status: twitchConfigStatus,
-    provider: twitchSubscriptionProviderDraft,
-    probing: probingTwitchConfig,
-    saving: savingTwitchConfig,
-    drafts: twitchDraftFields,
-    actionResult,
-  },
-  beginListRead,
-  listSucceeded,
-  listFailed,
-  loadStream,
-  translate: t,
-  describeFailure,
-  notify: {
-    warning: (message) => ElMessage.warning(message),
-    info: (message) => ElMessage.info(message),
-    success: (message) => ElMessage.success(message),
-    error: (message) => ElMessage.error(message),
-  },
-})
-
-const {
-  moderationSummary: streamModerationSummary,
-  configureObs,
-  clearObsPassword,
-  saveModeration: saveStreamModeration,
-  loadObsProfiles,
-  previewObsProfileSwitch,
-} = useStreamControls({
-  state: {
-    actionResult,
-    obsEndpoint: obsEndpointDraft,
-    obsPassword: obsPasswordDraft,
-    obsAllowRemote,
-    obsProfileDraft,
-    configuringObs,
-    obsProfiles,
-    obsCurrentProfile,
-    loadingObsProfiles,
-    streamLoadError,
-    moderationLoading: loadingStreamModeration,
-    moderationEnabled: streamModerationEnabled,
-    moderationTerms: streamModerationTermsInput,
-    moderationSlowModeSeconds: streamModerationSlowModeSeconds,
-    moderationMaxMessagesPerMinute: streamModerationMaxMessagesPerMinute,
-  },
-  beginListRead,
-  listSucceeded,
-  listFailed,
-  loadStream,
-  probeStream,
-  previewStream,
-  translate: t,
-  notify: {
-    warning: (message) => ElMessage.warning(message),
-    success: (message) => ElMessage.success(message),
-    error: (message) => ElMessage.error(message),
-  },
-})
-
-async function loadStreamEvents() {
-  const isCurrent = beginListRead('events')
-  loadingStreamEvents.value = true
-  try {
-    const result = await systemClient.streamEvents(20)
-    if (!isCurrent()) return
-    streamEvents.value = result.events ?? result.items ?? []
-    listSucceeded('events')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('events', error)
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.warning(t('tools.stream.eventsLoadFailed', { message }))
-  } finally {
-    if (isCurrent()) loadingStreamEvents.value = false
-  }
-}
-
-async function loadStreamDrafts() {
-  const isCurrent = beginListRead('drafts')
-  loadingStreamDrafts.value = true
-  try {
-    const result: StreamDraftsSnapshot = await systemClient.streamDrafts(20)
-    if (!isCurrent()) return
-    streamDrafts.value = result.drafts ?? []
-    listSucceeded('drafts')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('drafts', error)
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.warning(t('tools.stream.draftsLoadFailed', { message }))
-  } finally {
-    if (isCurrent()) loadingStreamDrafts.value = false
-  }
-}
-
-async function loadStreamDraftConsumer() {
-  const isCurrent = beginListRead('consumer')
-  try {
-    const next = await systemClient.streamDraftConsumer()
-    if (!isCurrent()) return
-    streamDraftConsumer.value = next
-    listSucceeded('consumer')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('consumer', error)
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.warning(t('tools.stream.draftConsumerLoadFailed', { message }))
-  }
-}
-
-async function toggleStreamDraftConsumer() {
-  if (loadingStreamDraftConsumer.value) return
-  loadingStreamDraftConsumer.value = true
-  try {
-    streamDraftConsumer.value = await systemClient.setStreamDraftConsumer(!streamDraftConsumer.value?.enabled)
-    ElMessage.success(streamDraftConsumer.value.enabled ? t('tools.stream.draftConsumerEnabled') : t('tools.stream.draftConsumerDisabled'))
-    await Promise.all([loadStreamEvents(), loadStreamDrafts()])
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.draftConsumerError', { message }))
-  } finally {
-    loadingStreamDraftConsumer.value = false
-  }
-}
-
-async function consumeStreamDrafts() {
-  if (consumingStreamDrafts.value) return
-  consumingStreamDrafts.value = true
-  try {
-    const result = await systemClient.consumeStreamDrafts({ limit: 3 })
-    if (!result.ok && !(result.created ?? 0)) {
-      ElMessage.warning(result.errors?.[0]?.error || t('tools.stream.noPendingEvents'))
-      return
-    }
-    await Promise.all([loadStreamEvents(), loadStreamDrafts()])
-    ElMessage.success(t('tools.stream.draftsConsumed', { attempted: result.attempted ?? 0, created: result.created ?? 0 }))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.consumeDraftsError', { message }))
-  } finally {
-    consumingStreamDrafts.value = false
-  }
-}
-
-async function loadStreamActions() {
-  streamActionsLoaded.value = false
-  const isCurrent = beginListRead('actions')
-  loadingStreamActions.value = true
-  try {
-    const result: StreamActionsSnapshot = await systemClient.streamActions(100)
-    if (!isCurrent()) return
-    if (result.ok !== true || !Array.isArray(result.unresolvedRequestIds)) throw new Error(result.error || t('tools.recovery.missingActions'))
-    streamActions.value = result.actions ?? []
-    streamActionsLoaded.value = true
-    if (!uncertainStreamRequest.value && result.unresolvedRequestIds?.length) {
-      uncertainStreamRequest.value = result.unresolvedRequestIds[0] || ''
-    }
-    listSucceeded('actions')
-  } catch (error) {
-    if (!isCurrent()) return
-    listFailed('actions', error)
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.warning(t('tools.stream.auditLoadFailed', { message }))
-  } finally {
-    if (isCurrent()) loadingStreamActions.value = false
-  }
-}
-
-async function reconfigureTwitch() {
-  if (reconfiguringTwitch.value) return
-  reconfiguringTwitch.value = true
-  try {
-    const result = await systemClient.reconfigureTwitch()
-    if (result.ok !== true) {
-      ElMessage.warning(String(result.error || t('tools.stream.twitchReconfigureNotApplied')))
-      return
-    }
-    await loadStream()
-    ElMessage.success(t('tools.stream.twitchReconfigured'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.twitchReconfigureError', { message }))
-  } finally {
-    reconfiguringTwitch.value = false
-  }
-}
-
-async function saveTwitchSubscriptions() {
-  if (loadingTwitchSubscriptions.value) return
-  loadingTwitchSubscriptions.value = true
-  try {
-    const result = await systemClient.configureTwitchSubscriptions(twitchSubscriptionDraft.value)
-    if (result.ok !== true) {
-      ElMessage.warning(String(result.error || t('tools.stream.subscriptionNotSaved')))
-      return
-    }
-    await loadStream()
-    ElMessage.success(t('tools.stream.subscriptionSavedMessage'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.subscriptionSaveError', { message }))
-  } finally {
-    loadingTwitchSubscriptions.value = false
-  }
-}
-
-const twitchIrcStatusLabel = computed(() => {
-  const connection = streamSnapshot.value?.platforms?.twitch?.ircConnection
-  if (!connection) return t('tools.state.disabled')
-  if (connection.status === 'connected') return t('tools.stream.ircConnected')
-  if (connection.status === 'connecting') return t('tools.stream.ircConnecting')
-  if (connection.status === 'backoff') {
-    const seconds = connection.nextRetryInSeconds
-    return seconds == null ? t('tools.stream.ircWaitingReconnect') : t('tools.stream.ircWaitingReconnectSeconds', { seconds: Math.ceil(seconds) })
-  }
-  if (connection.status === 'unconfigured') return t('tools.state.notConfigured')
-  if (connection.status === 'revoked') return t('tools.stream.ircRevoked')
-  return t('tools.stream.ircDisconnected')
-})
-
-async function connectTwitch() {
-  if (connectingTwitch.value) return
-  connectingTwitch.value = true
-  try {
-    const result = await systemClient.connectTwitch()
-    await loadStream()
-    if (result.ok) ElMessage.success(t('tools.stream.ircConnectRequested'))
-    else ElMessage.warning(t('tools.stream.ircNotConnected'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.ircConnectError', { message }))
-  } finally {
-    connectingTwitch.value = false
-  }
-}
-
-async function disconnectTwitch() {
-  if (disconnectingTwitch.value) return
-  disconnectingTwitch.value = true
-  try {
-    await systemClient.disconnectTwitch()
-    await loadStream()
-    ElMessage.success(t('tools.stream.ircDisconnectedMessage'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.ircDisconnectError', { message }))
-  } finally {
-    disconnectingTwitch.value = false
-  }
-}
-
-
-async function generateStreamDraft(event: StreamLocalEvent) {
-  if (generatingStreamDraft.value) return
-  const eventId = streamEventId(event)
-  if (!eventId) {
-    ElMessage.warning(t('tools.stream.eventMissingId'))
-    return
-  }
-  generatingStreamDraft.value = eventId
-  try {
-    const result = await systemClient.generateStreamDraft({ eventId })
-    if (!result.ok && !result.draft) {
-      ElMessage.warning(result.error || t('tools.stream.draftGenerateFailed'))
-      return
-    }
-    if (result.draft) {
-      streamDrafts.value = [result.draft, ...streamDrafts.value.filter(item => item.requestId !== result.draft?.requestId)].slice(0, 20)
-    }
-    ElMessage.success(result.draft?.status === 'generated' ? t('tools.stream.draftGeneratedLocal') : t('tools.stream.draftGenerateFailedNoSend'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.draftGenerateError', { message }))
-  } finally {
-    generatingStreamDraft.value = ''
-  }
-}
-
-async function retryStreamDraft(draft: StreamReplyDraft) {
-  if (generatingStreamDraft.value) return
-  const eventId = String(draft.eventId || '').trim()
-  if (!eventId) {
-    ElMessage.warning(t('tools.stream.draftMissingId'))
-    return
-  }
-  generatingStreamDraft.value = eventId
-  try {
-    const result = await systemClient.generateStreamDraft({ eventId, retry: true })
-    if (!result.ok && !result.draft) {
-      ElMessage.warning(result.error || t('tools.stream.draftRetryFailed'))
-      return
-    }
-    if (result.draft) {
-      streamDrafts.value = [result.draft, ...streamDrafts.value.filter(item => item.requestId !== result.draft?.requestId)].slice(0, 20)
-    }
-    ElMessage.success(result.draft?.status === 'generated' ? t('tools.stream.draftRegenerated') : t('tools.stream.draftRetryFailedNoSend'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.draftRetryError', { message }))
-  } finally {
-    generatingStreamDraft.value = ''
-  }
-}
-
-
-async function toggleStreamTakeover() {
-  loadingStreamTakeover.value = true
-  try {
-    const result = await systemClient.setStreamTakeover(!streamTakeoverEnabled.value)
-    if (!result.ok) {
-      ElMessage.warning(result.error || t('tools.stream.takeoverNotUpdated'))
-      return
-    }
-    streamTakeoverEnabled.value = result.enabled ?? !streamTakeoverEnabled.value
-    if (result.state && streamSnapshot.value) streamSnapshot.value = { ...streamSnapshot.value, state: result.state, policy: result.policy ?? streamSnapshot.value.policy }
-    ElMessage.success(streamTakeoverEnabled.value ? t('tools.stream.takeoverEnabledMessage') : t('tools.stream.takeoverDisabledMessage'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.takeoverError', { message }))
-  } finally {
-    loadingStreamTakeover.value = false
-  }
-}
-
-
-
-
-async function probeStream() {
-  loadingStreamProbe.value = true
-  streamLoadError.value = ''
-  try {
-    const result = await systemClient.probeStream()
-    streamProbe.value = result.probe ?? null
-    if (result.state && streamSnapshot.value) streamSnapshot.value = { ...streamSnapshot.value, state: result.state }
-    await loadStream()
-    if (!result.ok) ElMessage.warning(result.error || t('tools.stream.probeNotPassed'))
-    else ElMessage.success(t('tools.stream.probeDone'))
-  } catch (error) {
-    const message = describeFailure(error, t('tools.log.unknownError'))
-    ElMessage.error(t('tools.stream.probeError', { message }))
-  } finally {
-    loadingStreamProbe.value = false
-  }
-}
-
-const {
-  previewStream,
-  previewDraftSend,
-  reconcileStreamExecution,
-  takeOverStreamRecovery,
-  resolveUnknownStreamAction,
-  confirmStreamExecution,
-} = useStreamExecution({
-  state: {
-    actionResult,
-    snapshot: streamSnapshot,
-    execution: streamExecution,
-    pending: streamPendingExecution,
-    uncertainRequest: uncertainStreamRequest,
-    uncertainAction: uncertainStreamAction,
-    resolving: resolvingStreamAction,
-    querying: queryingStreamAction,
-    loading: loadingStreamExecute,
-    actionsLoaded: streamActionsLoaded,
-    takeoverEnabled: streamTakeoverEnabled,
-    previewing: previewingStreamCapability,
-  },
-  pageGeneration: () => pageGeneration,
-  pageIsActive: () => pageLifecycle.active.value,
-  canUseHostHttp: () => uiCapabilities.capability('hostHttp').available,
-  listSucceeded,
-  listFailed,
-  loadStream,
-  loadStreamActions,
-  loadStreamDrafts,
-  loadStreamEvents,
-  loadStreamDraftConsumer,
-  translate: t,
-  streamActionLabel,
-  streamRiskLabel,
-  confirm: async (message, title, confirmButtonText) => {
-    await ElMessageBox.confirm(
-      message,
-      title,
-      { type: 'warning', confirmButtonText, cancelButtonText: t('tools.action.cancel') },
-    )
-  },
-  notify: {
-    warning: (message) => ElMessage.warning(message),
-    success: (message) => ElMessage.success(message),
-    error: (message) => ElMessage.error(message),
-  },
-})
 
 async function refreshSnapshots() {
-  await Promise.all([loadPlugins(), loadCapabilities(), loadToolTrace(), loadMcpServers(), loadStream(), loadTwitchConfigStatus(), loadStreamEvents(), loadStreamDrafts(), loadStreamActions(), loadStreamDraftConsumer()])
+  await Promise.all([overview.refresh(), stream.refresh()]);
 }
 
-watch(importedSkillItems, pruneSelectedSkillIds)
-
-const pageLifecycle = usePanelLifecycle(async () => {
-  await Promise.all([loadImportedSkills(), refreshSnapshots(), uiCapabilities.refresh()])
-  if (uncertainStreamRequest.value) await reconcileStreamExecution()
-}, () => {
-  pageGeneration += 1
-  pluginLoadSequence += 1
-  capabilityLoadSequence += 1
-  toolTraceLoadSequence += 1
-  mcpLoadSequence += 1
-  streamActionsLoaded.value = false
-  queryingStreamAction.value = false
-  loadingPlugins.value = false
-  loadingCapabilities.value = false
-  loadingMcp.value = false
-  loadingImportedSkills.value = false
-  loadingStream.value = false
-  loadingStreamEvents.value = false
-  loadingStreamDrafts.value = false
-  loadingStreamActions.value = false
-  loadingObsProfiles.value = false
-})
+usePanelLifecycle(
+  async () => {
+    requests.active.value = true;
+    await Promise.all([
+      skills.loadImportedSkills(),
+      refreshSnapshots(),
+      uiCapabilities.refresh(),
+    ]);
+    if (stream.uncertainStreamRequest) await stream.reconcileStreamExecution();
+  },
+  () => {
+    requests.invalidate();
+    overview.pause();
+    skills.pause();
+    stream.pause();
+  },
+);
 </script>
 
 <style scoped src="./ToolPanel.css"></style>

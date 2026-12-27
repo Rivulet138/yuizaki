@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { panelDeclarations } from '../tests/panel-script.mjs'
 import { useStreamControls } from '../composables/useStreamControls'
 import { useStreamExecution } from '../composables/useStreamExecution'
+import { useToolPanelRequests } from '../composables/useToolPanelRequests'
 
 const api = vi.hoisted(() => ({ obsProfiles: vi.fn(), executeStream: vi.fn(), streamAction: vi.fn() }))
 vi.mock('@/api/client', () => ({ systemClient: api }))
@@ -19,7 +20,7 @@ describe('tool list request ownership', () => {
     const pending: Array<(value: unknown) => void> = []
     const loading = ref(false)
     const env = {
-      ref, pageGeneration: 0, listSequences: new Map(), listStatus: ref({}),
+      ref,
       systemClient: { [api]: vi.fn(() => new Promise(resolve => pending.push(resolve))) },
       [flag]: loading, streamLoadError: ref(''), streamSnapshot: ref(null),
       loadingStreamTakeover: ref(false), resolvingStreamAction: ref(false), streamTakeoverEnabled: ref(false),
@@ -29,7 +30,9 @@ describe('tool list request ownership', () => {
       listSucceeded: vi.fn(), listFailed: vi.fn(), describeFailure: (error: Error) => error.message,
       ElMessage: { warning: vi.fn(), error: vi.fn() }, t: (key: string) => key,
     }
-    const compiled = panelDeclarations(new URL('./ToolPanel.vue', import.meta.url), ['beginListRead', name])
+    const requestState = useToolPanelRequests()
+    env.beginListRead = requestState.beginListRead
+    const compiled = panelDeclarations(new URL('../composables/useToolPanelStream.ts', import.meta.url), [name])
     const load = new Function(...Object.keys(env), `${compiled}; return ${name}`)(...Object.values(env))
     const old = load()
     const latest = load()
