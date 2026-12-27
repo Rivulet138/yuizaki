@@ -44,6 +44,7 @@ import {
 import { applyPetRendererConfig } from "./pet-renderer-config";
 import { loadPetRendererModel } from "./pet-renderer-model-loading";
 import { applyPetRendererTransform } from "./pet-renderer-transform-controller";
+import { disposePetRenderer } from "./pet-renderer-disposal";
 import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
 import { PetRenderCoordinator } from "./pet-render-coordinator";
 import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
@@ -54,7 +55,6 @@ import { setupPetRendererModelInteractivity } from "./pet-renderer-model-interac
 import {
 	clamp,
 } from "./pet-interaction-utils";
-import { destroyCurrentModel } from "./pet-model-runtime";
 import {
 	type CompatiblePixiApp,
 	createPixiApp,
@@ -1092,51 +1092,32 @@ class PetRenderer {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
-		this.invalidateLive2DVisualCalibration();
-		this.modelLoadRecovery.beginGeneration();
-		this.embodiment.destroy();
-		this.hoverMoveCoalescer.cancel();
-		this.avatarCommandController.clearScheduling();
-
-		this.gestureController.destroy();
-		this.adjustmentController?.destroy();
-
-		this.mouseCapture.destroy();
-		this.windowDrag.clearFailsafe();
-
-		this.placementPersistence.destroy();
-
-		this.quickMenu.destroy();
-
-		this.stopPerformanceController();
-		this.setupGlobalListeners(false);
-
-		if (this.model) {
-			this.model = destroyCurrentModel(this.app, this.model);
-		}
-
-		if (this.live2dViewport) {
-			this.app?.stage.removeChild(this.live2dViewport);
-			this.live2dViewport.destroy();
-			this.live2dViewport = null;
-		}
-
-		if (this.live2dRuntime) {
-			this.live2dRuntime.destroy();
-			this.live2dRuntime = null;
-		}
-
-		if (this.vrmRuntime) {
-			this.vrmRuntime.destroy();
-			this.vrmRuntime = null;
-		}
-
-		if (this.app) {
-			this.app.destroy(true);
-			this.app = null;
-		}
+		disposePetRenderer({
+			invalidateVisualCalibration: () => this.invalidateLive2DVisualCalibration(),
+			beginModelLoadGeneration: () => { this.modelLoadRecovery.beginGeneration(); },
+			destroyEmbodiment: () => this.embodiment.destroy(),
+			cancelHoverMove: () => this.hoverMoveCoalescer.cancel(),
+			clearAvatarScheduling: () => this.avatarCommandController.clearScheduling(),
+			destroyGesture: () => this.gestureController.destroy(),
+			destroyAdjustment: () => this.adjustmentController?.destroy(),
+			destroyMouseCapture: () => this.mouseCapture.destroy(),
+			clearWindowDragFailsafe: () => this.windowDrag.clearFailsafe(),
+			destroyPlacementPersistence: () => this.placementPersistence.destroy(),
+			destroyQuickMenu: () => this.quickMenu.destroy(),
+			stopPerformanceController: () => this.stopPerformanceController(),
+			detachGlobalListeners: () => this.setupGlobalListeners(false),
+			getApp: () => this.app,
+			getModel: () => this.model,
+			setModel: (model) => { this.model = model; },
+			getLive2dViewport: () => this.live2dViewport,
+			setLive2dViewport: (viewport) => { this.live2dViewport = viewport; },
+			getLive2dRuntime: () => this.live2dRuntime,
+			setLive2dRuntime: (runtime) => { this.live2dRuntime = runtime; },
+			getVrmRuntime: () => this.vrmRuntime,
+			setVrmRuntime: (runtime) => { this.vrmRuntime = runtime; },
+			setApp: (app) => { this.app = app; },
+		});
 	}
-
 	private showNotice(text: string): void {
 		if (!this.noticeEl) {
 			this.noticeEl = document.createElement("div");
