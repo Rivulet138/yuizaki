@@ -33,7 +33,7 @@ import { PetQuickMenuController } from "./pet-quick-menu-controller";
 import { PetGestureController } from "./pet-gesture-controller";
 import { PetAdjustmentController } from "./pet-adjustment-controller";
 import { PetPlacementPersistence } from "./pet-placement-persistence";
-import { registerPetRendererIpcListeners } from "./pet-renderer-ipc";
+import { bindPetRendererIpcListeners } from "./pet-renderer-ipc";
 import { PetModelLoadRecovery } from "./pet-model-load-recovery";
 import { PointerMoveCoalescer } from "./pet-pointer-coalescer";
 import {
@@ -817,14 +817,15 @@ class PetRenderer {
 	}
 
 	private setupIPCListeners(): void {
-		registerPetRendererIpcListeners({
-			interactToggle: (enabled) => {
-				this.interactMode = Boolean(enabled);
-				if (!this.interactMode && this.isDraggingWindow) this.finishWindowDrag();
-				document.body.classList.toggle("interact-mode", this.interactMode);
+		bindPetRendererIpcListeners({
+			setInteractMode: (enabled) => {
+				this.interactMode = enabled;
+				document.body.classList.toggle("interact-mode", enabled);
 				this.adjustmentController?.sync();
-				this.syncMouseCaptureFromLastPoint("interact-toggle", true);
 			},
+			isDraggingWindow: () => this.isDraggingWindow,
+			finishWindowDrag: () => this.finishWindowDrag(),
+			syncMouseCaptureFromLastPoint: (reason, immediate) => this.syncMouseCaptureFromLastPoint(reason, immediate),
 			applyConfig: (patch) => this.applyConfig(patch),
 			requestState: () => this.reportState(true),
 			requestAvatarCapabilities: () => this.publishAvatarCapabilities(),

@@ -8,6 +8,27 @@ import {
 } from "../shared/pet-control";
 import type { Live2DBehaviorState } from "./runtime/live2d-behavior-controller";
 
+export interface PetRendererIpcBindingContext {
+  setInteractMode(enabled: boolean): void;
+  isDraggingWindow(): boolean;
+  finishWindowDrag(): void;
+  syncMouseCaptureFromLastPoint(reason: string, immediate?: boolean): void;
+  applyConfig(patch: PetControlConfigPatch): void;
+  requestState(): void;
+  requestAvatarCapabilities(): void;
+  avatarCommand(data: unknown): void;
+  setExpression(name: string): void;
+  setExpressionMix(payload: PetExpressionMixPayload): void;
+  setBehaviorState(state: Live2DBehaviorState, durationMs: number): void;
+  setCompanionIdleProfile(profile: PetCompanionIdleProfile): void;
+  startLipSync(audioUrl: string, requestId?: string): void;
+  stopLipSync(interrupted: boolean): void;
+  setExternalLipSync(payload: PetLipSyncLevelPayload): void;
+  setExternalViseme(payload: PetLipSyncVisemePayload): void;
+  triggerEmotion(payload: PetResolvedEmotionTrigger): void;
+  playMotion(group: string, index: number): void;
+}
+
 export interface PetRendererIpcActions {
   interactToggle(enabled: unknown): void;
   applyConfig(patch: PetControlConfigPatch): void;
@@ -94,5 +115,34 @@ export const registerPetRendererIpcListeners = (actions: PetRendererIpcActions):
     const payload = data as { name?: string; group?: string; index?: number };
     const motionGroup = payload?.group ?? payload?.name;
     if (motionGroup) actions.playMotion(motionGroup, payload?.index ?? 0);
+  });
+};
+
+export const bindPetRendererIpcListeners = (
+  context: PetRendererIpcBindingContext,
+): void => {
+  registerPetRendererIpcListeners({
+    interactToggle: (enabled) => {
+      const nextInteractMode = Boolean(enabled);
+      context.setInteractMode(nextInteractMode);
+      if (!nextInteractMode && context.isDraggingWindow()) {
+        context.finishWindowDrag();
+      }
+      context.syncMouseCaptureFromLastPoint("interact-toggle", true);
+    },
+    applyConfig: context.applyConfig,
+    requestState: context.requestState,
+    requestAvatarCapabilities: context.requestAvatarCapabilities,
+    avatarCommand: context.avatarCommand,
+    setExpression: context.setExpression,
+    setExpressionMix: context.setExpressionMix,
+    setBehaviorState: context.setBehaviorState,
+    setCompanionIdleProfile: context.setCompanionIdleProfile,
+    startLipSync: context.startLipSync,
+    stopLipSync: context.stopLipSync,
+    setExternalLipSync: context.setExternalLipSync,
+    setExternalViseme: context.setExternalViseme,
+    triggerEmotion: context.triggerEmotion,
+    playMotion: context.playMotion,
   });
 };
