@@ -431,6 +431,10 @@ it("retains scoped CSS selectors, declarations, and media rules after extraction
     scopedRules([
       "./ToolStreamPanel.vue",
       "./ToolStreamConnectionControls.vue",
+      "./ToolStreamConnectionStatus.vue",
+      "./ToolStreamTwitchCredentials.vue",
+      "./ToolStreamObsConnectionControls.vue",
+      "./ToolStreamSafetyControls.vue",
       "./ToolStreamOperationPanel.vue",
       "./ToolStreamEventDrafts.vue",
     ]).sort(),
