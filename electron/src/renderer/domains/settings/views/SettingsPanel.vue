@@ -481,6 +481,7 @@ import { useResourceProgressPolling } from '../composables/useResourceProgressPo
 import { useSettingsResourceActions } from '../composables/useSettingsResourceActions'
 import { useMemoryIndexRebuild } from '../composables/useMemoryIndexRebuild'
 import { useSettingsKeyOperations } from '../composables/useSettingsKeyOperations'
+import { useSettingsLlmModelDiscovery } from '../composables/useSettingsLlmModelDiscovery'
 import { useSettingsLocalRuntime } from '../composables/useSettingsLocalRuntime'
 import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
@@ -498,8 +499,8 @@ import SettingsSvcSection, { type SvcSettings } from '../components/SettingsSvcS
 import SettingsDesktopInputSection from '../components/SettingsDesktopInputSection.vue'
 import SettingsInterfaceSection from '../components/SettingsInterfaceSection.vue'
 import SettingsResourcesSection from '../components/SettingsResourcesSection.vue'
-import { isLocalLlmEndpoint, migrateLegacyLlmDefaults, normalizeOpenAiBaseUrl, shouldAutoDiscoverLlmModels } from '../llmDiscovery'
-import { LLM_PROVIDER_BASE_URLS, choosePreferredLlmModel, getLlmProviderOptions, inferLlmProviderPreset } from '../llmProviders'
+import { isLocalLlmEndpoint, migrateLegacyLlmDefaults, normalizeOpenAiBaseUrl } from '../llmDiscovery'
+import { LLM_PROVIDER_BASE_URLS, getLlmProviderOptions, inferLlmProviderPreset } from '../llmProviders'
 import type { LlmProviderPreset } from '../llmProviders'
 import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmProfileNeedsApiKey, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
 import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '../resourceStatus'
@@ -520,10 +521,6 @@ type SettingsPatch = Record<string, unknown>
 type AlertType = 'success' | 'warning' | 'info' | 'error'
 type StorageCleanupTarget = Exclude<StorageCategoryId, 'visual_frames'>
 const DEFAULT_EMBEDDING_MODEL = 'Qwen/Qwen3-Embedding-0.6B'
-type LlmModelDiscoveryOptions = {
-  forceAutoSelect?: boolean
-  manual?: boolean
-}
 type LlmProfileField = keyof LlmProfile
 type LlmProfiles = Partial<Record<LlmProviderPreset, LlmProfile>>
 type LlmVisionPatch = Partial<{
@@ -750,12 +747,6 @@ const lastApplied = ref<string[]>([])
 const lastRuntimePending = ref<string[]>([])
 const SAVE_DEBOUNCE_MS = 350
 const SAVE_MAX_WAIT_MS = 1000
-let modelDiscoveryTimeout: SaveTimeout | null = null
-let modelDiscoveryRun = 0
-let lastLlmModelDiscoveryKey = ''
-let activeLlmModelDiscoveryKey: string | null = null
-let scheduledLlmModelDiscoveryKey: string | null = null
-let suppressModelDiscovery = false
 const saveOwner = Symbol('settings-panel')
 let saveErrorId: symbol | null = null
 const pendingSavePatch = saveQueue.pending
@@ -784,8 +775,6 @@ const setValueJson = ref('')
 const setValueMode = ref<'json' | 'string'>('json')
 const keyOperation = ref<'read' | 'write' | 'reset' | 'rollback' | ''>('')
 const keyError = ref('')
-const llmModelStatus = ref('')
-const llmModelAutoSelected = ref(false)
 const backendTokenInput = ref('')
 const backendTokenStatus = ref<BackendTokenStatusResponse | null>(null)
 const backendTokenStatusRequest = useDomainRequest<BackendTokenStatusResponse>()
@@ -830,15 +819,29 @@ const storageStatus = ref<StorageStatusPayload | null>(null)
 const storageLoading = ref(false)
 const storageActionKey = ref('')
 
-const invalidateLlmModelDiscovery = (options: { preserveLast?: boolean } = {}) => {
-  modelDiscoveryRun += 1
-  activeLlmModelDiscoveryKey = null
-  scheduledLlmModelDiscoveryKey = null
-  if (!options.preserveLast) lastLlmModelDiscoveryKey = ''
-  if (modelDiscoveryTimeout) clearTimeout(modelDiscoveryTimeout)
-  modelDiscoveryTimeout = null
-  llmModelsRequest.reset()
-}
+const {
+  llmModelStatus,
+  llmModelAutoSelected,
+  suppressModelDiscovery,
+  invalidateLlmModelDiscovery,
+  discoverLlmModels,
+  scheduleLlmModelDiscovery,
+  scheduleLlmApiKeyDiscovery,
+  stopLlmModelDiscoveryTimer,
+} = useSettingsLlmModelDiscovery({
+  form,
+  llmProviderPreset,
+  llmProviderNeedsApiKey: computed(() => llmProviderNeedsApiKey.value),
+  llmApiKeyStored,
+  llmModels,
+  llmModelsRequest,
+  loadLlmModels,
+  flushPendingSave: () => flushPendingSave(),
+  isUnmounted: () => unmounted,
+  isSectionVisible: () => isSectionVisible('llm'),
+  saveLlmField: (field, value) => saveLlmField(field, value),
+  translate: t,
+})
 
 const llmProviderOptions = computed(() => getLlmProviderOptions(t('common.custom')))
 const llmVisionSettings = computed(() => ({
@@ -1367,12 +1370,6 @@ const llmModelStatusLabel = computed(() => getLlmModelStatusLabel({
   status: llmModelStatus.value,
 }, t))
 
-const canAutoDiscoverLlmModels = computed(() => {
-  return shouldAutoDiscoverLlmModels(
-    form.llm.base_url,
-    llmProviderNeedsApiKey.value ? (form.llm.api_key || (llmApiKeyStored.value ? SETTINGS_SECRET_MASK : '')) : '',
-  )
-})
 
 const saveError = computed(() => [...saveQueue.failureScopes.value.values()].reverse()
   .find(failure => failure.owner === saveOwner)?.error || updateRequest.error)
@@ -1992,34 +1989,6 @@ const resetCurrentTtsProfile = async () => {
   ElMessage.success(t('settings.messages.providerProfileReset'))
 }
 
-const shouldAutoSelectLlmModel = (models: string[], options?: LlmModelDiscoveryOptions): boolean => {
-  const current = form.llm.model.trim()
-  if (options?.forceAutoSelect) return true
-  if (!current) return true
-  return !models.includes(current)
-}
-
-const applyDetectedLlmModel = (models: string[], options?: LlmModelDiscoveryOptions) => {
-  if (!shouldAutoSelectLlmModel(models, options)) {
-    llmModelAutoSelected.value = false
-    return
-  }
-
-  const nextModel = choosePreferredLlmModel(models, llmProviderPreset.value)
-  if (!nextModel || form.llm.model.trim() === nextModel) return
-
-  form.llm.model = nextModel
-  llmModelAutoSelected.value = true
-  saveLlmField('model', nextModel)
-}
-
-const llmModelDiscoveryKey = (): string => JSON.stringify([
-  llmProviderPreset.value,
-  normalizeOpenAiBaseUrl(form.llm.base_url),
-  llmProviderNeedsApiKey.value ? (form.llm.api_key.trim() || (llmApiKeyStored.value ? SETTINGS_SECRET_MASK : '')) : '',
-  form.llm.timeout,
-])
-
 const refreshBackendTokenStatus = async () => {
   const result = await backendTokenStatusRequest.execute(() => settingsClient.backendTokenStatus())
   if (result) {
@@ -2329,110 +2298,6 @@ const cleanupAllStorage = async () => {
   await cleanupStorage(targets)
 }
 
-const discoverLlmModels = async (options?: LlmModelDiscoveryOptions) => {
-  if (!options?.manual && !isSectionVisible('llm')) return
-  if (modelDiscoveryTimeout) clearTimeout(modelDiscoveryTimeout)
-  modelDiscoveryTimeout = null
-  if (!(await flushPendingSave()) || unmounted) return
-  if (!options?.manual && !isSectionVisible('llm')) return
-  const baseUrl = normalizeOpenAiBaseUrl(form.llm.base_url)
-  const provider = llmProviderPreset.value
-  const apiKey = llmProviderNeedsApiKey.value
-    ? (form.llm.api_key.trim() || (llmApiKeyStored.value ? SETTINGS_SECRET_MASK : ''))
-    : ''
-  const timeout = form.llm.timeout
-  const modelBeforeLookup = form.llm.model
-  const discoveryKey = llmModelDiscoveryKey()
-  if (!options?.manual && activeLlmModelDiscoveryKey === discoveryKey && llmModelsRequest.loading) return
-  const runId = ++modelDiscoveryRun
-  activeLlmModelDiscoveryKey = discoveryKey
-  if (!baseUrl) {
-    activeLlmModelDiscoveryKey = null
-    llmModels.value = []
-    llmModelStatus.value = ''
-    llmModelAutoSelected.value = false
-    llmModelsRequest.reset()
-    return
-  }
-  if (!options?.manual && !canAutoDiscoverLlmModels.value) {
-    activeLlmModelDiscoveryKey = null
-    llmModels.value = []
-    llmModelStatus.value = t('settings.llm.modelsSkippedNoKey')
-    llmModelAutoSelected.value = false
-    llmModelsRequest.reset()
-    return
-  }
-
-  const result = await loadLlmModels({
-    provider,
-    base_url: baseUrl,
-    api_key: apiKey,
-    timeout,
-  })
-  const currentApiKey = llmProviderNeedsApiKey.value
-    ? (form.llm.api_key.trim() || (llmApiKeyStored.value ? SETTINGS_SECRET_MASK : ''))
-    : ''
-  if (
-    runId !== modelDiscoveryRun
-    || provider !== llmProviderPreset.value
-    || baseUrl !== normalizeOpenAiBaseUrl(form.llm.base_url)
-    || apiKey !== currentApiKey
-    || timeout !== form.llm.timeout
-  ) return
-
-  activeLlmModelDiscoveryKey = null
-  lastLlmModelDiscoveryKey = discoveryKey
-
-  if (result?.ok) {
-    llmModels.value = result.models
-    if (form.llm.model === modelBeforeLookup) applyDetectedLlmModel(result.models, options)
-    llmModelStatus.value = result.models.length
-      ? t('settings.llm.modelsDetected', {
-        count: result.models.length,
-        selected: llmModelAutoSelected.value ? t('settings.llm.modelsSelected', { model: form.llm.model }) : '',
-      })
-      : (result.message || t('settings.llm.modelsEmpty'))
-  } else if (result) {
-    llmModels.value = []
-    llmModelStatus.value = result.message || t('settings.llm.modelsFailed')
-    llmModelAutoSelected.value = false
-  }
-}
-
-const scheduleLlmModelDiscovery = (options?: LlmModelDiscoveryOptions) => {
-  if (suppressModelDiscovery || (!options?.manual && !isSectionVisible('llm'))) return
-  const discoveryKey = llmModelDiscoveryKey()
-  if (
-    !options?.manual
-    && (discoveryKey === lastLlmModelDiscoveryKey
-      || discoveryKey === activeLlmModelDiscoveryKey
-      || discoveryKey === scheduledLlmModelDiscoveryKey)
-  ) return
-  invalidateLlmModelDiscovery()
-  if (!normalizeOpenAiBaseUrl(form.llm.base_url)) {
-    llmModels.value = []
-    llmModelStatus.value = ''
-    llmModelAutoSelected.value = false
-    llmModelsRequest.reset()
-    lastLlmModelDiscoveryKey = discoveryKey
-    return
-  }
-  if (!options?.manual && !canAutoDiscoverLlmModels.value) {
-    llmModels.value = []
-    llmModelStatus.value = t('settings.llm.modelsSkippedNoKey')
-    llmModelAutoSelected.value = false
-    llmModelsRequest.reset()
-    lastLlmModelDiscoveryKey = discoveryKey
-    return
-  }
-  scheduledLlmModelDiscoveryKey = discoveryKey
-  modelDiscoveryTimeout = setTimeout(() => {
-    modelDiscoveryTimeout = null
-    scheduledLlmModelDiscoveryKey = null
-    void discoverLlmModels(options)
-  }, 650)
-}
-
 const handleLlmEndpointChange = (field: 'base_url' | 'api_key', value: string | number | boolean) => {
   if (field === 'base_url') {
     const normalizedBaseUrl = normalizeOpenAiBaseUrl(String(value ?? ''))
@@ -2469,11 +2334,7 @@ const handleLlmEndpointChange = (field: 'base_url' | 'api_key', value: string | 
   if (form.llm.api_key.trim()) llmApiKeyStored.value = true
   saveLlmField(field, form.llm.api_key)
   if (field === 'api_key') {
-    invalidateLlmModelDiscovery()
-    modelDiscoveryTimeout = setTimeout(async () => {
-      modelDiscoveryTimeout = null
-      await discoverLlmModels({ manual: false })
-    }, 700)
+    scheduleLlmApiKeyDiscovery()
     return
   }
   scheduleLlmModelDiscovery({ manual: false })
@@ -2521,7 +2382,7 @@ const { readSettingKey, writeSettingKey, resetSettingKey } = useSettingsKeyOpera
 
 const hydrateForm = (s = settings.value) => {
   if (!s) return
-  suppressModelDiscovery = true
+  suppressModelDiscovery.value = true
   const migrationVersionKey = 'yuizaki.llm.inference-defaults-version'
   const shouldMigrateLegacyDefaults = window.localStorage.getItem(migrationVersionKey) !== 'gpt-6.1-sol-v1'
   let migratedLegacyDefaults = false
@@ -2666,7 +2527,7 @@ const hydrateForm = (s = settings.value) => {
     form.system.theme = s.system.theme || 'light'
   }
 
-  suppressModelDiscovery = false
+  suppressModelDiscovery.value = false
 }
 
 const runtimeFailedSections = computed(() => Object.entries(runtimeReload.value?.sections || {})
@@ -2858,8 +2719,7 @@ onBeforeUnmount(() => {
 onUnmounted(() => {
   unmounted = true
   stopRuntimeStatusPoll()
-  if (modelDiscoveryTimeout) clearTimeout(modelDiscoveryTimeout)
-  modelDiscoveryTimeout = null
+  stopLlmModelDiscoveryTimer()
   stopResourceProgressPolling()
   stopMemoryRebuildPolling()
   document.removeEventListener('visibilitychange', handleResourceProgressVisibility)
