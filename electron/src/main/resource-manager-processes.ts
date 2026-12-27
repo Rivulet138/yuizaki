@@ -199,7 +199,7 @@ export const ensurePythonModule = async (
 ): Promise<CommandExecution | null> => {
   const probe = await runCommand(PYTHON_EXE, ["-c", `import ${moduleName}`], {
     cwd: PYTHON_DIR,
-    resourceId,
+    ...(resourceId === undefined ? {} : { resourceId }),
   });
   if (probe.success) {
     return null;
@@ -216,6 +216,6 @@ export const ensurePythonModule = async (
   }
   return runCommand(PYTHON_EXE, ["-m", "pip", "install", packageName], {
     cwd: PYTHON_DIR,
-    resourceId,
+    ...(resourceId === undefined ? {} : { resourceId }),
   });
 };
