@@ -37,14 +37,11 @@ import { PetAdjustmentController } from "./pet-adjustment-controller";
 import { PetPlacementPersistence } from "./pet-placement-persistence";
 import { registerPetRendererIpcListeners } from "./pet-renderer-ipc";
 import { PetModelLoadRecovery } from "./pet-model-load-recovery";
-import {
-	resolveContextMenu,
-	resolveMouseDown,
-	resolveMouseLeave,
-	resolveMouseUp,
-	resolveWheel,
-} from "./pet-interaction-controller";
 import { PointerMoveCoalescer } from "./pet-pointer-coalescer";
+import {
+	PetRendererWindowInteraction,
+	type PetRendererWindowInteractionState,
+} from "./pet-renderer-window-interaction";
 import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
 import { PetRenderCoordinator } from "./pet-render-coordinator";
 import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
@@ -121,7 +118,6 @@ const DEFAULT_SCALE = PET_SCALE_DEFAULT;
 const MIN_SCALE = PET_SCALE_MIN;
 const MAX_SCALE = PET_SCALE_MAX;
 const BROWSER_MAX_SCALE = 0.8;
-const HOVER_HYSTERESIS_PX = 14;
 const isPetRendererDebugEnabled = (): boolean => {
 	if (import.meta.env.VITE_PET_RENDERER_DEBUG === "1") {
 		return true;
@@ -208,6 +204,7 @@ class PetRenderer {
 	private readonly hoverMoveCoalescer = new PointerMoveCoalescer({
 		onMove: (point) => this.processHoverMouseMove(point),
 	});
+	private readonly windowInteraction: PetRendererWindowInteraction;
 	private mouseDownOnModel = false;
 	private modelHovering = false;
 	private modelInteractivityInstalled = false;
@@ -308,6 +305,53 @@ class PetRenderer {
 					? { x: this.config.positionX, y: this.config.positionY }
 					: null,
 			saveScale: (scale) => window.live2dApi?.pet.saveScale?.(scale),
+			savePosition: (x, y) => window.live2dApi?.pet.savePosition?.(x, y),
+		});
+		this.windowInteraction = new PetRendererWindowInteraction({
+			getState: () => ({
+				config: this.config,
+				browserMode: this.browserMode,
+				interactMode: this.interactMode,
+				isDraggingWindow: this.isDraggingWindow,
+				dragMoved: this.dragMoved,
+				mouseDownOnModel: this.mouseDownOnModel,
+				modelHovering: this.modelHovering,
+				lastMouseClientPoint: this.lastMouseClientPoint,
+			}),
+			setState: (patch: Partial<PetRendererWindowInteractionState>) => {
+				if ("dragMoved" in patch && typeof patch.dragMoved === "boolean") this.dragMoved = patch.dragMoved;
+				if ("mouseDownOnModel" in patch && typeof patch.mouseDownOnModel === "boolean") this.mouseDownOnModel = patch.mouseDownOnModel;
+				if ("modelHovering" in patch && typeof patch.modelHovering === "boolean") this.modelHovering = patch.modelHovering;
+				if ("lastMouseClientPoint" in patch) this.lastMouseClientPoint = patch.lastMouseClientPoint ?? null;
+			},
+			getCanvasPointFromClient: (clientX, clientY) => this.getCanvasPointFromClient(clientX, clientY),
+			isPointInsideInteractionArea: (x, y, buffer) => this.isPointInsideInteractionArea(x, y, buffer),
+			getLive2DVisualBounds: () => this.getLive2DVisualBounds(),
+			getViewportSize: () => this.getViewportSize(),
+			getCanvas: () => this.canvas,
+			getQuickMenu: () => this.quickMenu,
+			getWindowDrag: () => this.windowDrag,
+			getHoverMoveCoalescer: () => this.hoverMoveCoalescer,
+			finishWindowDrag: () => this.finishWindowDrag(),
+			requestMousePassthrough: (ignore, reason, immediate, force) => this.requestMousePassthrough(ignore, reason, immediate, force),
+			updateCursor: (hoveringModel) => this.updateCursor(hoveringModel),
+			syncMouseCaptureFromPoint: (clientX, clientY, reason) => this.syncMouseCaptureFromPoint(clientX, clientY, reason),
+			syncMouseCaptureFromLastPoint: (reason, immediate) => this.syncMouseCaptureFromLastPoint(reason, immediate),
+			setAttentionFromClientPoint: (point, strength, durationMs) => this.setAttentionFromClientPoint(point, strength, durationMs),
+			setBehaviorState: (state, durationMs) => this.setBehaviorState(state as Live2DBehaviorState, durationMs),
+			setScale: (scale, report) => this.setScale(scale, report),
+			reportState: (force) => this.reportState(force),
+			applyModelTransform: () => this.applyModelTransform(),
+			schedulePersistScale: () => this.schedulePersistScale(),
+			schedulePersistPosition: () => this.schedulePersistPosition(),
+			markActivity: (reason) => this.markActivity(reason),
+			triggerModelClick: () => this.triggerModelClick(),
+			showQuickMenu: (clientX, clientY) => this.showQuickMenu(clientX, clientY),
+			hideQuickMenu: () => this.hideQuickMenu(),
+			clearLongPressTimer: () => this.clearLongPressTimer(),
+			cancelLongPressWhenMoved: (point) => this.cancelLongPressWhenMoved(point),
+			consumeLongPressMenuOpen: () => this.gestureController.consumeLongPressMenuOpen(),
+			emitPetEvent: (event, payload) => this.emitPetEvent(event as DesktopPetEventName, payload),
 			savePosition: (x, y) => window.live2dApi?.pet.savePosition?.(x, y),
 		});
 	}
@@ -1238,269 +1282,32 @@ class PetRenderer {
 	}
 
 	private readonly handleWindowMouseDown = (event: MouseEvent): void => {
-		if (this.quickMenu.isOpen) {
-			if (this.quickMenu.contains(event.target)) {
-				event.stopPropagation();
-				return;
-			}
-			// An outside press dismisses the menu only. Do not let the same event
-			// become a model drag while the click-through restore is in flight.
-			this.hideQuickMenu();
-			return;
-		}
-		this.hideQuickMenu();
-
-		if (this.config.clickThrough) {
-			return;
-		}
-
-		const down = resolveMouseDown({
-			button: event.button,
-			clientX: event.clientX,
-			clientY: event.clientY,
-		});
-
-		if (down.shouldIgnore) {
-			return;
-		}
-
-		this.lastMouseClientPoint = down.nextMousePoint;
-		this.dragMoved = down.nextDragMoved;
-		this.mouseDownOnModel = down.nextMouseDownOnModel;
+		this.windowInteraction.handleWindowMouseDown(event);
 	};
-
 	private readonly handleWindowMouseMove = (event: MouseEvent): void => {
-		if (this.config.clickThrough) {
-			return;
-		}
-
-		this.lastMouseClientPoint = { x: event.clientX, y: event.clientY };
-		this.cancelLongPressWhenMoved(this.lastMouseClientPoint);
-
-		if (this.isDraggingWindow && this.dragLastScreen && !this.config.locked) {
-			this.setAttentionFromClientPoint(this.lastMouseClientPoint, 0.24, 520);
-			const dragDelta = this.windowDrag.getMove(event);
-
-			if (dragDelta) {
-				const wasMoved = this.windowDrag.moved;
-				const visualBounds = this.getLive2DVisualBounds();
-				const currentAnchor = {
-					x:
-						typeof this.config.positionX === "number"
-							? this.config.positionX
-							: visualBounds.x + visualBounds.width / 2,
-					y:
-						typeof this.config.positionY === "number"
-							? this.config.positionY
-							: visualBounds.y + visualBounds.height,
-				};
-				const nextAnchor = clampVisualAnchorToViewport({
-					candidateX: currentAnchor.x + dragDelta.deltaX,
-					candidateY: currentAnchor.y + dragDelta.deltaY,
-					visualWidth: visualBounds.width,
-					visualHeight: visualBounds.height,
-					viewportWidth: this.getViewportSize().width,
-					viewportHeight: this.getViewportSize().height,
-				});
-				this.config.positionX = nextAnchor.x;
-				this.config.positionY = nextAnchor.y;
-				this.config.placement = "free";
-				this.applyModelTransform();
-				this.schedulePersistPosition();
-				this.windowDrag.commitMove(dragDelta);
-				if (!wasMoved) {
-					this.setBehaviorState("focused", 1100);
-					this.emitPetEvent("onPetDragged", {
-						phase: "start",
-						x: Math.round(this.config.positionX ?? 0),
-						y: Math.round(this.config.positionY ?? 0),
-					});
-				}
-			}
-
-			this.windowDrag.noteActivity();
-			this.markActivity("window-drag");
-			return;
-		}
-
-		this.hoverMoveCoalescer.submit({ x: event.clientX, y: event.clientY });
+		this.windowInteraction.handleWindowMouseMove(event);
 	};
-
 	private processHoverMouseMove(point: { x: number; y: number }): void {
-		if (this.destroyed || this.config.clickThrough || this.isDraggingWindow) return;
-
-		this.lastMouseClientPoint = point;
-		this.syncMouseCaptureFromPoint(point.x, point.y, "mousemove");
-		this.setAttentionFromClientPoint(
-			point,
-			this.modelHovering ? 0.56 : 0.38,
-			820,
-		);
-		this.markActivity("pointer-attention");
+		this.windowInteraction.processHoverMouseMove(point);
 	}
-
 	private readonly handleWindowMouseUp = (event: MouseEvent): void => {
-		const moved = this.dragMoved;
-		const wasDraggingWindow = this.isDraggingWindow;
-		const menuWasOpened = this.gestureController.consumeLongPressMenuOpen();
-
-		if (this.isDraggingWindow) {
-			this.finishWindowDrag();
-			if (
-				typeof this.config.positionX === "number" &&
-				typeof this.config.positionY === "number"
-			) {
-				window.live2dApi?.pet.savePosition?.(
-					this.config.positionX,
-					this.config.positionY,
-				);
-			}
-		}
-		if (wasDraggingWindow && moved) {
-			this.setBehaviorState("reacting", 1100);
-			this.emitPetEvent("onPetDragged", {
-				phase: "end",
-				x: Math.round(this.config.positionX ?? 0),
-				y: Math.round(this.config.positionY ?? 0),
-			});
-		}
-
-		const clickAllowed = resolveMouseUp({
-			button: event.button,
-			mouseDownOnModel: this.mouseDownOnModel,
-			moved,
-			isDraggingWindow: wasDraggingWindow,
-		});
-
-		this.mouseDownOnModel = false;
-		this.dragMoved = false;
-
-		if (clickAllowed && !menuWasOpened) {
-			this.setAttentionFromClientPoint(this.lastMouseClientPoint, 0.72, 1200);
-			this.triggerModelClick();
-		}
-
-		this.syncMouseCaptureFromLastPoint("mouseup");
+		this.windowInteraction.handleWindowMouseUp(event);
 	};
-
 	private readonly handleWindowPointerCancel = (event: PointerEvent): void => {
-		if (event.pointerId >= 0) {
-			this.canvas?.releasePointerCapture?.(event.pointerId);
-		}
-		this.clearLongPressTimer();
-		if (this.isDraggingWindow) {
-			this.finishWindowDrag();
-		}
-		this.mouseDownOnModel = false;
-		this.dragMoved = false;
-		this.modelHovering = false;
-		this.syncMouseCaptureFromLastPoint("pointer-cancel", true);
-		this.updateCursor(false);
+		this.windowInteraction.handleWindowPointerCancel(event);
 	};
-
 	private readonly handleWindowMouseLeave = (): void => {
-		this.hoverMoveCoalescer.cancel();
-		this.lastMouseClientPoint = null;
-		this.modelHovering = false;
-		this.clearLongPressTimer();
-
-		const shouldRelease = resolveMouseLeave({
-			isDraggingWindow: this.isDraggingWindow,
-		});
-
-		if (!shouldRelease) {
-			return;
-		}
-
-		this.requestMousePassthrough(true, "mouse-leave", true, true);
-		this.updateCursor(false);
+		this.windowInteraction.handleWindowMouseLeave();
 	};
-
 	private readonly handleWindowBlur = (): void => {
-		this.hoverMoveCoalescer.cancel();
-		this.clearLongPressTimer();
-		if (this.isDraggingWindow) {
-			this.finishWindowDrag();
-		}
-		this.mouseDownOnModel = false;
-		this.dragMoved = false;
-		this.modelHovering = false;
-		this.lastMouseClientPoint = null;
-		this.syncMouseCaptureFromLastPoint("window-blur", true);
-		// A blur can land mid-gesture (alt-tab or a lost pointerup) while the
-		// window still captures the work area; re-assert the intended state so a
-		// stale capture cannot keep swallowing desktop mouse input.
-		this.requestMousePassthrough(!this.interactMode, "window-blur-recover", true, true);
-		this.updateCursor(false);
+		this.windowInteraction.handleWindowBlur();
 	};
-
 	private readonly handleWindowContextMenu = (event: MouseEvent): void => {
-		const point = this.getCanvasPointFromClient(event.clientX, event.clientY);
-		const shouldHandle = resolveContextMenu({
-			hasPoint: Boolean(point),
-			insideInteractionArea: point
-				? this.isPointInsideInteractionArea(point.x, point.y)
-				: false,
-		});
-
-		if (!shouldHandle) {
-			return;
-		}
-
-		event.preventDefault();
-		this.setBehaviorState("waiting", 2200);
-		this.showQuickMenu(event.clientX, event.clientY);
-		this.emitPetEvent("onPetClicked", {
-			gesture: "context_menu",
-			x: Math.round(event.clientX),
-			y: Math.round(event.clientY),
-		});
-		this.markActivity("model-right-click");
+		this.windowInteraction.handleWindowContextMenu(event);
 	};
-
 	private readonly handleWindowWheel = (event: WheelEvent): void => {
-		if (this.config.clickThrough || this.config.locked) {
-			return;
-		}
-
-		const point = this.getCanvasPointFromClient(event.clientX, event.clientY);
-		const wheel = resolveWheel({
-			isDraggingWindow: this.isDraggingWindow,
-			buttons: event.buttons,
-			hasPoint: Boolean(point),
-			insideInteractionArea: point
-				? this.isPointInsideInteractionArea(
-						point.x,
-						point.y,
-						HOVER_HYSTERESIS_PX,
-					)
-				: false,
-			currentScale: this.config.scale,
-			minScale: MIN_SCALE,
-			maxScale: this.browserMode ? BROWSER_MAX_SCALE : MAX_SCALE,
-			deltaY: event.deltaY,
-		});
-
-		if (wheel.shouldPreventDefault) {
-			event.preventDefault();
-		}
-
-		if (wheel.shouldIgnore) {
-			return;
-		}
-
-		this.setScale(wheel.nextScale, false);
-		this.reportState(true);
-		this.schedulePersistScale();
-		this.syncMouseCaptureFromPoint(event.clientX, event.clientY, "wheel");
-		this.setAttentionFromClientPoint(
-			{ x: event.clientX, y: event.clientY },
-			0.54,
-			900,
-		);
-		this.markActivity("wheel-scale");
+		this.windowInteraction.handleWindowWheel(event);
 	};
-
 	/** Fit calibrated visible bounds inside an embedded stage at native canvas resolution. */
 	fitEmbeddedModelToViewport(): number | null {
 		if (!this.browserMode || this.config.modelType !== "live2d" || !this.visualCalibration.localBounds) return null;
