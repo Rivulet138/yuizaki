@@ -1,11 +1,13 @@
 import { type Ref, ref } from 'vue'
 import type { GenerationEnvelope } from '../../shared/agent'
 import type { PetSentenceEmotionCue, PetVisemeCue } from '../../shared/pet-control'
-import { petControl } from '../utils/petControl'
-import { resolveBackendUrl } from '../api/clients/http-client'
 import { AudioPlayerEventBridge } from './playbackEventBridge'
-import { buildPcmS16leEnvelope, pcmS16leToWavBlob, type PcmLipSyncEnvelope } from './pcm-audio-utils'
-export { buildPcmS16leEnvelope, pcmS16leToWavBlob }
+import type { PcmLipSyncEnvelope } from './pcm-audio-utils'
+import { normalizePlaybackUrl, preparePcmPlayback, type QueuedAudio } from './playback-source'
+import { PlaybackQueue } from './playback-queue'
+import { PlaybackTimeline } from './playback-timeline'
+import { PlaybackLipSync } from './playback-lip-sync'
+export { buildPcmS16leEnvelope, pcmS16leToWavBlob } from './pcm-audio-utils'
 export type { PcmLipSyncEnvelope } from './pcm-audio-utils'
 
 export interface TtsPlaybackDetail extends GenerationEnvelope {
@@ -39,57 +41,24 @@ export interface TtsStopDetail {
   petLipSyncHandled?: boolean
 }
 
-const normalizePlaybackUrl = async (audioUrl: string): Promise<string> => {
-  const trimmed = audioUrl.trim()
-  if (!trimmed) return ''
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  if (/^blob:/i.test(trimmed)) return trimmed
-  if (/^data:audio\//i.test(trimmed)) return trimmed
-  if (/^file:\/\//i.test(trimmed)) return ''
-  return resolveBackendUrl(trimmed)
-}
-
-const URL_LIP_SYNC_START_TIMEOUT_MS = 500
-const SEQUENCE_GAP_TIMEOUT_MS = 250
-
-type QueuedAudio = {
-  audioUrl: string
-  detail: Omit<TtsPlaybackDetail, 'audio_url'>
-  ownedObjectUrl?: string
-  lipSyncEnvelope?: PcmLipSyncEnvelope
-}
-
-type ActiveLipSyncMode = 'none' | 'url' | 'pcm-level'
-
 export class AudioPlayer {
   private audioElement: HTMLAudioElement | null = null
   private isPlaying: Ref<boolean> = ref(false)
   private playbackToken = 0
-  private currentPetLinkEnabled = true
   private playbackQueueEpoch = 0
   private playbackPending = false
-  private queue: QueuedAudio[] = []
-  private readonly sequenceBuffers = new Map<string, Map<number, QueuedAudio>>()
-  private readonly nextSequenceByGeneration = new Map<string, number>()
-  private readonly sequenceGapTimers = new Map<string, number>()
+  private readonly queue = new PlaybackQueue(() => {
+    if (!this.isPlaying.value && !this.playbackPending && this.queue.length > 0) {
+      void this.playNextQueued()
+    }
+  })
   private currentOwnedObjectUrl: string | null = null
-  private activeLipSyncMode: ActiveLipSyncMode = 'none'
-  private pcmLipSyncFrame: number | null = null
-  private pcmLipSyncEnvelope: PcmLipSyncEnvelope | null = null
-  private lastPcmLipSyncFrame = -1
-  private pcmVisemeCues: PetVisemeCue[] = []
-  private lastPcmVisemeKey: string | null = null
-  private lipSyncAbortController: AbortController | null = null
-  private nextSegmentId = 0
+  private readonly lipSync: PlaybackLipSync
+  private readonly timeline = new PlaybackTimeline()
   private ttsStreamOpen = false
   private ttsStreamFinalReceived = false
   private activeGenerationId: string | null = null
   private readonly closedTtsGenerations = new Set<string>()
-  private activeSegmentId: number | null = null
-  private activeUtteranceId: string | null = null
-  private utteranceCompletedDurationMs = 0
-  private utteranceKnownDurationMs = 0
-  private activeSegmentDurationMs: number | undefined
   private segmentEndedHandler: (() => void) | null = null
   private segmentErrorHandler: (() => void) | null = null
   private segmentProgressHandler: (() => void) | null = null
@@ -97,12 +66,13 @@ export class AudioPlayer {
 
   constructor() {
     this.audioElement = new Audio()
+    this.lipSync = new PlaybackLipSync(this.audioElement)
   }
 
   async play(audioUrl: string, detail: Omit<TtsPlaybackDetail, 'audio_url'> = { version: 1 }): Promise<void> {
     if (detail.generationId && this.closedTtsGenerations.has(detail.generationId)) return
     if (this.isPlaying.value || this.playbackPending || this.ttsStreamOpen) this.stop()
-    this.clearQueuedAudio()
+    this.queue.clear()
     this.releaseCurrentObjectUrl()
     this.activeGenerationId = detail.generationId || null
     const token = this.nextPlaybackToken()
@@ -115,20 +85,10 @@ export class AudioPlayer {
   }
 
   enqueuePcm(detail: PcmPlaybackDetail): void {
-    if (detail.audioFormat !== 'pcm_s16le' || detail.sampleWidthBytes !== 2 || detail.audio.byteLength === 0) return
-    const wavBlob = pcmS16leToWavBlob(detail.audio, detail.sampleRate, detail.channels)
-    const lipSyncEnvelope = buildPcmS16leEnvelope(detail.audio, detail.sampleRate, detail.channels)
-    const objectUrl = URL.createObjectURL(wavBlob)
-    const durationMs = Math.round(detail.audio.byteLength / (detail.sampleRate * detail.channels * 2) * 1000)
-    const { audio: _audio, audioFormat: _format, sampleRate: _rate, channels: _channels, sampleWidthBytes: _width, ...playbackDetail } = detail
-    this.enqueueInternal({
-      audioUrl: objectUrl,
-      detail: { ...playbackDetail, durationMs },
-      ownedObjectUrl: objectUrl,
-      lipSyncEnvelope,
+    const item = preparePcmPlayback(detail)
     // Genie reuses sequence for every PCM chunk in one utterance. Socket.IO
     // already preserves chunk order, so sequence de-duplication would drop audio.
-    }, false)
+    if (item) this.enqueueInternal(item, false)
   }
 
   private enqueueInternal(item: QueuedAudio, orderBySequence = true): void {
@@ -140,70 +100,9 @@ export class AudioPlayer {
       return
     }
     if (generationId) this.openTtsStream(generationId)
-    const sequence = item.detail.sequence
-    if (orderBySequence && generationId && sequence !== undefined && Number.isInteger(sequence) && sequence >= 0) {
-      const nextSequence = this.nextSequenceByGeneration.get(generationId) ?? 0
-      if (sequence < nextSequence) {
-        if (item.ownedObjectUrl) URL.revokeObjectURL(item.ownedObjectUrl)
-        return
-      }
-      const buffer = this.sequenceBuffers.get(generationId) ?? new Map<number, QueuedAudio>()
-      const previous = buffer.get(sequence)
-      if (previous?.ownedObjectUrl) URL.revokeObjectURL(previous.ownedObjectUrl)
-      buffer.set(sequence, item)
-      this.sequenceBuffers.set(generationId, buffer)
-      this.flushSequenceBuffer(generationId, item.detail.isFinal === true)
-      if (!this.isPlaying.value && !this.playbackPending && this.queue.length > 0) {
-        void this.playNextQueued()
-      }
-      return
-    }
-    this.queue.push(item)
-    if (!this.isPlaying.value && !this.playbackPending) {
+    if (!this.queue.enqueue(item, orderBySequence)) return
+    if (!this.isPlaying.value && !this.playbackPending && this.queue.length > 0) {
       void this.playNextQueued()
-    }
-  }
-
-  private flushSequenceBuffer(generationId: string, isFinal: boolean): void {
-    const buffer = this.sequenceBuffers.get(generationId)
-    if (!buffer) return
-    let next = this.nextSequenceByGeneration.get(generationId) ?? 0
-    while (buffer.has(next)) {
-      const item = buffer.get(next)
-      if (!item) break
-      buffer.delete(next)
-      this.queue.push(item)
-      next += 1
-    }
-    // Hold a final segment briefly for an earlier segment that is still in flight.
-    // If it never arrives, release the remaining segments so playback cannot deadlock.
-    if (isFinal && buffer.size > 0 && !this.sequenceGapTimers.has(generationId)) {
-      const timer = window.setTimeout(() => {
-        this.sequenceGapTimers.delete(generationId)
-        const pending = this.sequenceBuffers.get(generationId)
-        if (!pending) return
-        for (const sequence of [...pending.keys()].sort((left, right) => left - right)) {
-          const item = pending.get(sequence)
-          if (item) this.queue.push(item)
-        }
-        pending.clear()
-        this.sequenceBuffers.delete(generationId)
-        this.nextSequenceByGeneration.delete(generationId)
-        if (!this.isPlaying.value && !this.playbackPending && this.queue.length > 0) {
-          void this.playNextQueued()
-        }
-      }, SEQUENCE_GAP_TIMEOUT_MS)
-      this.sequenceGapTimers.set(generationId, timer)
-      return
-    }
-    this.nextSequenceByGeneration.set(generationId, next)
-    if (buffer.size === 0) {
-      this.sequenceBuffers.delete(generationId)
-      const timer = this.sequenceGapTimers.get(generationId)
-      if (timer !== undefined) {
-        window.clearTimeout(timer)
-        this.sequenceGapTimers.delete(generationId)
-      }
     }
   }
 
@@ -226,20 +125,7 @@ export class AudioPlayer {
       }
 
       this.detachSegmentListeners()
-      const segmentId = ++this.nextSegmentId
-      const utteranceId = detail.generationId || `segment:${segmentId}`
-      if (utteranceId !== this.activeUtteranceId) {
-        this.activeUtteranceId = utteranceId
-        this.utteranceCompletedDurationMs = 0
-        this.utteranceKnownDurationMs = 0
-      }
-      this.activeSegmentId = segmentId
-      this.activeSegmentDurationMs = detail.durationMs && detail.durationMs > 0
-        ? Math.round(detail.durationMs)
-        : undefined
-      if (this.activeSegmentDurationMs !== undefined) {
-        this.utteranceKnownDurationMs += this.activeSegmentDurationMs
-      }
+      const { segmentId, utteranceId } = this.timeline.start(detail.generationId, detail.durationMs)
       const endedHandler = () => {
         if (this.segmentEndedHandler !== endedHandler || token !== this.playbackToken) return
         this.finishCurrentSegment()
@@ -269,59 +155,10 @@ export class AudioPlayer {
       this.audioElement.load?.()
       this.isPlaying.value = true
       const petLinkEnabled = detail.petLinkEnabled !== false
-      this.currentPetLinkEnabled = petLinkEnabled
-      if (petLinkEnabled) {
-        if (lipSyncEnvelope?.levels.length) {
-          this.activeLipSyncMode = 'pcm-level'
-          this.startPcmLipSync(lipSyncEnvelope, detail.visemeCues)
-        } else {
-          this.activeLipSyncMode = 'url'
-          const controller = new AbortController()
-          this.lipSyncAbortController = controller
-          const lipSyncStart = petControl.startLipSync(playbackUrl, {
-            source: 'automation',
-            signal: controller.signal,
-          })
-          const timeoutMarker = Symbol('lip-sync-start-timeout')
-          let timeoutId: number | null = null
-          let timedOut = false
-          try {
-            const result = await Promise.race([
-              lipSyncStart.then(() => undefined),
-              new Promise<typeof timeoutMarker>((resolve) => {
-                timeoutId = setTimeout(() => resolve(timeoutMarker), URL_LIP_SYNC_START_TIMEOUT_MS)
-              }),
-            ])
-            if (result === timeoutMarker) {
-              timedOut = true
-              console.debug('[AudioPlayer] pet lip sync start timed out; continuing audio playback')
-              void lipSyncStart
-                .catch((error) => {
-                  if (controller.signal.aborted || token !== this.playbackToken) return
-                  console.debug('[AudioPlayer] failed to start pet lip sync:', error)
-                })
-                .finally(() => {
-                  if (this.lipSyncAbortController === controller) {
-                    this.lipSyncAbortController = null
-                  }
-                })
-            }
-          } catch (error) {
-            if (token !== this.playbackToken || controller.signal.aborted) {
-              return false
-            }
-            console.debug('[AudioPlayer] failed to start pet lip sync:', error)
-          } finally {
-            if (timeoutId !== null) {
-              clearTimeout(timeoutId)
-            }
-            if (this.lipSyncAbortController === controller && !timedOut) {
-              this.lipSyncAbortController = null
-            }
-          }
-          if (token !== this.playbackToken) return false
-        }
-      }
+      const lipSyncStart = this.lipSync.start(
+        petLinkEnabled, playbackUrl, lipSyncEnvelope, detail.visemeCues, () => token === this.playbackToken,
+      )
+      if (lipSyncStart && !(await lipSyncStart)) return false
       if (token !== this.playbackToken) return false
 
       // The analyzer request is primed before the media element starts. Do not
@@ -369,8 +206,7 @@ export class AudioPlayer {
       console.error('Failed to play audio:', err)
       this.detachSegmentListeners()
       this.isPlaying.value = false
-      this.activeSegmentId = null
-      this.activeSegmentDurationMs = undefined
+      this.timeline.clearSegment()
       this.releaseCurrentObjectUrl()
       return false
     }
@@ -378,7 +214,7 @@ export class AudioPlayer {
 
   stop(options: TtsStopDetail = {}): void {
     this.playbackQueueEpoch += 1
-    this.clearQueuedAudio()
+    this.queue.clear()
     this.playbackPending = false
     this.ttsStreamOpen = false
     this.ttsStreamFinalReceived = false
@@ -425,15 +261,7 @@ export class AudioPlayer {
 
   private finishCurrentSegment(): void {
     this.detachSegmentListeners()
-    const actualDurationMs = this.audioElement && Number.isFinite(this.audioElement.duration) && this.audioElement.duration > 0
-      ? Math.round(this.audioElement.duration * 1000)
-      : undefined
-    if (actualDurationMs !== undefined) {
-      const estimatedDurationMs = this.activeSegmentDurationMs ?? 0
-      this.utteranceKnownDurationMs += actualDurationMs - estimatedDurationMs
-      this.activeSegmentDurationMs = actualDurationMs
-    }
-    this.utteranceCompletedDurationMs += this.activeSegmentDurationMs ?? 0
+    this.timeline.complete(this.audioElement)
     const hasNext = this.queue.length > 0
     if (hasNext) {
       // Keep the mouth active across queued PCM segments; the next segment
@@ -457,29 +285,8 @@ export class AudioPlayer {
     if (!this.isPlaying.value && !force) return
     this.detachSegmentListeners()
     this.isPlaying.value = false
-    this.lipSyncAbortController?.abort()
-    this.lipSyncAbortController = null
-    if (this.activeLipSyncMode === 'pcm-level') {
-      this.stopPcmLipSync()
-    } else if (
-      this.activeLipSyncMode === 'url'
-      && this.currentPetLinkEnabled
-      && options.petLipSyncHandled !== true
-    ) {
-      const stopLipSync = options.interrupted === true
-        ? petControl.stopLipSync({ interrupted: true })
-        : petControl.stopLipSync()
-      void stopLipSync.catch((error) => {
-        console.debug('[AudioPlayer] failed to stop pet lip sync:', error)
-      })
-    }
-    this.activeLipSyncMode = 'none'
-    this.currentPetLinkEnabled = true
-    this.activeSegmentId = null
-    this.activeUtteranceId = null
-    this.utteranceCompletedDurationMs = 0
-    this.utteranceKnownDurationMs = 0
-    this.activeSegmentDurationMs = undefined
+    this.lipSync.stop(options)
+    this.timeline.reset()
     this.releaseCurrentObjectUrl()
     if (emitEnded) {
       window.dispatchEvent(new CustomEvent('pet:audio-ended', { detail: { generationId: this.activeGenerationId || undefined } }))
@@ -510,36 +317,18 @@ export class AudioPlayer {
     if (generationId !== this.activeGenerationId) {
       this.activeGenerationId = generationId
       this.ttsStreamFinalReceived = false
-      this.utteranceCompletedDurationMs = 0
-      this.utteranceKnownDurationMs = 0
+      this.timeline.resetDurations()
     }
     this.ttsStreamOpen = true
   }
 
   private drainTtsStreamIfComplete(): void {
     if (!this.ttsStreamOpen || !this.ttsStreamFinalReceived || this.isPlaying.value || this.playbackPending || this.queue.length > 0) return
-    const hasBuffered = [...this.sequenceBuffers.values()].some((buffer) => buffer.size > 0)
-    if (hasBuffered) return
+    if (this.queue.hasBuffered) return
     this.ttsStreamOpen = false
     this.closeTtsGeneration()
     this.finishPlayback(true, {}, true)
   }
-  private clearQueuedAudio(): void {
-    for (const item of this.queue) {
-      if (item.ownedObjectUrl) URL.revokeObjectURL(item.ownedObjectUrl)
-    }
-    for (const buffer of this.sequenceBuffers.values()) {
-      for (const item of buffer.values()) {
-        if (item.ownedObjectUrl) URL.revokeObjectURL(item.ownedObjectUrl)
-      }
-    }
-    this.queue = []
-    this.sequenceBuffers.clear()
-    this.nextSequenceByGeneration.clear()
-    for (const timer of this.sequenceGapTimers.values()) window.clearTimeout(timer)
-    this.sequenceGapTimers.clear()
-  }
-
   private detachSegmentListeners(): void {
     if (!this.audioElement) return
     if (this.segmentEndedHandler) {
@@ -561,110 +350,14 @@ export class AudioPlayer {
   }
 
   private emitAudioProgress(): void {
-    if (!this.audioElement || this.activeSegmentId === null) return
-    const mediaDurationMs = Number.isFinite(this.audioElement.duration) && this.audioElement.duration > 0
-      ? Math.round(this.audioElement.duration * 1000)
-      : undefined
-    const currentSegmentDurationMs = mediaDurationMs ?? this.activeSegmentDurationMs ?? 0
-    const durationMs = this.utteranceKnownDurationMs > 0
-      ? this.utteranceKnownDurationMs
-      : currentSegmentDurationMs || undefined
-    const currentTimeMs = this.utteranceCompletedDurationMs + Math.min(
-      Math.max(0, Math.round(this.audioElement.currentTime * 1000)),
-      currentSegmentDurationMs || Number.MAX_SAFE_INTEGER,
-    )
-    window.dispatchEvent(new CustomEvent('pet:audio-progress', {
-      detail: {
-        segmentId: this.activeSegmentId,
-        utteranceId: this.activeUtteranceId,
-        currentTimeMs,
-        ...(durationMs !== undefined ? { durationMs } : {}),
-      },
-    }))
+    const detail = this.timeline.progress(this.audioElement)
+    if (detail) window.dispatchEvent(new CustomEvent('pet:audio-progress', { detail }))
   }
 
   private releaseCurrentObjectUrl(): void {
     if (!this.currentOwnedObjectUrl) return
     URL.revokeObjectURL(this.currentOwnedObjectUrl)
     this.currentOwnedObjectUrl = null
-  }
-
-  private startPcmLipSync(envelope: PcmLipSyncEnvelope, visemeCues: PetVisemeCue[] = []): void {
-    this.stopPcmLipSync(false)
-    this.pcmLipSyncEnvelope = envelope
-    this.pcmVisemeCues = [...visemeCues].sort((left, right) => left.offsetMs - right.offsetMs)
-    this.lastPcmLipSyncFrame = -1
-    this.lastPcmVisemeKey = null
-    this.reportPcmLipSyncFrame()
-    const tick = () => {
-      if (!this.pcmLipSyncEnvelope) return
-      this.reportPcmLipSyncFrame()
-      this.pcmLipSyncFrame = window.requestAnimationFrame(tick)
-    }
-    this.pcmLipSyncFrame = window.requestAnimationFrame(tick)
-  }
-
-  private reportPcmLipSyncFrame(): void {
-    if (!this.audioElement || !this.pcmLipSyncEnvelope) return
-    const frameIndex = Math.min(
-      this.pcmLipSyncEnvelope.levels.length - 1,
-      Math.max(0, Math.floor(this.audioElement.currentTime * 1_000 / this.pcmLipSyncEnvelope.frameDurationMs)),
-    )
-    if (frameIndex !== this.lastPcmLipSyncFrame) {
-      this.lastPcmLipSyncFrame = frameIndex
-      const level = this.pcmLipSyncEnvelope.levels[frameIndex] ?? 0
-      window.petApi?.pet?.setTtsLipSync?.(level, true)
-      // The browser stage has no preload bridge; drive it from the same
-      // audioElement.currentTime clock used for the Electron pet window.
-      window.dispatchEvent(new CustomEvent('pet:lipsync-level', {
-        detail: { level, active: true, source: 'tts-pcm' },
-      }))
-    }
-    this.reportPcmViseme(this.audioElement.currentTime * 1_000)
-  }
-
-  private stopPcmLipSync(reportInactive = true): void {
-    if (this.pcmLipSyncFrame !== null) {
-      window.cancelAnimationFrame(this.pcmLipSyncFrame)
-      this.pcmLipSyncFrame = null
-    }
-    this.pcmLipSyncEnvelope = null
-    this.lastPcmLipSyncFrame = -1
-    const hadVisemeTimeline = this.pcmVisemeCues.length > 0
-    this.pcmVisemeCues = []
-    this.lastPcmVisemeKey = null
-    if (reportInactive) {
-      window.petApi?.pet?.setTtsLipSync?.(0, false)
-      window.dispatchEvent(new CustomEvent('pet:lipsync-level', {
-        detail: { level: 0, active: false, source: 'tts-pcm' },
-      }))
-      if (hadVisemeTimeline) {
-        window.petApi?.pet?.setTtsViseme?.('sil', 0, false)
-        window.dispatchEvent(new CustomEvent('pet:lipsync-viseme', {
-          detail: { viseme: 'sil', weight: 0, active: false, source: 'tts-pcm' },
-        }))
-      }
-    }
-  }
-
-  private reportPcmViseme(playbackMs: number): void {
-    if (this.pcmVisemeCues.length === 0) return
-    let cueIndex = -1
-    for (let index = 0; index < this.pcmVisemeCues.length; index += 1) {
-      if ((this.pcmVisemeCues[index]?.offsetMs ?? Number.POSITIVE_INFINITY) > playbackMs) break
-      cueIndex = index
-    }
-    const cue = cueIndex >= 0 ? this.pcmVisemeCues[cueIndex] : undefined
-    const expired = cue?.durationMs !== undefined && playbackMs >= cue.offsetMs + cue.durationMs
-    const viseme = !cue || expired ? 'sil' : cue.viseme
-    const weight = !cue || expired ? 0 : cue.weight ?? 1
-    const key = `${cueIndex}:${expired ? 'expired' : viseme}:${weight}`
-    if (key === this.lastPcmVisemeKey) return
-    this.lastPcmVisemeKey = key
-    window.petApi?.pet?.setTtsViseme?.(viseme, weight, true)
-    window.dispatchEvent(new CustomEvent('pet:lipsync-viseme', {
-      detail: { viseme, weight, active: true, source: 'tts-pcm' },
-    }))
   }
 }
 
