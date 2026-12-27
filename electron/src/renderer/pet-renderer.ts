@@ -43,6 +43,7 @@ import {
 } from "./pet-renderer-window-interaction";
 import { applyPetRendererConfig } from "./pet-renderer-config";
 import { loadPetRendererModel } from "./pet-renderer-model-loading";
+import { applyPetRendererTransform } from "./pet-renderer-transform-controller";
 import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
 import { PetRenderCoordinator } from "./pet-render-coordinator";
 import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
@@ -69,12 +70,6 @@ import {
 	attachWindowListeners,
 	detachWindowListeners,
 } from "./pet-renderer-runtime";
-import {
-	clampVisualAnchorToViewport,
-	computeBaseModelScale,
-	computeModelTransform,
-	resolveVisualPlacementOffset,
-} from "./pet-renderer-transform";
 import type { VisualBounds } from "./pet-renderer-transform";
 import { PetVisualCalibrationController } from "./pet-visual-calibration";
 import type { Live2DBehaviorState } from "./runtime/live2d-behavior-controller";
@@ -667,141 +662,33 @@ class PetRenderer {
 	}
 
 	private applyModelTransform(): void {
-		if (this.config.modelType === "vrm") {
-			this.vrmRuntime?.applyConfig({
-				modelType: this.config.modelType,
-				modelId: this.config.modelId,
-				modelPath: this.config.modelPath,
-				scale: this.config.scale,
-				positionX: this.config.positionX,
-				positionY: this.config.positionY,
-				placement: this.config.placement,
-				lipSyncProfile: this.config.lipSyncProfile,
-			});
-			this.interactionBounds = null;
-			this.reportRendererMetrics("transform-vrm");
-			return;
-		}
-
-		if (!this.model || !this.app) {
-			return;
-		}
-
-		if (!this.live2dViewport) {
-			this.live2dViewport = new PIXI.Container();
-			this.live2dViewport.eventMode = "none";
-			this.live2dViewport.interactiveChildren = false;
-			this.app.stage.addChild(this.live2dViewport);
-		}
-
-		const { width: viewportWidth, height: viewportHeight } = this.getViewportSize();
-		const baseScaleResult = computeBaseModelScale({
-			cachedBaseScale: this.live2dBaseScale,
-			model: this.model,
-			viewportWidth,
-			viewportHeight,
-		});
-		this.live2dBaseScale = baseScaleResult.nextCache;
-
-		const transform = computeModelTransform({
-			configScale: this.config.scale,
+		applyPetRendererTransform({
+			getConfig: () => this.config,
+			getBrowserMode: () => this.browserMode,
+			getApp: () => this.app,
+			getModel: () => this.model,
+			getViewport: () => this.live2dViewport,
+			setViewport: (viewport) => { this.live2dViewport = viewport; },
+			getVrmRuntime: () => this.vrmRuntime,
+			getViewportSize: () => this.getViewportSize(),
+			getBaseScale: () => this.live2dBaseScale,
+			setBaseScale: (scale) => { this.live2dBaseScale = scale; },
+			getCalibration: () => ({
+				embeddedFitScale: this.visualCalibration.embeddedFitScale,
+				scaleCorrection: this.visualCalibration.scaleCorrection,
+				localBounds: this.visualCalibration.localBounds,
+			}),
+			getLive2DVisualBounds: () => this.getLive2DVisualBounds(),
+			setInteractionBounds: (bounds) => { this.interactionBounds = bounds; },
+			reportRendererMetrics: (reason) => this.reportRendererMetrics(reason),
+			syncMouseCaptureFromLastPoint: (reason) => this.syncMouseCaptureFromLastPoint(reason),
+			debug: (message, detail) => logPetRendererDebug(message, detail),
 			defaultScale: DEFAULT_SCALE,
 			minScale: MIN_SCALE,
-			maxScale: this.browserMode ? BROWSER_MAX_SCALE : MAX_SCALE,
-			baseScale: baseScaleResult.baseScale * this.visualCalibration.embeddedFitScale,
-			modelCalibrationScale: (
-				this.config.modelManifest?.modelTransform?.scale
-					?? this.config.modelManifest?.transformDefaults?.scale
-					?? 1
-			) * this.visualCalibration.scaleCorrection,
-			viewportWidth,
-			viewportHeight,
-			positionX: this.config.positionX,
-			positionY: this.config.positionY,
-			placement: this.config.placement,
+			maxScale: MAX_SCALE,
+			browserMaxScale: BROWSER_MAX_SCALE,
 		});
-
-		this.live2dViewport.position.set(transform.anchorX, transform.anchorY);
-		this.live2dViewport.scale.set(transform.nextScale);
-		this.model.position.set(0, 0);
-		const provisionalVisualBounds = this.getLive2DVisualBounds();
-		const desiredAnchor = this.config.placement === "free"
-			? clampVisualAnchorToViewport({
-				candidateX:
-					typeof this.config.positionX === "number"
-						? this.config.positionX
-						: transform.anchorX,
-				candidateY:
-					typeof this.config.positionY === "number"
-						? this.config.positionY
-						: transform.anchorY,
-				visualWidth: provisionalVisualBounds.width,
-				visualHeight: provisionalVisualBounds.height,
-				viewportWidth,
-				viewportHeight,
-			})
-			: { x: transform.anchorX, y: transform.anchorY };
-		if (this.config.placement === "free") {
-			this.config.positionX = desiredAnchor.x;
-			this.config.positionY = desiredAnchor.y;
-		}
-		const placementAdjustment = resolveVisualPlacementOffset({
-			placement: this.config.placement,
-			visualBounds: provisionalVisualBounds,
-			viewportWidth,
-			viewportHeight,
-			desiredX: desiredAnchor.x,
-			desiredY: desiredAnchor.y,
-		});
-		if (placementAdjustment.x !== 0 || placementAdjustment.y !== 0) {
-			this.live2dViewport.position.set(
-				transform.anchorX + placementAdjustment.x,
-				transform.anchorY + placementAdjustment.y,
-			);
-		}
-		const interactionBounds = this.getLive2DVisualBounds();
-
-		const modelCanvasSize =
-			"getModelCanvasSize" in this.model &&
-			typeof this.model.getModelCanvasSize === "function"
-				? this.model.getModelCanvasSize()
-				: null;
-		const localBounds =
-			"getLocalBounds" in this.model &&
-			typeof this.model.getLocalBounds === "function"
-				? this.model.getLocalBounds()
-				: null;
-
-		logPetRendererDebug("[PetRenderer][transform] model geometry", {
-			configScale: this.config.scale,
-			baseScale: baseScaleResult.baseScale,
-			nextScale: transform.nextScale,
-			anchorX: transform.anchorX,
-			anchorY: transform.anchorY,
-			modelCanvasSize,
-			localBounds,
-			position: {
-				x: this.live2dViewport.position.x,
-				y: this.live2dViewport.position.y,
-			},
-			scale: {
-				x: this.live2dViewport.scale.x,
-				y: this.live2dViewport.scale.y,
-			},
-			anchor: {
-				x: "anchor" in this.model ? this.model.anchor?.x : undefined,
-				y: "anchor" in this.model ? this.model.anchor?.y : undefined,
-			},
-			visualCalibration: this.visualCalibration.localBounds,
-			interactionBounds,
-		});
-
-		this.interactionBounds = interactionBounds;
-
-		this.reportRendererMetrics("transform");
-		this.syncMouseCaptureFromLastPoint("transform");
 	}
-
 	private buildStatePayload(): PetRendererStatePayload {
 		return {
 			modelType: this.config.modelType,
