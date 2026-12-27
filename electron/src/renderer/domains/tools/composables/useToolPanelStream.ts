@@ -1,7 +1,6 @@
-import { computed, ref, watch } from "vue";
+import { computed, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { t } from "@/i18n";
-import { useRoute } from "vue-router";
 import { useUiCapabilities } from "@/app/composables/useUiCapabilities";
 import { systemClient } from "@/api/client";
 import { useToolStreamTwitch } from "./useToolStreamTwitch";
@@ -10,6 +9,7 @@ import { useObsPanelState } from "../composables/useObsPanelState";
 import { useStreamExecution } from "../composables/useStreamExecution";
 import { useToolPanelStreamData } from "./useToolPanelStreamData";
 import { useToolPanelStreamActions } from "./useToolPanelStreamActions";
+import { useStreamUncertainRequest } from "./useStreamUncertainRequest";
 import { describeFailure } from "@/shared/errors/describe-error";
 import type {
   StreamActionLookup,
@@ -34,7 +34,6 @@ import type { ToolPanelRequests } from "./useToolPanelRequests";
 
 export function useToolPanelStream(requests: ToolPanelRequests) {
   const { beginListRead, listSucceeded, listFailed } = requests;
-  const route = useRoute();
   const uiCapabilities = useUiCapabilities();
   const translateStream = (key: string, params?: Record<string, unknown>) =>
     t(key, params as Parameters<typeof t>[1]);
@@ -50,31 +49,7 @@ export function useToolPanelStream(requests: ToolPanelRequests) {
 
   const actionResult = ref("");
 
-  const uncertainRequestKey = `yuizaki.stream.unknown:${String(route.params.workspaceId || "default")}`;
-
-  const readUncertainRequest = () => {
-    try {
-      return window.sessionStorage.getItem(uncertainRequestKey) || "";
-    } catch {
-      return "";
-    }
-  };
-
-  const uncertainStreamRequest = ref(readUncertainRequest());
-
-  watch(
-    uncertainStreamRequest,
-    (requestId) => {
-      try {
-        if (requestId)
-          window.sessionStorage.setItem(uncertainRequestKey, requestId);
-        else window.sessionStorage.removeItem(uncertainRequestKey);
-      } catch {
-        /* The in-memory lock and server audit remain available. */
-      }
-    },
-    { flush: "sync" },
-  );
+  const uncertainStreamRequest = useStreamUncertainRequest();
 
   const streamActionsLoaded = ref(false);
 
