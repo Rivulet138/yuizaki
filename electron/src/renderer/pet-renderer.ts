@@ -42,7 +42,6 @@ import {
 	resolveMouseDown,
 	resolveMouseLeave,
 	resolveMouseUp,
-	resolvePointerDragStart,
 	resolveWheel,
 } from "./pet-interaction-controller";
 import { PointerMoveCoalescer } from "./pet-pointer-coalescer";
@@ -52,11 +51,9 @@ import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
 import { PetModelInteractionController } from "./pet-model-interaction-controller";
 import { PetWindowDragController } from "./pet-window-drag-controller";
 import { PetMouseCaptureController } from "./pet-mouse-capture-controller";
+import { setupPetRendererModelInteractivity } from "./pet-renderer-model-interactivity";
 import {
 	clamp,
-	extractClientPoint,
-	extractMouseButton,
-	extractScreenPoint,
 } from "./pet-interaction-utils";
 import { destroyCurrentModel } from "./pet-model-runtime";
 import {
@@ -1076,130 +1073,34 @@ class PetRenderer {
 		}
 		this.modelInteractivityInstalled = true;
 
-		const safeHitTest = (event: Event): boolean => {
-			const clientPoint = extractClientPoint(event);
-			if (!clientPoint) {
-				return false;
-			}
-			const canvasPoint = this.getCanvasPointFromClient(
-				clientPoint.x,
-				clientPoint.y,
-			);
-			if (!canvasPoint) {
-				return false;
-			}
-			return this.isPointInsideInteractionArea(canvasPoint.x, canvasPoint.y, 4);
-		};
-
-		this.canvas?.addEventListener("pointerdown", (event: PointerEvent) => {
-			if (this.config.clickThrough) {
-				return;
-			}
-
-			const hit = safeHitTest(event);
-			const button = extractMouseButton(event);
-			const dragStart = resolvePointerDragStart({
-				button,
-				hitModel: hit,
+		setupPetRendererModelInteractivity({
+			canvas: this.canvas,
+			getState: () => ({
+				clickThrough: this.config.clickThrough,
 				interactMode: this.interactMode,
 				locked: this.config.locked,
-			});
-			if (!dragStart.modelInteraction && !dragStart.shouldStart) {
-				return;
-			}
-
-			const clientPoint = extractClientPoint(event);
-			if (clientPoint) {
-				this.lastMouseClientPoint = clientPoint;
-			}
-
-			this.mouseDownOnModel = dragStart.modelInteraction;
-			this.dragMoved = false;
-			if (dragStart.modelInteraction) {
-				this.modelHovering = true;
-				this.setAttentionFromClientPoint(clientPoint, 0.9, 1700);
-				this.setBehaviorState("curious", 1400);
-				if (clientPoint) {
-					this.scheduleLongPressMenu(clientPoint);
-				}
-				this.markActivity("model-mousedown");
-			} else {
-				this.modelHovering = false;
-				this.clearLongPressTimer();
-				this.markActivity("adjustment-mousedown");
-			}
-			this.requestMousePassthrough(false, "model-mousedown", true);
-
-			if (!dragStart.shouldStart) {
-				event.stopPropagation?.();
-				event.preventDefault?.();
-				return;
-			}
-
-			const fallbackClientPoint = clientPoint ?? {
-				x: event.clientX ?? 0,
-				y: event.clientY ?? 0,
-			};
-			const screenPoint = extractScreenPoint(event) ?? {
-				x: fallbackClientPoint.x,
-				y: fallbackClientPoint.y,
-			};
-
-			this.windowDrag.begin(screenPoint, fallbackClientPoint);
-			this.requestMousePassthrough(false, "drag-lock", true);
-			this.canvas?.setPointerCapture?.(event.pointerId);
-			this.updateCursor(true);
-
-			event.stopPropagation?.();
-			event.preventDefault?.();
-		});
-
-		this.canvas?.addEventListener("contextmenu", (event: MouseEvent) => {
-			if (this.config.clickThrough) {
-				return;
-			}
-
-			if (!safeHitTest(event)) {
-				return;
-			}
-
-			const clientPoint = extractClientPoint(event);
-			if (clientPoint) {
-				this.lastMouseClientPoint = clientPoint;
-			}
-
-			this.setAttentionFromClientPoint(clientPoint, 0.82, 1600);
-			this.setBehaviorState("waiting", 2200);
-			this.requestMousePassthrough(false, "model-rightdown", true);
-			this.showQuickMenu(event.clientX ?? 0, event.clientY ?? 0);
-			this.emitPetEvent("onPetClicked", {
-				gesture: "context_menu",
-				x: Math.round(event.clientX ?? 0),
-				y: Math.round(event.clientY ?? 0),
-			});
-			this.markActivity("model-right-click-menu");
-			event.stopPropagation?.();
-			event.preventDefault?.();
-		});
-
-		this.canvas?.addEventListener("pointermove", (event: PointerEvent) => {
-			if (this.config.clickThrough) {
-				return;
-			}
-
-			if (!this.isDraggingWindow) {
-				return;
-			}
-			this.handleWindowMouseMove(event as unknown as MouseEvent);
-		});
-
-		this.canvas?.addEventListener("pointerup", (event: PointerEvent) => {
-			if (this.config.clickThrough) {
-				return;
-			}
-
-			this.canvas?.releasePointerCapture?.(event.pointerId);
-			this.handleWindowMouseUp(event as unknown as MouseEvent);
+				draggingWindow: this.isDraggingWindow,
+			}),
+			getCanvasPointFromClient: (clientX, clientY) => this.getCanvasPointFromClient(clientX, clientY),
+			isPointInsideInteractionArea: (x, y, buffer) => this.isPointInsideInteractionArea(x, y, buffer),
+			setLastMouseClientPoint: (point) => { this.lastMouseClientPoint = point; },
+			setMouseDownOnModel: (value) => { this.mouseDownOnModel = value; },
+			setDragMoved: (value) => { this.dragMoved = value; },
+			setModelHovering: (value) => { this.modelHovering = value; },
+			setAttentionFromClientPoint: (point, strength, durationMs) => this.setAttentionFromClientPoint(point, strength, durationMs),
+			setBehaviorState: (state, durationMs) => this.setBehaviorState(state, durationMs),
+			scheduleLongPressMenu: (point) => this.scheduleLongPressMenu(point),
+			clearLongPressTimer: () => this.clearLongPressTimer(),
+			markActivity: (reason) => this.markActivity(reason),
+			requestMousePassthrough: (ignore, reason, immediate) => this.requestMousePassthrough(ignore, reason, immediate),
+			beginWindowDrag: (screenPoint, clientPoint) => this.windowDrag.begin(screenPoint, clientPoint),
+			setPointerCapture: (pointerId) => this.canvas?.setPointerCapture?.(pointerId),
+			releasePointerCapture: (pointerId) => this.canvas?.releasePointerCapture?.(pointerId),
+			updateCursor: (hoveringModel) => this.updateCursor(hoveringModel),
+			handleWindowMouseMove: (event) => this.handleWindowMouseMove(event),
+			handleWindowMouseUp: (event) => this.handleWindowMouseUp(event),
+			showQuickMenu: (clientX, clientY) => this.showQuickMenu(clientX, clientY),
+			emitPetEvent: (event, payload) => this.emitPetEvent(event, payload),
 		});
 	}
 
