@@ -147,11 +147,12 @@ import MemoryLibrary from '../components/MemoryLibrary.vue'
 import MemoryOverview from '../components/MemoryOverview.vue'
 import MemoryReviewQueue from '../components/MemoryReviewQueue.vue'
 import { useMemoryDomain } from '../composables/useMemoryDomain'
+import { useMemoryIndex } from '../composables/useMemoryIndex'
+import { useMemoryBackup } from '../composables/useMemoryBackup'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { memoryClient } from '@/api/clients/memory-client'
-import type { MemoryDeletePreview, MemoryImportResult, MemoryIndexRebuildJob, MemoryIndexStatus, MemoryMaintenancePolicyPayload, MemoryMaintenancePreview } from '@/api/clients/memory-client'
-import { getMemoryIndexUiStatus } from '../memory-index-status'
+import type { MemoryDeletePreview, MemoryMaintenancePolicyPayload, MemoryMaintenancePreview } from '@/api/clients/memory-client'
 import type { MemoryDoc } from '../composables/useMemoryDomain'
 import { memoryIndexLabel, memoryDeletionNote, memoryIndexCleanupStatus, memoryDeletionResultText } from '../memory-feedback'
 import { memoryInspectorActionsKey } from '../components/memory-panel-types'
@@ -195,7 +196,6 @@ const hasScopedDocCache = computed(() => {
   return docsScopeKey.value === JSON.stringify([options.scope, options.workspaceId, options.sessionId])
 })
 
-const indexStatus = ref<MemoryIndexStatus | null>(null)
 const advancedToolsVisible = ref(false)
 const reviewProcessingId = ref('')
 const activeTab = ref<MemoryTab>('library')
@@ -223,14 +223,6 @@ const inspectorDraft = reactive({
   id: '', text: '', type: 'fact', layer: 'semantic', importance: 0.5, confidence: 0.72, source: 'manual',
   validFrom: '', validTo: '', expiresAt: '',
 })
-const rebuildIndexLoading = ref(false)
-let activeRebuildJobId = ''
-let rebuildMonitorSequence = 0
-const lastObservedRebuildJob = ref<MemoryIndexRebuildJob | null>(null)
-const rebuildMonitorError = ref('')
-const indexStatusRefreshing = ref(false)
-const displayedRebuildJob = computed(() => indexStatus.value?.job ?? (lastObservedRebuildJob.value && ['cancelled', 'failed', 'interrupted', 'completed'].includes(lastObservedRebuildJob.value.state) ? lastObservedRebuildJob.value : null))
-let indexStatusSequence = 0
 let memoryPanelDisposed = false
 let memoryPanelActive = false
 let memoryReadsActive = false
@@ -239,13 +231,7 @@ const memoryRefreshing = ref(false)
 const canReadMemory = () => !memoryPanelDisposed && memoryPanelActive && !document.hidden
 const batchActionLoading = ref(false)
 const workspaceScopeSaving = ref(false)
-const exportLoading = ref(false)
-const importLoading = ref(false)
-const importReport = ref<MemoryImportResult | null>(null)
-const importTargetLabel = ref('')
-const exportReport = ref('')
 const deletePreview = ref<MemoryDeletePreview | null>(null)
-const memoryImportInput = ref<HTMLInputElement | null>(null)
 const inspectorDraftSaving = ref(false)
 const forgettingDocIds = ref(new Set<string>())
 const restoringDocIds = ref(new Set<string>())
@@ -545,11 +531,6 @@ const onMemoryTabKeydown = (event: KeyboardEvent, index: number) => {
   void nextTick(() => document.getElementById(`memory-tab-${tabs[nextIndex].value}`)?.focus())
 }
 
-const indexUiStatus = computed(() => getMemoryIndexUiStatus(indexStatus.value, docsRequest.loading))
-const indexStatusLabel = computed(() => indexUiStatus.value.label)
-const indexAvailabilityLabel = computed(() => indexUiStatus.value.availabilityLabel)
-const indexStatusTone = computed<TagType>(() => indexUiStatus.value.tone)
-
 const querySummary = computed(() => {
   const results = queryResult.value?.results ?? []
   if (!results.length) return ''
@@ -735,54 +716,7 @@ const setPendingDocId = (target: typeof forgettingDocIds | typeof restoringDocId
 
 const loadScopedDocs = () => loadDocs(scopedDocOptions())
 
-const refreshIndexStatus = async () => {
-  if (!canReadMemory()) return
-  const sequence = ++indexStatusSequence
-  try {
-    const result = await memoryClient.getIndexStatus()
-    if (!canReadMemory() || sequence !== indexStatusSequence) return
-    indexStatus.value = result
-    const job = indexStatus.value.job
-    if (job) {
-      lastObservedRebuildJob.value = job
-      rebuildMonitorError.value = ''
-    } else if (lastObservedRebuildJob.value && !rebuildTerminalStates.has(lastObservedRebuildJob.value.state)) {
-      rebuildMonitorError.value = t('memoryPanel.rebuildJobMissing')
-      activeRebuildJobId = ''
-      rebuildMonitorSequence += 1
-      rebuildIndexLoading.value = false
-    }
-    if (job && !rebuildTerminalStates.has(job.state)) {
-      rebuildIndexLoading.value = true
-      if (activeRebuildJobId !== job.job_id) void monitorMemoryIndexRebuild(job.job_id, false)
-    } else {
-      stopRebuildMonitoring()
-      rebuildIndexLoading.value = false
-    }
-  } catch (error) {
-    if (!canReadMemory() || sequence !== indexStatusSequence) return
-    const message = describeFailure(error, t('memoryPanel.indexStatusReadFailed'))
-    indexStatus.value = {
-      status: 'error',
-      count: docs.value.length,
-      backend: 'unavailable',
-      healthy: false,
-      message,
-      metadata: { index_healthy: false, index_dirty: true, degraded: true },
-    }
-    throw error
-  }
-}
-
-const checkMemoryIndexStatus = async () => {
-  if (indexStatusRefreshing.value) return
-  indexStatusRefreshing.value = true
-  try { await refreshIndexStatus() }
-  catch (error) { ElMessage.error(describeFailure(error, t('memoryPanel.indexStatusReadFailed'))) }
-  finally { indexStatusRefreshing.value = false }
-}
-
-const refreshMemoryState = async () => {
+async function refreshMemoryState(): Promise<void> {
   if (!canReadMemory()) return
   const sequence = ++memoryRefreshSequence
   const context = memoryContextKey()
@@ -812,105 +746,36 @@ const refreshMemoryState = async () => {
   }
 }
 
+const {
+  indexStatus, indexStatusLabel, indexAvailabilityLabel, indexStatusTone, indexStatusRefreshing,
+  displayedRebuildJob, rebuildMonitorError, rebuildIndexLoading, refreshIndexStatus,
+  checkMemoryIndexStatus, invalidateIndexStatusRead, stopRebuildMonitoring, rebuildMemoryIndex, cancelMemoryIndexRebuild,
+} = useMemoryIndex({
+  canReadMemory,
+  isDisposed: () => memoryPanelDisposed,
+  getDocCount: () => docs.value.length,
+  isLoadingDocs: () => docsRequest.loading,
+  refreshMemoryState,
+})
+
+const {
+  memoryImportInput, exportLoading, importLoading, importReport, importTargetLabel, exportReport,
+  exportMemory, handleMemoryImportFile, importReasonLabel,
+} = useMemoryBackup({
+  scopedDocOptions,
+  memoryContextKey,
+  isDisposed: () => memoryPanelDisposed,
+  docs,
+  scopeLabel,
+  invalidateReads,
+  refreshMemoryState,
+})
+
 const handleAdvancedToolCommand = (command: string) => {
   if (command === 'open-index') advancedToolsVisible.value = true
   if (command === 'export') void exportMemory()
   if (command === 'import') memoryImportInput.value?.click()
 }
-
-const exportMemory = async () => {
-  if (exportLoading.value) return
-  exportLoading.value = true
-  const options = scopedDocOptions()
-  try {
-    const payload = await memoryClient.exportDocs({ ...options, includeState: 'all' })
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' })
-    const url = URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `yuizaki-memory-${options.scope}-${encodeURIComponent(options.sessionId || options.workspaceId || 'global')}-${new Date().toISOString().slice(0, 10)}.json`
-    link.click()
-    URL.revokeObjectURL(url)
-    exportReport.value = t('memoryPanel.exportSuccess', { count: payload.count }) + ' · ' + [payload.scope, payload.workspace_id, payload.session_id].filter(Boolean).join(' / ')
-    ElMessage.success(exportReport.value)
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('memoryPanel.exportFailed')))
-  } finally {
-    exportLoading.value = false
-  }
-}
-
-const handleMemoryImportFile = async (event: Event) => {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file || importLoading.value) return
-  const options = scopedDocOptions()
-  const context = memoryContextKey()
-  importLoading.value = true
-  importReport.value = null
-  try {
-    if (file.size > 10 * 1024 * 1024) throw new Error(t('memoryPanel.importTooLarge'))
-    const parsed: unknown = JSON.parse(await file.text())
-    if (!parsed || typeof parsed !== 'object') throw new Error(t('memoryPanel.importInvalidJson'))
-    const envelope = parsed as { format?: unknown; version?: unknown; docs?: unknown }
-    if (envelope.format !== 'yuizaki-memory-export' || envelope.version !== 1 || !Array.isArray(envelope.docs)) {
-      throw new Error(t('memoryPanel.importUnsupportedFormat'))
-    }
-    const importDocs = envelope.docs.filter((item): item is { id?: string; text: string; metadata?: Record<string, unknown> } => {
-      if (!item || typeof item !== 'object') return false
-      const candidate = item as { id?: unknown; text?: unknown; metadata?: unknown }
-      return typeof candidate.text === 'string' && candidate.text.trim().length > 0
-        && (candidate.id === undefined || typeof candidate.id === 'string')
-        && (candidate.metadata === undefined || (candidate.metadata !== null && typeof candidate.metadata === 'object' && !Array.isArray(candidate.metadata)))
-    })
-    if (importDocs.length !== envelope.docs.length) throw new Error(t('memoryPanel.invalidBackup'))
-    if (!importDocs.length) throw new Error(t('memoryPanel.importEmpty'))
-    if (context !== memoryContextKey() || memoryPanelDisposed) return
-    const targetLabel = [options.scope, options.workspaceId, options.sessionId].filter(Boolean).join(' / ')
-    const existingIds = new Set(docs.value.map(doc => doc.id))
-    const duplicateCount = importDocs.filter(doc => doc.id && existingIds.has(doc.id)).length
-    await ElMessageBox.confirm(
-      t('memoryPanel.importConfirmMessage', {
-        count: importDocs.length,
-        scope: scopeLabel(options.scope) + ' · ' + targetLabel,
-        note: (duplicateCount ? t('memoryPanel.importConfirmNote', { count: duplicateCount }) + ' · ' : '') + t('memoryPanel.importScopeRemap'),
-      }),
-      t('memoryPanel.importConfirmTitle'),
-      { confirmButtonText: t('memoryPanel.importStart'), cancelButtonText: t('memoryPanel.cancel'), type: 'info' },
-    )
-    if (context !== memoryContextKey() || memoryPanelDisposed) return
-    invalidateReads()
-    const result = await memoryClient.importDocs({
-      format: 'yuizaki-memory-export',
-      version: 1,
-      docs: importDocs.map(doc => ({ id: doc.id, text: doc.text, metadata: doc.metadata })),
-      scope: options.scope,
-      workspace_id: options.scope === 'global' ? undefined : options.workspaceId,
-      session_id: options.sessionId,
-      conflict: 'skip',
-    })
-    if (context === memoryContextKey() && !memoryPanelDisposed) {
-      importReport.value = result
-      importTargetLabel.value = targetLabel
-    }
-    ElMessage.success(t('memoryPanel.importSuccess', { imported: result.imported_count, skipped: result.skipped_count }))
-    await refreshMemoryState()
-  } catch (error) {
-    if (error !== 'cancel' && error !== 'close' && !(error instanceof Error && error.message === 'cancel')) {
-      ElMessage.error(describeFailure(error, t('memoryPanel.importFailed')))
-    }
-  } finally {
-    input.value = ''
-    importLoading.value = false
-  }
-}
-
-const importReasonLabel = (reason: string) => ({
-  id_exists: t('memoryPanel.importReasonIdExists'),
-  terminal_or_review_candidate: t('memoryPanel.importReasonTerminal'),
-  write_failed: t('memoryPanel.importReasonWriteFailed'),
-  restore_state_failed: t('memoryPanel.importReasonRestoreFailed'),
-}[reason] || reason)
 
 const decideReviewCandidate = async ({ doc, decision }: { doc: MemoryDoc; decision: 'approve' | 'reject' }) => {
   if (reviewProcessingId.value) return
@@ -923,132 +788,6 @@ const decideReviewCandidate = async ({ doc, decision }: { doc: MemoryDoc; decisi
     ElMessage.error(describeFailure(error, t('memoryPanel.reviewFailed')))
   } finally {
     reviewProcessingId.value = ''
-  }
-}
-
-const rebuildTerminalStates = new Set<MemoryIndexRebuildJob['state']>(['cancelled', 'failed', 'interrupted', 'completed'])
-let rebuildPollTimer: ReturnType<typeof window.setTimeout> | null = null
-let finishRebuildWait: (() => void) | null = null
-const waitForRebuildPoll = () => new Promise<void>(resolve => {
-  finishRebuildWait = resolve
-  rebuildPollTimer = window.setTimeout(() => {
-    rebuildPollTimer = null
-    finishRebuildWait = null
-    resolve()
-  }, 500)
-})
-const stopRebuildMonitoring = () => {
-  rebuildMonitorSequence += 1
-  activeRebuildJobId = ''
-  rebuildIndexLoading.value = false
-  if (rebuildPollTimer !== null) window.clearTimeout(rebuildPollTimer)
-  rebuildPollTimer = null
-  finishRebuildWait?.()
-  finishRebuildWait = null
-}
-
-const projectRebuildJob = (job: MemoryIndexRebuildJob, indexState: string) => {
-  if (memoryPanelDisposed) return
-  const previous = lastObservedRebuildJob.value
-  if (previous?.job_id === job.job_id) {
-    if (rebuildTerminalStates.has(previous.state) && !rebuildTerminalStates.has(job.state)) return
-    if (Date.parse(previous.updated_at) > Date.parse(job.updated_at)) return
-  }
-  indexStatusSequence += 1
-  lastObservedRebuildJob.value = job
-  const current = indexStatus.value
-  indexStatus.value = {
-    status: indexState,
-    count: current?.count ?? docs.value.length,
-    backend: current?.backend,
-    healthy: current?.healthy,
-    message: current?.message,
-    metadata: current?.metadata,
-    job,
-  }
-}
-
-const monitorMemoryIndexRebuild = async (jobId: string, announceCompletion: boolean) => {
-  if (!canReadMemory() || activeRebuildJobId === jobId) return
-  stopRebuildMonitoring()
-  const monitorSequence = ++rebuildMonitorSequence
-  activeRebuildJobId = jobId
-  rebuildIndexLoading.value = true
-  rebuildMonitorError.value = ''
-  let polls = 0
-  try {
-    while (canReadMemory() && activeRebuildJobId === jobId && monitorSequence === rebuildMonitorSequence) {
-      if (++polls > 240) throw new Error(t('memoryPanel.trackingStopped'))
-      const response = await memoryClient.getIndexRebuildJob(jobId)
-      if (!canReadMemory() || activeRebuildJobId !== jobId || monitorSequence !== rebuildMonitorSequence) return
-      projectRebuildJob(response.job, response.index_status)
-      const observed = lastObservedRebuildJob.value
-      const job = observed?.job_id === jobId ? observed : response.job
-      if (rebuildTerminalStates.has(job.state)) {
-        if (job.state === 'completed') {
-          const indexedCount = Number(job.result?.indexed_count ?? job.processed_count)
-          if (announceCompletion) ElMessage.success(t('memoryPanel.indexRebuilt', { count: indexedCount }))
-          await refreshMemoryState()
-        } else if (job.state === 'cancelled') {
-          if (announceCompletion) ElMessage.info(t('memoryPanel.indexRebuildCancelled'))
-          await refreshIndexStatus()
-        } else if (announceCompletion) {
-          ElMessage.error(job.last_error || t('memoryPanel.indexRebuildFailedRetry'))
-        }
-        break
-      }
-      await waitForRebuildPoll()
-    }
-  } catch (error) {
-    if (canReadMemory() && activeRebuildJobId === jobId && monitorSequence === rebuildMonitorSequence) {
-      rebuildMonitorError.value = describeFailure(error, t('memoryPanel.indexRebuildProgressFailed'))
-      // A backend restart can discard the in-memory job; refresh once so stale
-      // progress is not left looking active and the authority status is visible.
-      if (error instanceof Error && /404|not found/i.test(error.message)) {
-        await refreshIndexStatus().catch(() => undefined)
-      } else {
-        ElMessage.error(describeFailure(error, t('memoryPanel.indexRebuildProgressFailed')))
-      }
-    }
-  } finally {
-    if (activeRebuildJobId === jobId && monitorSequence === rebuildMonitorSequence) {
-      activeRebuildJobId = ''
-      rebuildIndexLoading.value = false
-    }
-  }
-}
-
-const rebuildMemoryIndex = async () => {
-  if (rebuildIndexLoading.value) return
-  rebuildIndexLoading.value = true
-  try {
-    const previousJob = indexStatus.value?.job
-    const response = previousJob?.recoverable && rebuildTerminalStates.has(previousJob.state)
-      ? await memoryClient.retryIndexRebuild(previousJob.job_id)
-      : await memoryClient.rebuildIndex()
-    if (memoryPanelDisposed) return
-    projectRebuildJob(response.job, response.index_status)
-    await monitorMemoryIndexRebuild(response.job.job_id, true)
-  } catch (error) {
-    rebuildIndexLoading.value = false
-    rebuildMonitorError.value = describeFailure(error, t('memoryPanel.indexRebuildFailed'))
-    ElMessage.error(rebuildMonitorError.value)
-  }
-}
-
-const cancelMemoryIndexRebuild = async () => {
-  const job = indexStatus.value?.job
-  if (!job || !['queued', 'running', 'cancelling'].includes(job.state)) return
-  try {
-    const response = await memoryClient.cancelIndexRebuild(job.job_id)
-    if (memoryPanelDisposed || displayedRebuildJob.value?.job_id !== job.job_id) return
-    projectRebuildJob(response.job, response.index_status)
-    if (!activeRebuildJobId) {
-      rebuildIndexLoading.value = true
-      void monitorMemoryIndexRebuild(job.job_id, false)
-    }
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('memoryPanel.indexRebuildCancelFailed')))
   }
 }
 
@@ -1644,7 +1383,7 @@ watch(
   () => [currentMemoryScope.value, activeWorkspace.value?.id, sessionStore.activeSession?.id] as const,
   ([scope]) => {
     memoryRefreshSequence += 1
-    indexStatusSequence += 1
+    invalidateIndexStatusRead()
     consumedEditRequest = ''
     editDialogVisible.value = false
     invalidateReads(true)
@@ -1677,7 +1416,7 @@ const syncMemoryActivity = () => {
     void refreshMemoryState()
   } else {
     memoryRefreshSequence += 1
-    indexStatusSequence += 1
+    invalidateIndexStatusRead()
     stopRebuildMonitoring()
     memoryRefreshing.value = false
     invalidateReads()
