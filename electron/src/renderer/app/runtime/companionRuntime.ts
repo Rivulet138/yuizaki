@@ -17,7 +17,8 @@ import type {
 } from '@/../shared/companion-embodiment'
 import { resolveProactiveDeliveryMessage } from '@/i18n/proactiveMessages'
 import { createReducedMotionObserver, type ReducedMotionObserver } from './reducedMotion'
-import { activityPriority, behaviorForPresentation, embodimentStateForPresentation, eventIdentity } from './companion-runtime-presentation'
+import { behaviorForPresentation, embodimentStateForPresentation, eventIdentity } from './companion-runtime-presentation'
+import { nextCompanionRuntimeSequence } from './companion-runtime-facade'
 
 export type CompanionActivity = 'idle' | 'listening' | 'thinking' | 'speaking' | 'executing'
 export type CompanionAvailability = 'online' | 'offline' | 'degraded' | 'error'
@@ -808,29 +809,11 @@ export const createCompanionRuntimeController = (initialDependencies: CompanionR
 
 export type CompanionRuntimeController = ReturnType<typeof createCompanionRuntimeController>
 
-let installedController: CompanionRuntimeController | null = null
-const publisherSequences = new Map<CompanionRuntimeSource, number>()
-
-export const installCompanionRuntimeController = (controller: CompanionRuntimeController) => {
-  installedController = controller
-}
-
-export const nextCompanionRuntimeSequence = (source: CompanionRuntimeSource): number => {
-  const next = (publisherSequences.get(source) ?? 0) + 1
-  publisherSequences.set(source, next)
-  return next
-}
-
-export const publishCompanionRuntimeEvent = (event: Omit<CompanionRuntimeEvent, 'sequence'> & { sequence?: number }) =>
-  installedController?.publish({ ...event, sequence: event.sequence ?? nextCompanionRuntimeSequence(event.source) }) ?? Promise.resolve(false)
-
-export const publishCompanionJobEvent = (event: CompanionEventEnvelope, scope?: CompanionEventScope) =>
-  installedController?.publishJob(event, scope ?? {}) ?? Promise.resolve(false)
-
-export const publishCompanionInterrupt = (source: CompanionRuntimeSource) =>
-  installedController?.interrupt(source, nextCompanionRuntimeSequence(source)) ?? Promise.resolve(false)
-
-export const getCompanionInterruptionEpoch = () => installedController?.state.interruptionEpoch ?? 0
-
-export const compareCompanionActivity = (left: CompanionActivity, right: CompanionActivity) =>
-  activityPriority[left] - activityPriority[right]
+export {
+  installCompanionRuntimeController,
+  publishCompanionRuntimeEvent,
+  publishCompanionJobEvent,
+  publishCompanionInterrupt,
+  getCompanionInterruptionEpoch,
+  compareCompanionActivity,
+} from './companion-runtime-facade'
