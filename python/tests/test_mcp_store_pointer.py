@@ -4,7 +4,8 @@ import json
 import threading
 
 import pytest
-from modules.agent.mcp_manager import MCPManager
+from modules.agent.mcp_manager import MCPManager, _coerce_pointer_generation
+from modules.agent.mcp_store import MCPStoreMixin
 from modules.tools.mcp_bridge import MCPToolError
 
 
@@ -14,6 +15,12 @@ def _pointer(path) -> dict:
 
 def _manager(path) -> MCPManager:
     return MCPManager(path)
+
+
+def test_manager_keeps_legacy_store_methods_and_helper_imports() -> None:
+    assert MCPManager._load_store is MCPStoreMixin._load_store
+    assert MCPManager._save_store is MCPStoreMixin._save_store
+    assert _coerce_pointer_generation("3") == 3
 
 
 def test_pointer_generation_advances_on_each_save(tmp_path) -> None:
