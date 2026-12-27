@@ -10,23 +10,26 @@ import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, perf_counter
 from typing import Any
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
 from ..core.file_lock import exclusive_file_lock
 from ..core.paths import data_dir_from_env
 from ..tools.mcp_bridge import MCPToolError, call_http_mcp_tool
+from . import mcp_config
+from .mcp_config import MCPServerConfig as MCPServerConfig  # noqa: PLC0414
+from .mcp_config import MCPServerPreset as MCPServerPreset  # noqa: PLC0414
 from .mcp_inventory import (
     coerce_inventory_items,
     empty_inventory,
     inventory_from_manifest,
 )
+from .mcp_presets import preset_definitions
 from .models import (
     MCPHistoryEntry,
     MCPInventoryItem,
@@ -69,85 +72,12 @@ def _safe_exception_code(exc: BaseException) -> str:
     return f"mcp_error:{name.lower()}"
 
 
-def _redact_mcp_url(value: str) -> str:
-    """Project endpoint metadata without URL credentials or query values."""
-    if not value:
-        return ""
-    try:
-        parsed = urlsplit(str(value))
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-            return "[REDACTED_URL]"
-        netloc = parsed.netloc.rsplit("@", 1)[-1]
-        query = [(key, "[REDACTED]") for key, _ in parse_qsl(parsed.query, keep_blank_values=True)]
-        return urlunsplit((parsed.scheme, netloc, parsed.path, urlencode(query), ""))
-    except (TypeError, ValueError):
-        return "[REDACTED_URL]"
-
-
 def _log_task_exception(task: asyncio.Task[object]) -> None:
     if task.cancelled():
         return
     exc = task.exception()
     if exc is not None:
         logger.warning("Background MCP task failed (%s)", _safe_exception_code(exc))
-
-
-@dataclass
-class MCPServerConfig:
-    name: str
-    base_url: str
-    transport: str = "http"
-    enabled: bool = True
-    command: str | None = None
-    args: list[str] | None = None
-    env: dict[str, str] | None = None
-    headers: dict[str, str] | None = None
-
-    @property
-    def public_base_url(self) -> str:
-        return _redact_mcp_url(self.base_url)
-
-
-@dataclass
-class MCPServerPreset:
-    id: str
-    name: str
-    description: str
-    category: str
-    transport: str
-    base_url: str = ""
-    command: str | None = None
-    args: list[str] | None = None
-    env: dict[str, str] | None = None
-    headers: dict[str, str] | None = None
-    enabled: bool = False
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "id": self.id,
-            "name": self.name,
-            "description": self.description,
-            "category": self.category,
-            "transport": self.transport,
-            "base_url": _redact_mcp_url(self.base_url),
-            "command": self.command,
-            "args": list(self.args or []),
-            "env_keys": sorted((self.env or {}).keys()),
-            "header_keys": sorted((self.headers or {}).keys()),
-            "enabled": self.enabled,
-        }
-
-    def to_server_config(self) -> MCPServerConfig:
-        return MCPServerConfig(
-            name=self.id,
-            base_url=self.base_url,
-            transport=self.transport,
-            enabled=self.enabled,
-            command=self.command,
-            args=list(self.args or []),
-            env=dict(self.env or {}),
-            headers=dict(self.headers or {}),
-        )
 
 
 class MCPManager:
@@ -186,51 +116,13 @@ class MCPManager:
     def _project_root(self) -> Path:
         return Path(__file__).resolve().parents[3]
 
-    def _npx_command(self) -> str:
-        return "npx.cmd" if os.name == "nt" else "npx"
-
-    def _npm_global_command(self, command_name: str) -> str:
-        suffix = ".cmd" if os.name == "nt" else ""
-        candidate = Path.home() / "AppData" / "Roaming" / "npm" / f"{command_name}{suffix}"
-        if os.name == "nt" and candidate.exists():
-            return candidate.as_posix()
-        return f"{command_name}{suffix}"
-
-    def _command_from_env(self, env_key: str, default_command: str) -> str:
-        return os.getenv(env_key, "").strip() or default_command
-
-    def _url_from_env(self, env_key: str, default_url: str = "") -> str:
-        return (os.getenv(env_key, "").strip() or default_url).rstrip("/")
-
-    def _browser_mcp_url_from_env(self) -> str:
-        return (
-            os.getenv("YUIZAKI_BROWSER_MCP_URL", "").strip()
-            or os.getenv("YUIZAKI_MCP_PLAYWRIGHT_URL", "").strip()
-        ).rstrip("/")
-
-    def _resolve_template_value(self, value: str) -> tuple[str, list[str]]:
-        missing: list[str] = []
-
-        def replace_env(match: re.Match[str]) -> str:
-            key = match.group(1)
-            fallback = match.group(2) or ""
-            env_value = os.getenv(key, "") or fallback
-            if not env_value:
-                missing.append(key)
-            return env_value
-
-        resolved = re.sub(r"\{env:([A-Za-z_][A-Za-z0-9_]*)(?:\|([^}]*))?\}", replace_env, value)
-        return resolved, missing
-
-    def _resolved_mapping(self, mapping: dict[str, str] | None) -> dict[str, str]:
-        resolved: dict[str, str] = {}
-        for raw_key, raw_value in (mapping or {}).items():
-            key = str(raw_key).strip()
-            value, missing = self._resolve_template_value(str(raw_value))
-            if not key or missing or not value.strip():
-                continue
-            resolved[key] = value
-        return resolved
+    _npx_command = staticmethod(mcp_config.npx_command)
+    _npm_global_command = staticmethod(mcp_config.npm_global_command)
+    _command_from_env = staticmethod(mcp_config.command_from_env)
+    _url_from_env = staticmethod(mcp_config.url_from_env)
+    _browser_mcp_url_from_env = staticmethod(mcp_config.browser_mcp_url_from_env)
+    _resolve_template_value = staticmethod(mcp_config.resolve_template_value)
+    _resolved_mapping = staticmethod(mcp_config.resolved_mapping)
 
     def _stdio_process_env(self, server: MCPServerConfig) -> dict[str, str]:
         inherited = {
@@ -393,147 +285,7 @@ class MCPManager:
         return self._custom_stdio_enabled() or self._matches_stdio_preset(server)
 
     def _preset_definitions(self) -> list[MCPServerPreset]:
-        data_dir = data_dir_from_env()
-        chat_db = data_dir / "chat.db"
-        return [
-            MCPServerPreset(
-                id="memory_graph",
-                name="长期桌宠记忆",
-                description="官方知识图谱记忆 MCP，适合记录用户偏好、桌宠关系、长期目标与桌宠设定。",
-                category="companion",
-                transport="stdio",
-                command=self._npx_command(),
-                args=["-y", "@modelcontextprotocol/server-memory"],
-                env={"MEMORY_FILE_PATH": str(data_dir / "mcp_memory_graph.jsonl")},
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="simple_memory",
-                name="日常任务记忆",
-                description="SQLite 轻量记忆 MCP，适合保存日程片段、会话摘要、待办与项目决策。",
-                category="daily",
-                transport="stdio",
-                command=self._npx_command(),
-                args=["-y", "mcp-simple-memory", "serve"],
-                env={"MCP_MEMORY_DIR": str(data_dir / "mcp_simple_memory")},
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="notion_remote",
-                name="Notion 知识库",
-                description="远程 Streamable HTTP MCP，用于读写 Notion 页面、资料库与桌宠日志；需要后续完成账户授权。",
-                category="daily",
-                transport="streamable_http",
-                base_url=self._url_from_env("YUIZAKI_MCP_NOTION_URL", "https://mcp.notion.com/mcp"),
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="todoist_remote",
-                name="Todoist 日常任务",
-                description="远程 Streamable HTTP MCP，用于创建、整理和回顾小型日常任务；需要后续完成账户授权。",
-                category="daily",
-                transport="streamable_http",
-                base_url=self._url_from_env("YUIZAKI_MCP_TODOIST_URL", "https://ai.todoist.net/mcp"),
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="yuizaki_sqlite_ro",
-                name="Yuizaki 数据库只读检查",
-                description="只读连接本项目 chat.db，用于排查会话、工作区和桌宠记忆数据，不允许写入。",
-                category="diagnostics",
-                transport="stdio",
-                command=self._npx_command(),
-                args=["-y", "@berthojoris/mcp-sqlite-server", f"sqlite:///{chat_db.as_posix()}", "list,read"],
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="chrome_devtools",
-                name="Chrome DevTools",
-                description="连接 Chrome DevTools，用于检查本地页面、控制台日志、网络请求和交互状态。",
-                category="browser",
-                transport="stdio",
-                command=self._command_from_env("YUIZAKI_MCP_CHROME_DEVTOOLS_COMMAND", self._npm_global_command("chrome-devtools-mcp")),
-                args=["--headless"],
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="edge_devtools",
-                name="Edge DevTools",
-                description="连接本机 Edge 调试端口，用于浏览器页面调试和前端问题定位。",
-                category="browser",
-                transport="stdio",
-                command=self._command_from_env("YUIZAKI_MCP_EDGE_DEVTOOLS_COMMAND", self._npm_global_command("edge-devtools-mcp")),
-                env={"EDGE_DEBUG_PORT": "{env:EDGE_DEBUG_PORT|9222}", "EDGE_DEBUG_HOST": "{env:EDGE_DEBUG_HOST|localhost}", "EDGE_HEADLESS": "{env:EDGE_HEADLESS|false}"},
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="playwright_mcp",
-                name="Playwright MCP",
-                description="提供 Playwright 浏览器自动化能力，可作为 Yuizaki 内置浏览器桥的备用入口。",
-                category="browser",
-                transport="stdio",
-                command=self._command_from_env("YUIZAKI_MCP_PLAYWRIGHT_COMMAND", self._npm_global_command("playwright-mcp")),
-                args=["--headless"],
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="deepwiki",
-                name="DeepWiki",
-                description="面向代码库和文档的问答检索入口，适合分析依赖、模块关系和实现背景。",
-                category="research",
-                transport="stdio",
-                command=self._command_from_env("YUIZAKI_MCP_DEEPWIKI_COMMAND", self._npm_global_command("mcp-instruct")),
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="firecrawl",
-                name="Firecrawl",
-                description="抓取网页正文与结构化页面内容，适合资料整理和长网页提取；需要 FIRECRAWL_API_KEY。",
-                category="web",
-                transport="stdio",
-                command=self._command_from_env("YUIZAKI_MCP_FIRECRAWL_COMMAND", self._npm_global_command("firecrawl-mcp")),
-                env={"FIRECRAWL_API_KEY": "{env:FIRECRAWL_API_KEY}"},
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="context7",
-                name="Context7",
-                description="查询当前版本的库、框架和 SDK 文档，适合实现前确认 API 用法；需要授权时填写 CONTEXT7_API_KEY。",
-                category="docs",
-                transport="streamable_http",
-                base_url=self._url_from_env("YUIZAKI_MCP_CONTEXT7_URL", "https://mcp.context7.com/mcp"),
-                headers={"Authorization": "Bearer {env:CONTEXT7_API_KEY}"},
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="github",
-                name="GitHub Copilot MCP",
-                description="连接 GitHub 相关仓库、Issue 和代码上下文；启用前需要配置 GITHUB_PERSONAL_ACCESS_TOKEN。",
-                category="code",
-                transport="streamable_http",
-                base_url=self._url_from_env("YUIZAKI_MCP_GITHUB_URL", "https://api.githubcopilot.com/mcp/"),
-                headers={"Authorization": "Bearer {env:GITHUB_PERSONAL_ACCESS_TOKEN}"},
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="grep_app",
-                name="grep.app",
-                description="搜索公开代码片段和仓库实现，适合查找相似用法、错误模式和开源参考。",
-                category="code",
-                transport="streamable_http",
-                base_url=self._url_from_env("YUIZAKI_MCP_GREP_APP_URL", "https://mcp.grep.app"),
-                enabled=False,
-            ),
-            MCPServerPreset(
-                id="websearch",
-                name="Exa Web Search",
-                description="提供网页搜索能力，适合查找近期资料、工具说明和公开信息来源。",
-                category="web",
-                transport="streamable_http",
-                base_url=self._url_from_env("YUIZAKI_MCP_WEBSEARCH_URL", "https://mcp.exa.ai/mcp?tools=web_search_exa"),
-                enabled=False,
-            ),
-        ]
+        return preset_definitions()
 
     def presets_snapshot(self) -> list[dict[str, Any]]:
         installed = set(self.servers.keys())
