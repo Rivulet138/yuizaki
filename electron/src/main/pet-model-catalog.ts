@@ -17,11 +17,16 @@ import type { LocalModelCounts, LocalModelRoots } from '../shared/resource-manag
 import type { PluginRegistry } from './plugin-registry'
 import { logger } from './logger'
 import { AvatarManifestService } from './avatar-manifest-service'
-import { copyOptionalAssetSidecar, loadAssetLicense } from './pet-model-license'
-import { extractZipSafely, isPathInsideRealBase } from './pet-model-archive'
+import { loadAssetLicense } from './pet-model-license'
+import { isPathInsideRealBase } from './pet-model-archive'
 import { collectFilesBySuffix } from './pet-model-file-scanner'
 import { deriveManifestEmotionPresets } from './pet-model-emotions'
 import { parseLive2DModelConfig, validateLive2DModelFile, type CubismModelJson } from './pet-model-live2d-validator'
+import {
+  PetModelImportService,
+  USER_LIVE2D_ASSET_PREFIX,
+  USER_VRM_ASSET_PREFIX,
+} from './pet-model-import-service'
 export { isSafeArchiveEntry } from './pet-model-archive'
 
 
@@ -51,8 +56,6 @@ const VRM_ROOT_CANDIDATES = [
   path.resolve(__dirname, '../../dist/renderer/vrm'),
 ]
 const EMOTION_MAP_FILE_NAME = 'emotion-map.json'
-const USER_LIVE2D_ASSET_PREFIX = '/api/pet/assets/live2d/'
-const USER_VRM_ASSET_PREFIX = '/api/pet/assets/vrm/'
 
 const toPosixPath = (inputPath: string): string => inputPath.replace(/\\/g, '/')
 const encodeAssetPath = (inputPath: string): string =>
@@ -68,26 +71,9 @@ const titleCase = (value: string): string =>
 const basenameWithoutExt = (filePath: string): string =>
   path.basename(filePath, path.extname(filePath))
 
-const isZipArchivePath = (filePath: string): boolean =>
-  path.extname(filePath).toLowerCase() === '.zip'
-
-const sanitizeImportFolderName = (value: string): string =>
-  value
-    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 80) || 'model'
-
 const buildMotionLabel = (group: string, motionsInGroup: number, index: number): string =>
   motionsInGroup > 1 ? `${group} ${index + 1}` : group
 
-const realpathOrNull = (inputPath: string): string | null => {
-  try {
-    return fs.realpathSync.native(inputPath)
-  } catch {
-    return null
-  }
-}
 
 export class PetModelCatalog {
   private readonly live2dRootDir: string
@@ -95,6 +81,7 @@ export class PetModelCatalog {
   private readonly userLive2dRootDir: string
   private readonly userVrmRootDir: string
   private readonly avatarManifestService: AvatarManifestService
+  private readonly importService: PetModelImportService
   private models: PetModelDefinition[] = []
   private emotionMap: RawEmotionMapFile = {}
   private localModelDirs = new Map<string, { rootDir: string; removePath: string }>()
@@ -106,6 +93,13 @@ export class PetModelCatalog {
     this.userVrmRootDir = this.resolveUserVrmRootDir()
     fs.mkdirSync(this.userLive2dRootDir, { recursive: true })
     fs.mkdirSync(this.userVrmRootDir, { recursive: true })
+    this.importService = new PetModelImportService({
+      live2dRootDir: this.userLive2dRootDir,
+      vrmRootDir: this.userVrmRootDir,
+      getModels: () => this.getModels(),
+      refresh: () => this.refresh(),
+      localModelDirs: this.localModelDirs,
+    })
     this.avatarManifestService = new AvatarManifestService(this.live2dRootDir)
     this.refresh()
   }
@@ -227,159 +221,16 @@ export class PetModelCatalog {
     }, { live2d: 0, vrm: 0 })
   }
 
-  async importLocalLive2dModel(sourcePath: string): Promise<PetModelDefinition> {
-    const previousLocalIds = new Set(
-      this.getModels()
-        .filter((model) => model.source === 'local' && model.type === 'live2d')
-        .map((model) => model.id),
-    )
-    const source = path.resolve(String(sourcePath || '').trim())
-    if (!source || !fs.existsSync(source)) {
-      throw new Error('Local model path does not exist')
-    }
-
-    const stat = fs.statSync(source)
-    if (!stat.isDirectory() && !stat.isFile()) {
-      throw new Error('Choose a Live2D .model3.json file, model folder, or .zip archive')
-    }
-
-    let importedModelFile: string
-    let createdTargetDir: string | null = null
-
-    if (stat.isFile() && isZipArchivePath(source)) {
-      const targetDir = this.resolveUniqueImportTarget(this.userLive2dRootDir, basenameWithoutExt(source))
-      createdTargetDir = targetDir
-      fs.mkdirSync(targetDir, { recursive: true })
-      try {
-        await extractZipSafely(source, targetDir)
-        importedModelFile = this.findFirstModelFile(targetDir)
-      } catch (error) {
-        fs.rmSync(targetDir, { recursive: true, force: true })
-        const importError = new Error(
-          `Failed to import Live2D archive: ${error instanceof Error ? error.message : String(error)}`,
-        )
-        ;(importError as Error & { cause?: unknown }).cause = error
-        throw importError
-      }
-    } else {
-      const modelFile = stat.isDirectory() ? this.findFirstModelFile(source) : source
-      if (!modelFile.toLowerCase().endsWith('.model3.json')) {
-        throw new Error('Choose a Live2D .model3.json file, model folder, or .zip archive')
-      }
-
-      const sourceDir = path.dirname(modelFile)
-      const relativeToUserRoot = path.relative(this.userLive2dRootDir, sourceDir)
-      const sourceAlreadyManaged =
-        relativeToUserRoot === '' ||
-        (!relativeToUserRoot.startsWith('..') && !path.isAbsolute(relativeToUserRoot))
-
-      importedModelFile = modelFile
-      if (!sourceAlreadyManaged) {
-        const targetDir = this.resolveUniqueImportTarget(this.userLive2dRootDir, path.basename(sourceDir))
-        createdTargetDir = targetDir
-        fs.cpSync(sourceDir, targetDir, { recursive: true })
-        importedModelFile = path.join(targetDir, path.basename(modelFile))
-      }
-    }
-
-    try {
-      const importedConfig = parseLive2DModelConfig(importedModelFile)
-      validateLive2DModelFile(importedModelFile, this.userLive2dRootDir, importedConfig)
-      this.refresh()
-      const importedModel = this.findImportedLocalModel('live2d', previousLocalIds)
-        ?? this.requireImportedLocalModel(importedModelFile, this.userLive2dRootDir, USER_LIVE2D_ASSET_PREFIX)
-      return importedModel
-    } catch (error) {
-      if (createdTargetDir) {
-        fs.rmSync(createdTargetDir, { recursive: true, force: true })
-        this.refresh()
-      }
-      throw error
-    }
+  importLocalLive2dModel(sourcePath: string): Promise<PetModelDefinition> {
+    return this.importService.importLocalLive2dModel(sourcePath)
   }
 
   importLocalVrmModel(sourcePath: string): PetModelDefinition {
-    const previousLocalIds = new Set(
-      this.getModels()
-        .filter((model) => model.source === 'local' && model.type === 'vrm')
-        .map((model) => model.id),
-    )
-    const source = path.resolve(String(sourcePath || '').trim())
-    if (!source || !fs.existsSync(source)) {
-      throw new Error('Local VRM path does not exist')
-    }
-
-    const stat = fs.statSync(source)
-    const vrmFile = stat.isDirectory() ? this.findFirstVrmFile(source) : source
-    if (!vrmFile.toLowerCase().endsWith('.vrm')) {
-      throw new Error('Choose a .vrm file or a folder containing one')
-    }
-
-    const sourceDir = stat.isDirectory() ? source : path.dirname(source)
-    const relativeToUserRoot = path.relative(this.userVrmRootDir, sourceDir)
-    const sourceAlreadyManaged =
-      relativeToUserRoot === '' ||
-      (!relativeToUserRoot.startsWith('..') && !path.isAbsolute(relativeToUserRoot))
-
-    let importedModelFile = vrmFile
-    let createdTargetDir: string | null = null
-    if (!sourceAlreadyManaged) {
-      const targetDir = this.resolveUniqueImportTarget(
-        this.userVrmRootDir,
-        stat.isDirectory() ? path.basename(sourceDir) : basenameWithoutExt(vrmFile),
-      )
-      createdTargetDir = targetDir
-      try {
-        fs.mkdirSync(targetDir, { recursive: true })
-        if (stat.isDirectory()) {
-          fs.cpSync(sourceDir, targetDir, { recursive: true })
-          importedModelFile = path.join(targetDir, path.relative(sourceDir, vrmFile))
-        } else {
-          importedModelFile = path.join(targetDir, path.basename(vrmFile))
-          fs.copyFileSync(vrmFile, importedModelFile)
-          copyOptionalAssetSidecar(vrmFile, targetDir)
-        }
-      } catch (error) {
-        fs.rmSync(targetDir, { recursive: true, force: true })
-        throw error
-      }
-    }
-
-    try {
-      this.refresh()
-      return this.findImportedLocalModel('vrm', previousLocalIds)
-        ?? this.requireImportedLocalModel(importedModelFile, this.userVrmRootDir, USER_VRM_ASSET_PREFIX)
-    } catch (error) {
-      if (createdTargetDir) {
-        fs.rmSync(createdTargetDir, { recursive: true, force: true })
-        this.refresh()
-      }
-      throw error
-    }
+    return this.importService.importLocalVrmModel(sourcePath)
   }
 
   removeLocalModel(modelId: string): boolean {
-    const localModel = this.localModelDirs.get(modelId)
-    if (!localModel) {
-      return false
-    }
-
-    const linkStatus = (() => {
-      try {
-        return fs.lstatSync(localModel.removePath)
-      } catch {
-        return null
-      }
-    })()
-    const realRoot = realpathOrNull(localModel.rootDir)
-    const realLocalDir = realpathOrNull(localModel.removePath)
-    if (!linkStatus || linkStatus.isSymbolicLink() || !realRoot || !realLocalDir || !isPathInsideRealBase(realRoot, realLocalDir)) {
-      return false
-    }
-
-    fs.rmSync(realLocalDir, { recursive: true, force: true })
-    this.refresh()
-    return true
+    return this.importService.removeLocalModel(modelId)
   }
 
   resolveLocalLive2dAsset(relativeAssetPath: string): string | null {
@@ -579,33 +430,6 @@ export class PetModelCatalog {
     return collectFilesBySuffix(rootDir, '.model3.json')
   }
 
-  private findFirstModelFile(rootDir: string): string {
-    const [modelFile] = this.collectModelFiles(rootDir)
-    if (!modelFile) {
-      throw new Error('No .model3.json file found in the selected folder')
-    }
-    return modelFile
-  }
-
-  private findFirstVrmFile(rootDir: string): string {
-    const [vrmFile] = this.collectVrmFiles(rootDir)
-    if (!vrmFile) {
-      throw new Error('No .vrm file found in the selected folder')
-    }
-    return vrmFile
-  }
-
-  private resolveUniqueImportTarget(rootDir: string, sourceFolderName: string): string {
-    const baseName = sanitizeImportFolderName(sourceFolderName)
-    let candidate = path.join(rootDir, baseName)
-    let index = 1
-    while (fs.existsSync(candidate)) {
-      index += 1
-      candidate = path.join(rootDir, `${baseName}-${index}`)
-    }
-    return candidate
-  }
-
   private collectVrmFiles(rootDir: string): string[] {
     return collectFilesBySuffix(rootDir, '.vrm')
   }
@@ -643,7 +467,7 @@ export class PetModelCatalog {
     rootDir: string,
     source: 'bundled' | 'local',
   ): PetModelDefinition {
-    const relativeModelPath = this.getManagedRelativePath(rootDir, modelFilePath)
+    const relativeModelPath = this.importService.getManagedRelativePath(rootDir, modelFilePath)
     const modelDir = path.dirname(relativeModelPath)
     const parsedConfig = parseLive2DModelConfig(modelFilePath)
     validateLive2DModelFile(modelFilePath, rootDir, parsedConfig)
@@ -667,7 +491,7 @@ export class PetModelCatalog {
     if (source === 'local') {
       this.localModelDirs.set(id, {
         rootDir: this.userLive2dRootDir,
-        removePath: this.resolveLocalRemovalPath(modelFilePath, this.userLive2dRootDir),
+        removePath: this.importService.resolveLocalRemovalPath(modelFilePath, this.userLive2dRootDir),
       })
     }
 
@@ -691,7 +515,7 @@ export class PetModelCatalog {
     rootDir: string,
     source: 'bundled' | 'local',
   ): PetModelDefinition {
-    const relativeModelPath = this.getManagedRelativePath(rootDir, vrmFilePath)
+    const relativeModelPath = this.importService.getManagedRelativePath(rootDir, vrmFilePath)
     const name = titleCase(basenameWithoutExt(vrmFilePath))
     const normalizedPath = toPosixPath(relativeModelPath).replace(/[^\w/-]+/g, '-')
     const id = source === 'local' ? `local:vrm/${normalizedPath}` : `vrm:${normalizedPath}`
@@ -699,7 +523,7 @@ export class PetModelCatalog {
       ? `${USER_VRM_ASSET_PREFIX}${encodeAssetPath(relativeModelPath)}`
       : relativeModelPath
     const animationPaths = collectFilesBySuffix(path.dirname(vrmFilePath), '.vrma')
-      .map((animationPath) => this.getManagedRelativePath(rootDir, animationPath))
+      .map((animationPath) => this.importService.getManagedRelativePath(rootDir, animationPath))
       .map((relativePath) => source === 'local'
         ? `${USER_VRM_ASSET_PREFIX}${encodeAssetPath(relativePath)}`
         : relativePath)
@@ -707,7 +531,7 @@ export class PetModelCatalog {
     if (source === 'local') {
       this.localModelDirs.set(id, {
         rootDir: this.userVrmRootDir,
-        removePath: this.resolveLocalRemovalPath(vrmFilePath, this.userVrmRootDir),
+        removePath: this.importService.resolveLocalRemovalPath(vrmFilePath, this.userVrmRootDir),
       })
     }
 
@@ -732,55 +556,6 @@ export class PetModelCatalog {
 
 
 
-
-  private requireImportedLocalModel(
-    modelFilePath: string,
-    rootDir: string,
-    assetPrefix: string,
-  ): PetModelDefinition {
-    const relativeModelPath = this.getManagedRelativePath(rootDir, modelFilePath)
-    const assetPath = `${assetPrefix}${encodeAssetPath(relativeModelPath)}`
-    const model = this.getModels().find((item) => item.assetPath === assetPath)
-      ?? this.getModels().find((item) => (
-        item.source === 'local' &&
-        item.assetPath.startsWith(assetPrefix) &&
-        toPosixPath(decodeURIComponent(item.assetPath.replace(assetPrefix, ''))) === relativeModelPath
-      ))
-    if (!model) {
-      throw new Error('Imported model was copied, but it could not be indexed')
-    }
-    return model
-  }
-
-  private resolveLocalRemovalPath(modelFilePath: string, rootDir: string): string {
-    const modelDir = path.dirname(modelFilePath)
-    const resolvedModelDir = realpathOrNull(modelDir) ?? path.resolve(modelDir)
-    const resolvedRootDir = realpathOrNull(rootDir) ?? path.resolve(rootDir)
-    return resolvedModelDir === resolvedRootDir
-      ? modelFilePath
-      : modelDir
-  }
-
-  private getManagedRelativePath(rootDir: string, filePath: string): string {
-    const resolvedRootDir = realpathOrNull(rootDir) ?? path.resolve(rootDir)
-    const resolvedFilePath = realpathOrNull(filePath) ?? path.resolve(filePath)
-    const relativePath = path.relative(resolvedRootDir, resolvedFilePath)
-    if (!relativePath || relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
-      throw new Error(`Managed model path escaped root: ${resolvedFilePath}`)
-    }
-    return toPosixPath(relativePath)
-  }
-
-  private findImportedLocalModel(
-    modelType: PetModelDefinition['type'],
-    previousIds: Set<string>,
-  ): PetModelDefinition | null {
-    return this.getModels().find((item) => (
-      item.source === 'local' &&
-      item.type === modelType &&
-      !previousIds.has(item.id)
-    )) ?? null
-  }
 
   private resolveVrmRootDir(): string | null {
     return VRM_ROOT_CANDIDATES.find((candidate) => fs.existsSync(candidate)) ?? null
