@@ -3,6 +3,7 @@ import ts from 'typescript'
 import { computed, createSSRApp, h, onUnmounted, reactive, ref, watch } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
+import { useSvcPanelActions } from '../tools/composables/useSvcPanelActions'
 import { describe, expect, it, vi } from 'vitest'
 
 // Execute the actual SFC setup with provider/device boundaries injected. No DOM,
@@ -22,12 +23,17 @@ const setup = async (beforeAction: () => Promise<boolean> = async () => true) =>
   const config = reactive(configuration())
   const settingsClient = { load: vi.fn(async () => ({ svc: configuration() })), testSvc: vi.fn(async () => ({ ok: true, ready: true, reachable: true })) }
   const requestJson = vi.fn()
+  const notify = { warning: vi.fn(), success: vi.fn(), error: vi.fn() }
   const env = {
     computed, reactive, ref, watch, onUnmounted, usePanelLifecycle,
     defineProps: () => ({ embedded: true, config, beforeAction }),
     useSettingsStore: () => ({ state: { svc: configuration() } }),
     useRoute: () => ({ params: {} }), useRouter: () => ({ push: vi.fn() }),
     t: (key: string) => key, settingsClient, requestJson,
+    useSvcPanelActions: (dependencies: any) => useSvcPanelActions({ ...dependencies, services: {
+      loadSettings: settingsClient.load, testSvc: settingsClient.testSvc, requestJson,
+      apiOrigin: 'http://backend', resolveBackendUrl: async (url: string) => `http://backend${url}`, notify, translate: (key: string) => key, describeFailure: (error: Error) => error.message,
+    } }),
     resolveBackendUrl: async (url: string) => `http://backend${url}`, API_ORIGIN: 'http://backend',
     ElMessage: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
     describeFailure: (error: Error) => error.message,

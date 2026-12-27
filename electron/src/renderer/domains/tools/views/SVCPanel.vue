@@ -72,16 +72,15 @@ import { ElTag } from 'element-plus'
 import 'element-plus/es/components/tag/style/css'
 import { computed, onUnmounted, reactive, ref, watch } from 'vue'
 import { UploadFilled } from '@element-plus/icons-vue'
-import { ElMessage, ElUpload, type UploadFile } from 'element-plus'
+import { ElUpload, type UploadFile } from 'element-plus'
 import 'element-plus/es/components/upload/style/css'
 import { t } from '@/i18n'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
-import { API_ORIGIN, requestJson, resolveBackendUrl } from '@/api/clients/http-client'
-import { settingsClient, type SettingsResponse } from '@/api/clients/settings-client'
+import { type SettingsResponse } from '@/api/clients/settings-client'
 import { useSettingsStore } from '@/state/settingsStore'
 import { useRoute, useRouter } from 'vue-router'
 import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
-import { describeFailure } from '@/shared/errors/describe-error'
+import { useSvcPanelActions } from '../composables/useSvcPanelActions'
 
 const props = defineProps<{
   embedded?: boolean
@@ -98,13 +97,6 @@ const props = defineProps<{
 }>()
 const embedded = computed(() => props.embedded === true)
 const showCheckButton = computed(() => props.showCheckButton !== false)
-
-interface SvcConvertResponse {
-  status?: string
-  audio_url?: string
-  url?: string
-  error?: string
-}
 
 const defaultVoiceConfig: Pick<SettingsResponse, 'svc'> = {
   svc: {
@@ -129,14 +121,7 @@ const svcCheckError = ref('')
 const conversionContext = ref<{
   requestId: string; fileName: string; startedAt: string; config: SettingsResponse['svc']
 } | null>(null)
-const configSnapshot = () => ({ ...activeSvcConfig.value })
-const sameConfig = (left: SettingsResponse['svc'], right: SettingsResponse['svc']) =>
-  left.provider === right.provider && left.base_url === right.base_url &&
-  left.speaker_id === right.speaker_id && left.pitch === right.pitch && left.timeout === right.timeout
-let serviceCheckSequence = 0
-let settingsLoadSequence = 0
 let unmounted = false
-
 const activeSvcConfig = computed(() => props.config ?? voiceConfig.svc)
 const effectiveCheckState = computed<'idle' | 'checking' | 'ready' | 'error'>(() => {
   if (!embedded.value) return svcCheckState.value
@@ -178,54 +163,29 @@ const applySettings = (settings: SettingsResponse) => {
   Object.assign(voiceConfig.svc, settings.svc)
 }
 
-const runBeforeAction = async () => {
-  if (!props.beforeAction) return true
-  try {
-    return await props.beforeAction()
-  } catch (error) {
-    conversionError.value = describeFailure(error, t('svcPanel.saveFailed'))
-    return false
-  }
-}
-
-const loadSettings = async () => {
-  const requestId = ++settingsLoadSequence
-  try {
-    const settings = await settingsClient.load()
-    if (unmounted || requestId !== settingsLoadSequence) return
-    applySettings(settings)
-  } catch (error) {
-    if (unmounted || requestId !== settingsLoadSequence) return
-    ElMessage.error(describeFailure(error, t('svcPanel.loadFailed')))
-  }
-}
-
-const testService = async () => {
-  const svcSettings = configSnapshot()
-  if (svcSettings.provider === 'disabled' || !svcSettings.base_url.trim()) {
-    svcCheckError.value = svcReadinessMessage.value || t('svcPanel.configureEndpointFirst')
-    return
-  }
-  const requestId = ++serviceCheckSequence
-  svcCheckState.value = 'checking'
-  svcCheckError.value = ''
-  try {
-    if (!(await runBeforeAction())) throw new Error(conversionError.value || t('svcPanel.saveFailed'))
-    const saved = await settingsClient.load()
-    if (unmounted || requestId !== serviceCheckSequence) return
-    if (!sameConfig(svcSettings, saved.svc)) throw new Error(t('svcPanel.saveFailed'))
-    const result = await settingsClient.testSvc()
-    if (unmounted || requestId !== serviceCheckSequence || !sameConfig(svcSettings, activeSvcConfig.value)) return
-    const ready = result.ok === true && result.ready === true && result.reachable === true
-    svcCheckState.value = ready ? 'ready' : 'error'
-    if (ready) ElMessage.success(result.message || t('svcPanel.serviceReachable'))
-    else svcCheckError.value = result.message || t('svcPanel.serviceUnavailable')
-  } catch (error) {
-    if (unmounted || requestId !== serviceCheckSequence) return
-    svcCheckState.value = 'error'
-    svcCheckError.value = describeFailure(error, t('svcPanel.serviceUnavailable'))
-  }
-}
+const {
+  loadSettings,
+  testService,
+  startConversion,
+  invalidate,
+  invalidateServiceCheck,
+} = useSvcPanelActions({
+  state: {
+    selectedFile,
+    svcCheckState,
+    isConverting,
+    resultAudioUrl,
+    conversionError,
+    svcCheckError,
+    conversionContext,
+  },
+  getConfig: () => ({ ...activeSvcConfig.value }),
+  getActiveConfig: () => activeSvcConfig.value,
+  getReadinessMessage: () => svcReadinessMessage.value,
+  beforeAction: props.beforeAction,
+  applySettings,
+  isUnmounted: () => unmounted,
+})
 
 const openSettings = () => {
   const workspaceId = String(route.params.workspaceId || 'default')
@@ -245,70 +205,6 @@ const handleFileChange = (uploadFile: UploadFile) => {
   }
 }
 
-const normalizeAudioUrl = async (audioUrl: string) => {
-  if (!audioUrl) return ''
-  if (audioUrl.startsWith('http://') || audioUrl.startsWith('https://')) return audioUrl
-  return resolveBackendUrl(audioUrl)
-}
-
-const conversionRequestTimeoutMs = (configuredSeconds: number | undefined): number => {
-  const seconds = Number(configuredSeconds)
-  if (!Number.isFinite(seconds)) return 120_000
-  // The backend uses the same timeout for the upstream SVC call. Keep the
-  // browser request alive slightly longer so it can receive the backend result.
-  return Math.max(12_000, Math.min(905_000, Math.ceil(seconds * 1000) + 5_000))
-}
-
-const startConversion = async () => {
-  if (isConverting.value) return
-  const file = selectedFile.value
-  if (!file) {
-    ElMessage.warning(t('svcPanel.selectAudioFirst'))
-    return
-  }
-  // Freeze before awaiting the settings flush. File changes during save/network
-  // activity cannot relabel the submitted audio or change its request options.
-  const svcSettings = configSnapshot()
-  if (svcSettings.provider === 'disabled' || !svcSettings.base_url.trim()) {
-    ElMessage.warning(svcReadinessMessage.value || t('svcPanel.waitingService'))
-    return
-  }
-  isConverting.value = true
-  resultAudioUrl.value = ''
-  conversionError.value = ''
-  const context = { requestId: crypto.randomUUID(), fileName: file.name, startedAt: new Date().toISOString(), config: svcSettings }
-  conversionContext.value = context
-  try {
-    if (!(await runBeforeAction())) throw new Error(conversionError.value || t('svcPanel.saveFailed'))
-    const saved = await settingsClient.load()
-    if (unmounted) return
-    if (!sameConfig(svcSettings, saved.svc) || !sameConfig(svcSettings, activeSvcConfig.value)) {
-      throw new Error(t('svcPanel.saveFailed'))
-    }
-    const formData = new FormData()
-    formData.append('file', file)
-    formData.append('speaker_id', String(svcSettings.speaker_id))
-    formData.append('pitch', String(svcSettings.pitch))
-    const result = await requestJson<SvcConvertResponse>(`${API_ORIGIN}/svc/convert`, {
-      method: 'POST', body: formData, headers: { 'x-trace-id': context.requestId },
-      timeoutMs: conversionRequestTimeoutMs(svcSettings.timeout),
-    })
-    if (unmounted) return
-    if (result.status === 'error') throw new Error(result.error || t('svcPanel.requestFailed', { status: 'error' }))
-    const audioUrl = await normalizeAudioUrl(result.audio_url || result.url || '')
-    if (unmounted) return
-    if (!audioUrl) throw new Error(t('svcPanel.requestDoneNoAudio'))
-    resultAudioUrl.value = audioUrl
-    ElMessage.success(t('svcPanel.svcComplete'))
-  } catch (error) {
-    if (unmounted) return
-    conversionError.value = describeFailure(error, t('svcPanel.serviceUnavailable'))
-    ElMessage.error(conversionError.value)
-  } finally {
-    if (!unmounted) isConverting.value = false
-  }
-}
-
 usePanelLifecycle(async () => {
   if (embedded.value) {
     Object.assign(voiceConfig.svc, settingsStore.state.svc)
@@ -316,9 +212,7 @@ usePanelLifecycle(async () => {
   }
   await loadSettings()
 }, () => {
-  settingsLoadSequence += 1
-  serviceCheckSequence += 1
-  svcCheckState.value = 'idle'
+  invalidate()
 })
 
 watch(() => settingsStore.state.svc, (value) => {
@@ -338,8 +232,7 @@ watch(
   ],
   () => {
     if (!unmounted) {
-      serviceCheckSequence += 1
-      svcCheckState.value = 'idle'
+      invalidateServiceCheck()
       svcCheckError.value = ''
     }
   },
@@ -347,8 +240,7 @@ watch(
 
 onUnmounted(() => {
   unmounted = true
-  settingsLoadSequence += 1
-  serviceCheckSequence += 1
+  invalidate()
 })
 </script>
 
