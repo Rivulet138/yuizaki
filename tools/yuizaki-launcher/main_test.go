@@ -93,7 +93,7 @@ func TestQdrantAutoStartDefaultsToMemoryBackend(t *testing.T) {
 
 func TestMCPIsOptionalByDefault(t *testing.T) {
 	if mcpEnabled(map[string]string{}) {
-		t.Fatal("the supervised launcher must keep optional MCP disabled by default")
+		t.Fatal("the launcher must start MCP by default")
 	}
 	if !mcpEnabled(map[string]string{"YUIZAKI_WITH_MCP": "1"}) {
 		t.Fatal("YUIZAKI_WITH_MCP=1 must opt into MCP startup")

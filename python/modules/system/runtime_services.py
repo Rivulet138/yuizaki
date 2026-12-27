@@ -53,6 +53,10 @@ class LLMServiceConfig(Protocol):
 
 class TTSServiceConfig(Protocol):
     @property
+    def response_format(self) -> str: ...
+    @property
+    def pcm_sample_rate(self) -> int: ...
+    @property
     def genie_character(self) -> str: ...
     @property
     def genie_model_dir(self) -> str: ...
@@ -184,6 +188,12 @@ async def initialize_llm(service_config: ServiceConfig, logger: logging.Logger) 
         provider=service_config.llm.provider,
         diagnostics=_VOICE_DIAGNOSTICS,
     )
+    client.configure_fallbacks(
+        profiles=getattr(service_config.llm, "profiles", {}),
+        profile_ids=getattr(service_config.llm, "fallback_profile_ids", []),
+        active_profile_id=getattr(service_config.llm, "profile_id", ""),
+        request_max_retries=getattr(service_config.llm, "request_max_retries", 0),
+    )
     await client.connect()
     logger.info("LLM client initialized")
     return client
@@ -221,9 +231,11 @@ async def initialize_tts(service_config: ServiceConfig, logger: logging.Logger) 
         model=service_config.tts.model,
         voice=service_config.tts.voice,
         timeout=service_config.tts.timeout,
+        response_format=service_config.tts.response_format,
+        pcm_sample_rate=service_config.tts.pcm_sample_rate,
         genie_character=service_config.tts.genie_character,
         genie_model_dir=service_config.tts.genie_model_dir or None,
-            language=service_config.tts.lang,
+        language=service_config.tts.lang,
         ref_audio=service_config.tts.ref_audio,
         ref_text=service_config.tts.ref_text,
         device=service_config.tts.device,

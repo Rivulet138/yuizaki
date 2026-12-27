@@ -2,16 +2,15 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
-from socket_server_payloads import _as_int, _as_text, _generation_identity
-from socket_server_voice import _translate_tts_text_to_japanese
 from modules.tts.synthesizer import TTSClient
 from modules.tts.visemes import normalize_viseme_cues
 from socket_events import SystemEvents, TTSEvents
+from socket_server_payloads import _as_int, _as_text, _generation_identity
+from socket_server_voice import _translate_tts_text_to_japanese
 
 logger = logging.getLogger("socket-server")
 JsonDict = dict[str, object]
@@ -187,6 +186,7 @@ async def run_streaming_tts(
         if not generated:
             return
         sequence += 1
+
 
 class TranslatedGeneration:
     """Preserve generation metadata while replacing only the spoken text."""

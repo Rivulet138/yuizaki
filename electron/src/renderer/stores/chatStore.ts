@@ -983,7 +983,19 @@ export const useChatStore = defineStore('chat', () => {
   })
 
   const setChatOptions = (patch: Partial<ChatOptions>) => {
-    Object.assign(chatOptions, normalizeChatOptions({ ...chatOptions, ...patch }))
+    const nextOptions = normalizeChatOptions({ ...chatOptions, ...patch })
+    const switches = [
+      ['mcp_enabled', 'MCP'],
+      ['web_search_enabled', 'Web search'],
+      ['tts_enabled', 'Speech output'],
+      ['pet_link_enabled', 'Pet link'],
+    ] as const
+    for (const [key, label] of switches) {
+      if (chatOptions[key] !== nextOptions[key]) {
+        console.info(`[Activity] ${label} ${nextOptions[key] ? 'enabled' : 'disabled'}`)
+      }
+    }
+    Object.assign(chatOptions, nextOptions)
     persistChatOptions(chatOptions)
   }
 

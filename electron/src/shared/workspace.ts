@@ -97,6 +97,8 @@ export interface WorkspaceRecord {
   color?: string | null
   companion_profile_id?: string | null
   default_model?: string | null
+  llm_profile_id?: string | null
+  plugin_preset?: string[] | null
   system_prompt?: string | null
   tool_preset?: string | null
   memory_scope?: string | null

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-vi.mock('@/i18n', () => ({ currentLocale: { value: 'zh-CN' } }))
+vi.mock('@/i18n', async () => {
+  const { memoryPanelMessages } = await import('@/i18n/memoryPanelMessages')
+  return { t: (key: string) => (memoryPanelMessages['zh-CN'] as Record<string, string>)[key] ?? key }
+})
 import { memoryDeletionResultText, memoryIndexCleanupStatus } from './memory-feedback'
 
 describe('memory deletion cleanup feedback', () => {

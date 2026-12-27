@@ -10,7 +10,9 @@ from .base import AgentPlugin
 
 class TimeContextPlugin(AgentPlugin):
     id = "time-context"
+    workspace_optional = True
     name = "时间上下文插件"
+    non_blocking_hooks = frozenset({"before_pipeline", "before_llm"})
 
     def default_config(self):
         return {

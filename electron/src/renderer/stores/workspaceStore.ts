@@ -396,14 +396,14 @@ export const useWorkspaceStore = defineStore('workspace', () => {
             if (attempt === 0) continue
           }
           contextSaveStatus.value[workspaceId] = 'conflict'
-          contextSaveError.value[workspaceId] = '工作区版本冲突；输入已保留，请重试保存。'
+          contextSaveError.value[workspaceId] = t('shell.workspaceSave.conflict')
           return
         }
       }
     } catch (error) {
       if (contextEdits.get(workspaceId) !== edit) return
       contextSaveStatus.value[workspaceId] = 'failed'
-      contextSaveError.value[workspaceId] = error instanceof Error ? error.message : '工作区保存失败；输入已保留。'
+      contextSaveError.value[workspaceId] = error instanceof Error ? error.message : t('shell.workspaceSave.failed')
     } finally {
       edit.running = false
       if (contextEdits.get(workspaceId) === edit && contextSaveStatus.value[workspaceId] === 'saving') queueContextSave(workspaceId)
@@ -514,6 +514,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
           color: workspace.color,
           companion_profile_id: workspace.companion_profile_id,
           default_model: workspace.default_model,
+          llm_profile_id: workspace.llm_profile_id,
+          plugin_preset: workspace.plugin_preset,
           system_prompt: workspace.system_prompt,
           tool_preset: workspace.tool_preset,
           memory_scope: workspace.memory_scope,
@@ -539,7 +541,7 @@ export const useWorkspaceStore = defineStore('workspace', () => {
         }
       }
     } catch (error) {
-      syncError.value = error instanceof Error ? error.message : '工作区同步失败，正在显示本地数据。'
+      syncError.value = error instanceof Error ? error.message : t('dialogs.workspace.saveFailed')
     }
     await syncActiveWorkspaceToBackend(state.value.activeWorkspaceId)
   }
@@ -561,6 +563,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
       color: created.color,
       companion_profile_id: created.companion_profile_id,
       default_model: created.default_model,
+      llm_profile_id: created.llm_profile_id,
+      plugin_preset: created.plugin_preset,
       system_prompt: created.system_prompt,
       tool_preset: created.tool_preset,
       memory_scope: created.memory_scope,
@@ -594,6 +598,8 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     if (updated.color !== undefined) responsePatch.color = updated.color
     if (updated.companion_profile_id !== undefined) responsePatch.companion_profile_id = updated.companion_profile_id
     if (updated.default_model !== undefined) responsePatch.default_model = updated.default_model
+    if (updated.llm_profile_id !== undefined) responsePatch.llm_profile_id = updated.llm_profile_id
+    if (updated.plugin_preset !== undefined) responsePatch.plugin_preset = updated.plugin_preset
     if (updated.system_prompt !== undefined) responsePatch.system_prompt = updated.system_prompt
     if (updated.tool_preset !== undefined) responsePatch.tool_preset = updated.tool_preset
     if (updated.memory_scope !== undefined) responsePatch.memory_scope = updated.memory_scope

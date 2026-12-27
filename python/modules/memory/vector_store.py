@@ -340,7 +340,7 @@ class EmbeddingService:
       logger.info("Loading embedding model: %s", model_name)
 
     self.model = SentenceTransformer(load_target, cache_folder=cache_dir)
-    dimension = self.model.get_sentence_embedding_dimension()
+    dimension = self.model.get_embedding_dimension()
     if dimension is None:
       raise RuntimeError("embedding_model_dimension_unavailable")
     self.dimension = int(dimension)

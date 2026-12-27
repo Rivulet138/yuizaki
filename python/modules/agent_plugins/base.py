@@ -7,6 +7,11 @@ class AgentPlugin:
     id = "base"
     name = "Base Agent Plugin"
     version = "0.1.0"
+    hook_timeout_seconds = 10.0
+    lifecycle_timeout_seconds = 30.0
+    workspace_optional = False
+    # Only context-enrichment hooks may opt into continuing after failure.
+    non_blocking_hooks: frozenset[str] = frozenset()
 
     def __init__(self) -> None:
         self.config: dict[str, Any] = self.default_config()

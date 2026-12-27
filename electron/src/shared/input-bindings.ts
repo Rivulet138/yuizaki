@@ -148,8 +148,8 @@ export const DEFAULT_INPUT_BINDINGS: InputBindingSettings = {
     interact: 'Control+Shift+P',
     lock: 'Control+Shift+L',
     openPanel: 'Control+Shift+O',
-    toggleVision: 'Control+Alt+V',
-    emergencyStop: 'Control+Shift+Escape',
+    toggleVision: 'Control+Shift+F9',
+    emergencyStop: 'Control+Shift+F10',
   },
 }
 

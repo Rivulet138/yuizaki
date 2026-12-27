@@ -13,9 +13,9 @@ const makeRoot = () => {
 }
 
 const adapter = (): CredentialEncryptionAdapter => ({
-  isAvailable: () => true,
-  encrypt: (value) => Buffer.from(value, 'utf8').reverse(),
-  decrypt: (value) => Buffer.from(value).reverse().toString('utf8'),
+  isAvailable: async () => true,
+  encrypt: async (value) => Buffer.from(value, 'utf8').reverse(),
+  decrypt: async (value) => Buffer.from(value).reverse().toString('utf8'),
 })
 
 afterEach(() => {
@@ -23,48 +23,49 @@ afterEach(() => {
 })
 
 describe('McpConfigVault', () => {
-  it('round-trips encrypted documents and isolates namespaces', () => {
+  it('round-trips encrypted documents and isolates namespaces', async () => {
     const root = makeRoot()
-    const vault = new McpConfigVault(root, adapter())
+    const vault = await McpConfigVault.create(root, adapter())
     const secret = '{"token":"vault-secret"}'
-    const reference = vault.store('namespace-a', secret)
+    const reference = await vault.store('namespace-a', secret)
     const file = fs.readFileSync(path.join(root, 'mcp-config-vault.json'), 'utf8')
 
-    expect(vault.read('namespace-a', reference)).toBe(secret)
-    expect(() => vault.read('namespace-b', reference)).toThrow('missingref')
+    expect(await vault.read('namespace-a', reference)).toBe(secret)
+    await expect(vault.read('namespace-b', reference)).rejects.toThrow('missingref')
     expect(file).not.toContain('vault-secret')
-    expect(new McpConfigVault(root, adapter()).read('namespace-a', reference)).toBe(secret)
+    expect(await (await McpConfigVault.create(root, adapter())).read('namespace-a', reference)).toBe(secret)
   })
 
-  it('fails closed when the vault file is corrupt', () => {
+  it('fails closed when the vault file is corrupt', async () => {
     const root = makeRoot()
     fs.writeFileSync(path.join(root, 'mcp-config-vault.json'), '{not-json')
-    const vault = new McpConfigVault(root, adapter())
+    const vault = await McpConfigVault.create(root, adapter())
 
-    expect(vault.isAvailable()).toBe(false)
-    expect(() => vault.store('namespace-a', '{}')).toThrow('unavailable')
+    expect(await vault.isAvailable()).toBe(false)
+    await expect(vault.store('namespace-a', '{}')).rejects.toThrow('unavailable')
   })
 
-  it('fails closed when the vault index exceeds bounded namespace capacity', () => {
+  it('fails closed when the vault index exceeds bounded namespace capacity', async () => {
     const root = makeRoot()
     const values = Object.fromEntries(Array.from({ length: 65 }, (_, index) => [`namespace-${index}`, {}]))
     fs.writeFileSync(path.join(root, 'mcp-config-vault.json'), JSON.stringify({ version: 1, values }))
-    expect(new McpConfigVault(root, adapter()).isAvailable()).toBe(false)
+    expect(await (await McpConfigVault.create(root, adapter())).isAvailable()).toBe(false)
   })
 
-  it('does not replace the existing blob when encryption verification fails', () => {
+  it('does not replace the existing blob when encryption verification fails', async () => {
     const root = makeRoot()
-    const good = new McpConfigVault(root, adapter())
-    const reference = good.store('namespace-a', '{"old":true}')
+    const good = await McpConfigVault.create(root, adapter())
+    const reference = await good.store('namespace-a', '{"old":true}')
     const before = fs.readFileSync(path.join(root, 'mcp-config-vault.json'), 'utf8')
     const broken: CredentialEncryptionAdapter = {
-      isAvailable: () => true,
-      encrypt: (value) => Buffer.from(value),
-      decrypt: () => 'different',
+      isAvailable: async () => true,
+      encrypt: async (value) => Buffer.from(value),
+      decrypt: async () => 'different',
     }
 
-    expect(() => new McpConfigVault(root, broken).store('namespace-a', '{"new":true}')).toThrow('crypto')
+    const brokenVault = await McpConfigVault.create(root, broken)
+    await expect(brokenVault.store('namespace-a', '{"new":true}')).rejects.toThrow('crypto')
     expect(fs.readFileSync(path.join(root, 'mcp-config-vault.json'), 'utf8')).toBe(before)
-    expect(good.read('namespace-a', reference)).toBe('{"old":true}')
+    expect(await good.read('namespace-a', reference)).toBe('{"old":true}')
   })
 })

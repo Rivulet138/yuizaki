@@ -512,6 +512,7 @@ async def app_lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
             pass
         except Exception:
             logger.exception("Backend shutdown step failed: audio cache janitor")
+    await _attempt_shutdown("agent plugins", sio_server.plugin_manager.shutdown)
     await _attempt_shutdown("MCP manager", sio_server.mcp_manager.shutdown)
     await _attempt_shutdown("service manager", service_manager.stop_all)
     if db_repo:

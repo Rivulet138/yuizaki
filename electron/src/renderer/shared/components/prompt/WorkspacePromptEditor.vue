@@ -34,63 +34,63 @@
 
     <section v-show="section === 'all' || section === 'role'" class="prompt-section role-section">
       <header class="prompt-section-header">
-        <h3>{{ copy('工作区角色卡', 'Workspace character card') }}</h3>
+        <h3>{{ t('promptPanel.persona.workspaceCard') }}</h3>
         <div class="section-actions">
           <input ref="roleCardFileInput" class="hidden-file-input" type="file" accept=".json,application/json" @change="importRoleCardFile">
-          <el-button size="small" plain :title="copy('导入 V1 / V2 / V3 角色卡 JSON', 'Import V1 / V2 / V3 character card JSON')" @click="openRoleCardFilePicker">{{ t('promptPanel.roleCard.import') }}</el-button>
-          <el-button size="small" plain :title="copy('保留导入卡的原格式与扩展字段；新卡使用 V2', 'Keep the imported JSON format and extension fields; new cards use V2')" :disabled="!hasRoleCardContent(roleCardModel)" @click="exportRoleCardFile">{{ t('promptPanel.roleCard.export') }}</el-button>
-          <el-switch v-model="roleCardModel.enabled" size="small" :aria-label="copy('启用工作区角色卡', 'Enable workspace character card')" />
+          <el-button size="small" plain :title="t('promptPanel.persona.importCardHint')" @click="openRoleCardFilePicker">{{ t('promptPanel.roleCard.import') }}</el-button>
+          <el-button size="small" plain :title="t('promptPanel.persona.exportCardHint')" :disabled="!hasRoleCardContent(roleCardModel)" @click="exportRoleCardFile">{{ t('promptPanel.roleCard.export') }}</el-button>
+          <el-switch v-model="roleCardModel.enabled" size="small" :aria-label="t('promptPanel.persona.enableCard')" />
         </div>
       </header>
       <el-form class="prompt-form role-fields" label-position="top" @submit.prevent>
-        <el-form-item class="role-field-wide" :label="copy('角色名称', 'Character name')">
-          <el-input v-model="roleCardModel.name" :maxlength="240" :placeholder="copy('角色如何称呼自己', 'How the character introduces themselves')" />
+        <el-form-item class="role-field-wide" :label="t('promptPanel.persona.characterName')">
+          <el-input v-model="roleCardModel.name" :maxlength="240" :placeholder="t('promptPanel.persona.nameHint')" />
         </el-form-item>
-        <el-form-item :label="copy('身份与背景', 'Identity and background')">
-          <el-input v-model="roleCardModel.description" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="copy('身份、经历、兴趣与知识边界', 'Identity, experiences, interests and knowledge boundaries')" />
+        <el-form-item :label="t('promptPanel.persona.identity')">
+          <el-input v-model="roleCardModel.description" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="t('promptPanel.persona.identityHint')" />
         </el-form-item>
-        <el-form-item :label="copy('性格与价值观', 'Personality and values')">
-          <el-input v-model="roleCardModel.personality" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="copy('如何思考、做决定，以及看重什么', 'How they think, decide and what they value')" />
+        <el-form-item :label="t('promptPanel.persona.personality')">
+          <el-input v-model="roleCardModel.personality" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="t('promptPanel.persona.personalityHint')" />
         </el-form-item>
-        <el-form-item :label="copy('关系与情境', 'Relationship and scenario')">
-          <el-input v-model="roleCardModel.scenario" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="copy('与用户的关系、当前场景和共同目标', 'Relationship with the user, setting and shared goals')" />
+        <el-form-item :label="t('promptPanel.persona.scenario')">
+          <el-input v-model="roleCardModel.scenario" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="t('promptPanel.persona.scenarioHint')" />
         </el-form-item>
-        <el-form-item :label="copy('表达与行为边界', 'Voice and behavior')">
-          <el-input v-model="roleCardModel.instructions" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="copy('称呼、语气、回应习惯，以及不该做的事', 'Address, tone, response habits and boundaries')" />
+        <el-form-item :label="t('promptPanel.persona.voice')">
+          <el-input v-model="roleCardModel.instructions" type="textarea" :maxlength="1600" show-word-limit :rows="4" resize="vertical" :placeholder="t('promptPanel.persona.voiceHint')" />
         </el-form-item>
-        <el-form-item :label="copy('对话示例', 'Example dialogue')">
-          <el-input v-model="roleCardModel.exampleDialogue" type="textarea" :maxlength="1600" show-word-limit :rows="5" resize="vertical" :placeholder="copy('用户：今天计划全乱了。\n角色：先别急，我们挑一件最重要的事重新开始。', 'User: My plans fell apart.\nCharacter: Let’s start again with the one thing that matters most.')" />
+        <el-form-item :label="t('promptPanel.persona.examples')">
+          <el-input v-model="roleCardModel.exampleDialogue" type="textarea" :maxlength="1600" show-word-limit :rows="5" resize="vertical" :placeholder="t('promptPanel.persona.exampleHint')" />
         </el-form-item>
-        <el-form-item :label="copy('开场白参考', 'Greeting reference')">
-          <el-input v-model="roleCardModel.firstMessage" type="textarea" :rows="5" :maxlength="500" show-word-limit resize="vertical" :placeholder="copy('用于语气参考的开场表达', 'An opening line that demonstrates the character’s voice')" />
+        <el-form-item :label="t('promptPanel.persona.greetingReference')">
+          <el-input v-model="roleCardModel.firstMessage" type="textarea" :rows="5" :maxlength="500" show-word-limit resize="vertical" :placeholder="t('promptPanel.persona.greetingHint')" />
         </el-form-item>
       </el-form>
       <details class="alternate-greetings">
-        <summary>{{ copy('备用开场白', 'Alternate greetings') }} <span>{{ roleCardModel.alternateGreetings?.length || 0 }}</span></summary>
+        <summary>{{ t('promptPanel.persona.alternateGreetings') }} <span>{{ roleCardModel.alternateGreetings?.length || 0 }}</span></summary>
         <div class="greeting-actions">
-          <el-button size="small" plain :aria-pressed="(roleCardModel.greetingIndex ?? -1) === -1" @click="roleCardModel.greetingIndex = -1">{{ (roleCardModel.greetingIndex ?? -1) === -1 ? copy('主开场已选用', 'Main greeting selected') : copy('使用主开场', 'Use main greeting') }}</el-button>
-          <el-button size="small" plain :disabled="(roleCardModel.alternateGreetings?.length || 0) >= 20" @click="addGreeting">{{ copy('添加备用开场', 'Add greeting') }}</el-button>
+          <el-button size="small" plain :aria-pressed="(roleCardModel.greetingIndex ?? -1) === -1" @click="roleCardModel.greetingIndex = -1">{{ (roleCardModel.greetingIndex ?? -1) === -1 ? t('promptPanel.persona.mainSelected') : t('promptPanel.persona.useMain') }}</el-button>
+          <el-button size="small" plain :disabled="(roleCardModel.alternateGreetings?.length || 0) >= 20" @click="addGreeting">{{ t('promptPanel.persona.addGreeting') }}</el-button>
         </div>
         <article v-for="(_, index) in roleCardModel.alternateGreetings" :key="index" class="greeting-entry">
           <header>
-            <strong>{{ copy('备用开场', 'Greeting') }} {{ index + 1 }}</strong>
+            <strong>{{ t('promptPanel.persona.greeting') }} {{ index + 1 }}</strong>
             <div class="greeting-actions">
-              <el-button size="small" plain :aria-pressed="roleCardModel.greetingIndex === index" @click="roleCardModel.greetingIndex = index">{{ roleCardModel.greetingIndex === index ? copy('已选用', 'Selected') : copy('用作参考', 'Use as reference') }}</el-button>
-              <el-button size="small" plain :disabled="index === 0" :aria-label="copy('上移备用开场', 'Move greeting up')" @click="moveGreeting(index, -1)">↑</el-button>
-              <el-button size="small" plain :disabled="index === (roleCardModel.alternateGreetings?.length || 0) - 1" :aria-label="copy('下移备用开场', 'Move greeting down')" @click="moveGreeting(index, 1)">↓</el-button>
-              <el-button size="small" plain @click="removeGreeting(index)">{{ copy('删除', 'Remove') }}</el-button>
+              <el-button size="small" plain :aria-pressed="roleCardModel.greetingIndex === index" @click="roleCardModel.greetingIndex = index">{{ roleCardModel.greetingIndex === index ? t('promptPanel.persona.selected') : t('promptPanel.persona.useReference') }}</el-button>
+              <el-button size="small" plain :disabled="index === 0" :aria-label="t('promptPanel.persona.moveGreetingUp')" @click="moveGreeting(index, -1)">↑</el-button>
+              <el-button size="small" plain :disabled="index === (roleCardModel.alternateGreetings?.length || 0) - 1" :aria-label="t('promptPanel.persona.moveGreetingDown')" @click="moveGreeting(index, 1)">↓</el-button>
+              <el-button size="small" plain @click="removeGreeting(index)">{{ t('promptPanel.persona.remove') }}</el-button>
             </div>
           </header>
-          <el-input v-model="roleCardModel.alternateGreetings![index]" type="textarea" :rows="3" :maxlength="500" show-word-limit resize="vertical" :aria-label="`${copy('备用开场', 'Greeting')} ${index + 1}`" />
+          <el-input v-model="roleCardModel.alternateGreetings![index]" type="textarea" :rows="3" :maxlength="500" show-word-limit resize="vertical" :aria-label="`${t('promptPanel.persona.greeting')} ${index + 1}`" />
         </article>
       </details>
       <details class="role-json-editor">
-        <summary>{{ copy('JSON 编辑', 'Edit JSON') }}</summary>
-        <el-input v-model="roleCardJson" type="textarea" :rows="10" resize="vertical" aria-label="Character card JSON" @input="roleCardJsonDirty = true" />
+        <summary>{{ t('promptPanel.persona.editJson') }}</summary>
+        <el-input v-model="roleCardJson" type="textarea" :rows="10" resize="vertical" :aria-label="t('promptPanel.roleCard.jsonLabel')" @input="roleCardJsonDirty = true" />
         <p v-if="roleCardJsonError" class="prompt-field-error" role="alert">{{ roleCardJsonError }}</p>
         <div class="section-actions">
-          <el-button size="small" plain @click="resetRoleCardJson">{{ copy('读取当前角色卡', 'Read current card') }}</el-button>
-          <el-button size="small" type="primary" :disabled="!roleCardJson.trim() || !roleCardJsonDirty" @click="applyRoleCardJson(roleCardJson)">{{ copy('应用 JSON', 'Apply JSON') }}</el-button>
+          <el-button size="small" plain @click="resetRoleCardJson">{{ t('promptPanel.persona.readCard') }}</el-button>
+          <el-button size="small" type="primary" :disabled="!roleCardJson.trim() || !roleCardJsonDirty" @click="applyRoleCardJson(roleCardJson)">{{ t('promptPanel.persona.applyJson') }}</el-button>
         </div>
       </details>
     </section>
@@ -184,7 +184,7 @@
 
       <div v-if="worldBookModel.entries.length" class="world-preview" data-testid="world-book-preview">
         <div class="world-preview-head">
-          <span>{{ copy('本地近似触发预览', 'Local approximate trigger preview') }}</span>
+          <span>{{ t('promptPanel.persona.localPreview') }}</span>
           <span>{{ worldBookPreviewStatus }}</span>
         </div>
         <el-input
@@ -275,7 +275,7 @@ import { ElForm, ElFormItem } from 'element-plus'
 import 'element-plus/es/components/form/style/css'
 import 'element-plus/es/components/form-item/style/css'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
-import { currentLocale, t } from '@/i18n'
+import { t } from '@/i18n'
 import { createEmptyRoleCard, cloneRoleCard, hasRoleCardContent, parseCharacterCard, exportCharacterCard } from '@/domains/prompt/character-card'
 import { defaultDailyPrompt, defaultWorkPrompt, isBuiltinDailyPrompt, isBuiltinWorkPrompt, useWorkspaceStore } from '@/stores/workspaceStore'
 import type { WorkspacePromptEngineering, WorkspacePromptMode, WorkspaceRoleCard, WorkspaceWorldBook, WorkspaceWorldBookEntry } from '@/../shared/workspace'
@@ -291,7 +291,6 @@ withDefaults(defineProps<{
 })
 
 const workspaceStore = useWorkspaceStore()
-const copy = (zh: string, en: string) => currentLocale.value === 'zh-CN' ? zh : en
 let syncingPromptContext = false
 
 const roleCardModel = reactive<WorkspaceRoleCard>(createEmptyRoleCard())

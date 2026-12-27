@@ -7,9 +7,12 @@ and fingerprints its target immediately before the platform call.
 
 from __future__ import annotations
 
+import ctypes
+import ctypes.util
 import hashlib
 import hmac
 import json
+import logging
 import os
 import queue
 import secrets
@@ -20,7 +23,7 @@ import weakref
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal
 
 from .desktop_action_adapters import (
     MAX_LABEL_LENGTH,
@@ -35,13 +38,56 @@ from .desktop_action_adapters import (
     X11DesktopActionAdapter,
     _bounded_label,
 )
-
 from .permission_receipt import PermissionReceipt, redact_permission_parameters
 from .tool_registry import ToolDefinition, ToolRegistry, _verify_execution_permit
 from .tool_result import ToolResultEnvelope
 
-MAX_WINDOWS = 100
-MAX_LABEL_LENGTH = 160
+
+def create_system_desktop_adapter() -> DesktopActionAdapter:
+    if os.name == "nt":
+        return WindowsDesktopActionAdapter()
+    if sys.platform.startswith("linux"):
+        return X11DesktopActionAdapter()
+    raise DesktopActionError(
+        "DA_PLATFORM_UNSUPPORTED",
+        "native desktop actions are unsupported on this platform",
+    )
+
+
+class SystemDesktopActionAdapter:
+    """Lazy platform adapter preserving fail-closed construction on any host."""
+
+    def __init__(self) -> None:
+        self._resolved: DesktopActionAdapter | None = None
+
+    def _adapter(self) -> DesktopActionAdapter:
+        if self._resolved is None:
+            self._resolved = create_system_desktop_adapter()
+        return self._resolved
+
+    def discover(self, *, limit: int = MAX_WINDOWS) -> list[NativeWindowTarget]:
+        return self._adapter().discover(limit=limit)
+
+    def focus(self, target: NativeWindowTarget, fence: DesktopActionStopFence) -> NativeDesktopResult:
+        return self._adapter().focus(target, fence)
+
+    def request_close(self, target: NativeWindowTarget, fence: DesktopActionStopFence) -> NativeDesktopResult:
+        return self._adapter().request_close(target, fence)
+
+    # Legacy methods cannot safely accept raw identifiers anymore.
+    def list_windows(self, *, include_hidden: bool = False) -> list[WindowDescriptor]:
+        del include_hidden
+        raise DesktopActionError("DA_HOST_BINDING_REQUIRED", "window discovery requires a scoped controller")
+
+    def focus_window(self, window_id: str) -> str:
+        del window_id
+        raise DesktopActionError("DA_HOST_BINDING_REQUIRED", "raw window actions are disabled")
+
+    def close_window(self, window_id: str) -> str:
+        del window_id
+        raise DesktopActionError("DA_HOST_BINDING_REQUIRED", "raw window actions are disabled")
+
+
 MAX_LEASE_TTL_SECONDS = 15.0
 DEFAULT_HOST_LEASE_TTL_SECONDS = 5.0
 MAX_HOST_LEASE_TTL_SECONDS = 30.0
@@ -52,8 +98,7 @@ MAX_ACTIVE_LEASES = 512
 MAX_ACTIVE_APP_GRANTS = 512
 MAX_USED_PERMITS = 2048
 DESKTOP_ACTION_SCHEMA_VERSION = "yuizaki.desktop-action.v2"
-
-
+activity_logger = logging.getLogger("yuizaki.activity")
 
 
 def _opaque(value: object, field_name: str) -> str:
@@ -63,8 +108,6 @@ def _opaque(value: object, field_name: str) -> str:
     if not clean or len(clean) > 256 or any(ord(char) < 32 for char in clean):
         raise DesktopActionError("DA_INVALID_SCOPE", f"{field_name} is invalid")
     return clean
-
-
 
 
 @dataclass(frozen=True)
@@ -102,78 +145,6 @@ def _validated_scope(scope: DesktopActionScope) -> DesktopActionScope:
         **{field_name: _opaque(values.get(field_name), field_name) for field_name in _SCOPE_FIELDS},
         interruption_epoch=epoch,
     )
-
-
-@dataclass(frozen=True)
-
-
-@dataclass(frozen=True)
-
-
-@dataclass(frozen=True)
-
-
-@dataclass(frozen=True)
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-def create_system_desktop_adapter() -> DesktopActionAdapter:
-    if os.name == "nt":
-        return WindowsDesktopActionAdapter()
-    if sys.platform.startswith("linux"):
-        return X11DesktopActionAdapter()
-    raise DesktopActionError("DA_PLATFORM_UNSUPPORTED", "native desktop actions are unsupported on this platform")
-
-
-class SystemDesktopActionAdapter:
-    """Lazy platform adapter preserving fail-closed construction on any host."""
-
-    def __init__(self) -> None:
-        self._resolved: DesktopActionAdapter | None = None
-
-    def _adapter(self) -> DesktopActionAdapter:
-        if self._resolved is None:
-            self._resolved = create_system_desktop_adapter()
-        return self._resolved
-
-    def discover(self, *, limit: int = MAX_WINDOWS) -> list[NativeWindowTarget]:
-        return self._adapter().discover(limit=limit)
-
-    def focus(self, target: NativeWindowTarget, fence: DesktopActionStopFence) -> NativeDesktopResult:
-        return self._adapter().focus(target, fence)
-
-    def request_close(self, target: NativeWindowTarget, fence: DesktopActionStopFence) -> NativeDesktopResult:
-        return self._adapter().request_close(target, fence)
-
-    # Legacy methods cannot safely accept raw identifiers anymore.
-    def list_windows(self, *, include_hidden: bool = False) -> list[WindowDescriptor]:
-        del include_hidden
-        raise DesktopActionError("DA_HOST_BINDING_REQUIRED", "window discovery requires a scoped controller")
-
-    def focus_window(self, window_id: str) -> str:
-        del window_id
-        raise DesktopActionError("DA_HOST_BINDING_REQUIRED", "raw window actions are disabled")
-
-    def close_window(self, window_id: str) -> str:
-        del window_id
-        raise DesktopActionError("DA_HOST_BINDING_REQUIRED", "raw window actions are disabled")
 
 
 @dataclass
@@ -286,6 +257,15 @@ class DesktopActionController:
                 "reason": reason,
             }
 
+    def is_available(self) -> bool:
+        """Report controller and host readiness for tool advertising."""
+        status = self.status()
+        return bool(
+            status["enabled"]
+            and status["window_actions_available"]
+            and not status["emergency_stopped"]
+        )
+
     @staticmethod
     def _host_ttl(ttl_seconds: object) -> float:
         if (
@@ -331,6 +311,7 @@ class DesktopActionController:
                 self._start_host_lease_locked(lease_ttl_seconds)
             else:
                 self._lease_deadline = 0.0
+            activity_logger.info("Desktop actions %s", "enabled" if enabled else "disabled")
             return self.status()
 
     def rearm(self, *, lease_ttl_seconds: float = DEFAULT_HOST_LEASE_TTL_SECONDS) -> dict[str, Any]:
@@ -342,6 +323,7 @@ class DesktopActionController:
             self._revocation_generation += 1
             self._revoke_all_locked()
             self._start_host_lease_locked(lease_ttl_seconds)
+            activity_logger.info("Desktop actions rearmed")
             return self.status()
 
     def heartbeat(self, *, lease_epoch: int, lease_ttl_seconds: float = DEFAULT_HOST_LEASE_TTL_SECONDS) -> dict[str, Any]:
@@ -367,6 +349,7 @@ class DesktopActionController:
             self._revoke_all_locked()
             self._lease_epoch += 1
             self._lease_deadline = 0.0
+            activity_logger.warning("Desktop actions emergency stop activated")
             return self.status()
 
     def _revoke_all_locked(self) -> None:
@@ -1078,7 +1061,7 @@ def register_desktop_action_tools(
         risk_level="safe",
         tags=["desktop", "window", "discovery", "lease"],
         scopes=["desktop:read"],
-    ))
+    ), availability_check=resolved.is_available)
     registry.register(ToolDefinition(
         name="desktop.preview_action",
         description="Create a pure digest-bound preview for focus or graceful close.",
@@ -1101,7 +1084,7 @@ def register_desktop_action_tools(
         risk_level="safe",
         tags=["desktop", "window", "preview", "dry-run"],
         scopes=["desktop:preview"],
-    ))
+    ), availability_check=resolved.is_available)
 
     def register_live(tool_name: str, action: Literal["focus", "request_close"], *, close: bool) -> None:
         registry.register(ToolDefinition(
@@ -1111,7 +1094,7 @@ def register_desktop_action_tools(
                 if close else "Focus one previewed target lease after explicit application permission."
             ),
             source="builtin",
-            parameters=_target_schema(with_preview=True),
+                parameters=_target_schema(with_preview=True),
             handler=lambda _args: _closed_handler(tool_name),
             context_handler=lambda args, ctx, receipt, permit: _result(
                 tool_name,
@@ -1136,7 +1119,7 @@ def register_desktop_action_tools(
             tags=["desktop", "window", "side-effect", "close" if close else "focus"],
             scopes=["desktop:close" if close else "desktop:focus"],
             allow_remembered_decision=False,
-        ))
+        ), availability_check=resolved.is_available)
 
     register_live("desktop.focus_window", "focus", close=False)
     register_live("desktop.request_close", "request_close", close=True)

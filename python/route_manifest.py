@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, cast
 
 import fastapi.routing as fastapi_routing
 from fastapi import FastAPI
@@ -21,7 +21,9 @@ def build_route_manifest(
     routes: list[dict[str, Any]] = []
     iter_contexts = getattr(fastapi_routing, "iter_route_contexts", None)
     # Older FastAPI versions already flatten include_router() into APIRoutes.
-    effective_routes = iter_contexts(app.routes) if callable(iter_contexts) else app.routes
+    effective_routes = cast(
+        Iterable[Any], iter_contexts(app.routes) if callable(iter_contexts) else app.routes,
+    )
     for route in effective_routes:
         if not isinstance(getattr(route, "original_route", route), APIRoute):
             continue

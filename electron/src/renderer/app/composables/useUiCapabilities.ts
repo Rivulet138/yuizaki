@@ -96,15 +96,15 @@ export const useUiCapabilities = () => {
     return pendingRefresh
   }
   const capability = (transport: UiTransport, key?: keyof UiClientCapabilities['hostCapabilities'], ipcPresent = false): UiCapability => {
-    if (transport === 'browserLocal') return { available: true, transport, reason: '在当前浏览器处理所选文件。' }
+    if (transport === 'browserLocal') return { available: true, transport, reason: 'Files are handled in this browser.' }
     if (transport === 'hostHttp') {
       const available = snapshot.value?.protocol.http !== false
       return { available, transport, reason: available
-        ? '通过 HTTP 操作服务所在的宿主；文件路径属于宿主。'
-        : '宿主未提供 HTTP 能力；请连接宿主服务或使用桌面端。' }
+        ? 'Handled by the host HTTP service. File paths belong to the host.'
+        : 'The host does not provide HTTP access. Connect the host service or use the desktop app.' }
     }
     const available = isElectron.value && ipcPresent && (!key || client.value.hostCapabilities[key])
-    return { available, transport, reason: available ? '通过 Electron IPC 操作本机。' : '当前环境没有此 Electron IPC 能力；请在桌面端操作，或使用宿主 HTTP 入口。' }
+    return { available, transport, reason: available ? 'Handled locally through Electron IPC.' : 'This environment has no Electron IPC access. Use the desktop app or the host HTTP entry.' }
   }
   return { snapshot, loading, error, isElectron, mode, client, connected, capability, refresh }
 }

@@ -14,6 +14,10 @@ from ..llm.providers import normalize_llm_base_url, normalize_llm_provider
 
 
 class LLMRuntimeConfig(Protocol):
+    profile_id: str
+    profiles: dict[str, dict[str, Any]]
+    fallback_profile_ids: list[str]
+    request_max_retries: int
     provider: str
     base_url: str
     api_key: str
@@ -38,6 +42,8 @@ class LLMRuntimeConfig(Protocol):
 
 
 class TTSRuntimeConfig(Protocol):
+    response_format: str
+    pcm_sample_rate: int
     genie_character: str
     genie_model_dir: str
     base_url: str
@@ -189,13 +195,24 @@ def apply_runtime_config(
 
     llm_updates = _section(updates, "llm")
     if llm_updates is not None:
+        profile_changed = "profile_id" in llm_updates and llm_updates["profile_id"] != getattr(config.llm, "profile_id", "")
+        for field in ("profile_id", "profiles", "fallback_profile_ids", "request_max_retries"):
+            if field in llm_updates and llm_updates[field] is not None:
+                if field == "profiles":
+                    profiles = dict(getattr(config.llm, "profiles", {}))
+                    for profile_id, patch in llm_updates[field].items():
+                        profiles[profile_id] = {**profiles.get(profile_id, {}), **patch}
+                    config.llm.profiles = profiles
+                else:
+                    setattr(config.llm, field, llm_updates[field])
+                changed.add("llm")
         old_provider = str(getattr(config.llm, "provider", "custom"))
         old_base_url = normalize_llm_base_url(str(getattr(config.llm, "base_url", "")), old_provider)
         provider = str(llm_updates.get("provider") or old_provider)
         base_for_provider = str(llm_updates["base_url"] if llm_updates.get("base_url") is not None else getattr(config.llm, "base_url", ""))
         next_provider = normalize_llm_provider(provider, base_for_provider)
         next_base_url = normalize_llm_base_url(base_for_provider, next_provider)
-        connection_changed = next_provider != normalize_llm_provider(old_provider, old_base_url) or next_base_url != old_base_url
+        connection_changed = profile_changed or next_provider != normalize_llm_provider(old_provider, old_base_url) or next_base_url != old_base_url
         if "provider" in llm_updates and llm_updates["provider"] is not None:
             config.llm.provider = next_provider
             changed.add("llm")
@@ -319,6 +336,18 @@ def apply_runtime_config(
                 changed.add("tts")
         if "timeout" in tts_updates and tts_updates["timeout"] is not None:
             config.tts.timeout = max(1.0, _to_float(tts_updates["timeout"]))
+            changed.add("tts")
+        if "response_format" in tts_updates:
+            response_format = str(tts_updates["response_format"])
+            if response_format not in {"wav", "pcm"}:
+                raise ValueError("TTS response format must be wav or pcm")
+            config.tts.response_format = response_format
+            changed.add("tts")
+        if "pcm_sample_rate" in tts_updates:
+            sample_rate = _to_int(tts_updates["pcm_sample_rate"])
+            if not 8000 <= sample_rate <= 192000:
+                raise ValueError("TTS PCM sample rate must be between 8000 and 192000 Hz")
+            config.tts.pcm_sample_rate = sample_rate
             changed.add("tts")
 
     asr_updates = _section(updates, "asr")

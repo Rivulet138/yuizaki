@@ -503,6 +503,7 @@ export interface PluginSnapshot {
   version?: string | null
   enabled: boolean
   loaded: boolean
+  workspace_optional?: boolean
   error: string | null
   config?: Record<string, unknown>
   config_schema?: Record<string, unknown>
@@ -792,6 +793,7 @@ export interface MCPRefreshResponse {
 
 export interface AgentPluginMutationResponse {
   ok: boolean
+  error?: string
   plugin: PluginSnapshot | null
 }
 

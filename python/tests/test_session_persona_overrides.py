@@ -3,18 +3,17 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-import pytest
-from alembic.script import ScriptDirectory
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, inspect, text
-
 import migration_bootstrap
+import pytest
 from alembic import command
+from alembic.script import ScriptDirectory
 from database.models import Base
 from database.repository import DatabaseError, DatabaseRepository
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from modules.agent.prompt_assembly import build_prompt_assembly
 from routes.workspace_api import create_workspace_router
+from sqlalchemy import create_engine, inspect, text
 
 
 @pytest.fixture
@@ -241,7 +240,10 @@ def test_old_schema_upgrade_preserves_rows_and_has_single_head(tmp_path, monkeyp
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{database.as_posix()}")
     cfg = migration_bootstrap.load_alembic_config()
     scripts = ScriptDirectory.from_config(cfg)
-    assert scripts.get_heads() == ["20261111_00"]
+    heads = scripts.get_heads()
+    assert len(heads) == 1
+    ancestors = {revision.revision for revision in scripts.iterate_revisions(heads[0], "base")}
+    assert "20261111_00" in ancestors
     command.upgrade(cfg, "20261020_01")
     engine = create_engine(str(cfg.get_main_option("sqlalchemy.url")))
     try:

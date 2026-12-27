@@ -39,6 +39,8 @@ class OpenAICompatibleTTSClient:
         model: str = "tts-1",
         voice: str = "alloy",
         timeout: float = 60.0,
+        response_format: str = "wav",
+        pcm_sample_rate: int = 24000,
         audio_cache_dir: Path = DEFAULT_AUDIO_CACHE_DIR,
         transport: httpx.AsyncBaseTransport | None = None,
         diagnostics: VoiceDiagnostics | None = None,
@@ -48,12 +50,18 @@ class OpenAICompatibleTTSClient:
         self._model = model.strip() or "tts-1"
         self._voice = voice.strip() or "alloy"
         self._timeout = max(1.0, float(timeout))
+        if response_format not in {"wav", "pcm"}:
+            raise ValueError("TTS response format must be wav or pcm")
+        if not 8000 <= pcm_sample_rate <= 192000:
+            raise ValueError("TTS PCM sample rate must be between 8000 and 192000 Hz")
+        self._response_format = response_format
+        self._pcm_sample_rate = pcm_sample_rate
         self.audio_cache_dir = audio_cache_dir
         self._transport = transport
         self.diagnostics = diagnostics or VoiceDiagnostics()
         self._client: httpx.AsyncClient | None = None
         self._available = False
-        self._active_requests: set[asyncio.Task[bytes]] = set()
+        self._active_requests: set[asyncio.Task[Any]] = set()
         self._last_generation_ms: float | None = None
         self._last_cancel_ms: float | None = None
         self._cancel_count = 0
@@ -96,6 +104,7 @@ class OpenAICompatibleTTSClient:
         return await self.ensure_ready()
 
     def status_snapshot(self) -> dict[str, Any]:
+        transport = "pcm_s16le" if self._response_format == "pcm" else "wav"
         return {
             "provider": "openai-compatible",
             "available": self._available,
@@ -107,8 +116,8 @@ class OpenAICompatibleTTSClient:
             "model": self._model,
             "voice": self._voice,
             "endpoint_configured": bool(self._endpoint),
-            "streaming_transport": "wav",
-            "streaming_sample_rate": None,
+            "streaming_transport": transport,
+            "streaming_sample_rate": self._pcm_sample_rate if self._response_format == "pcm" else None,
             "last_generation_ms": _round_ms(self._last_generation_ms),
             "last_cancel_ms": _round_ms(self._last_cancel_ms),
             "cancel_count": self._cancel_count,
@@ -116,7 +125,7 @@ class OpenAICompatibleTTSClient:
             "voice_diagnostics": self.diagnostics.snapshot(),
             "capabilities": resolve_tts_provider_capabilities(
                 "openai-compatible",
-                output_transport="wav" if self._available else "unavailable",
+                output_transport=transport if self._available else "unavailable",
             ),
         }
 
@@ -148,11 +157,24 @@ class OpenAICompatibleTTSClient:
             gen.mark("tts_started")
 
         started = time.perf_counter()
-        request: asyncio.Task[bytes] | None = None
+        request: asyncio.Task[Any] | None = None
+        cancellation: asyncio.Task[bool] | None = None
         try:
-            request = asyncio.create_task(self._request_audio(segment))
+            request = asyncio.create_task(
+                self._stream_pcm(ws, gen, segment, sequence, started)
+                if self._response_format == "pcm" else self._request_audio(segment)
+            )
             self._active_requests.add(request)
+            cancellation = asyncio.create_task(gen.cancel.wait())
+            await asyncio.wait({request, cancellation}, return_when=asyncio.FIRST_COMPLETED)
+            if _generation_cancelled(gen):
+                await self._cancel_request(request)
+                return False
             audio = await request
+            if self._response_format == "pcm":
+                self._last_generation_ms = (time.perf_counter() - started) * 1000
+                self._last_error = None
+                return bool(audio)
             if _generation_cancelled(gen):
                 return False
 
@@ -209,8 +231,71 @@ class OpenAICompatibleTTSClient:
             })
             return False
         finally:
+            if cancellation is not None:
+                cancellation.cancel()
+                await asyncio.gather(cancellation, return_exceptions=True)
             if request is not None:
+                if not request.done():
+                    await self._cancel_request(request)
                 self._active_requests.discard(request)
+
+    async def _stream_pcm(self, ws: Any, gen: Any, text: str, sequence: int, started: float) -> bool:
+        if self._client is None:
+            raise RuntimeError("TTS client is not connected")
+        # OpenAI-compatible PCM is signed 16-bit little-endian mono. Its sample
+        # rate is specified by the provider and selected in settings.
+        async with self._client.stream(
+            "POST",
+            self._endpoint,
+            json={"model": self._model, "voice": self._voice, "input": text, "response_format": "pcm"},
+            headers={"Accept": "application/octet-stream"},
+        ) as response:
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "").lower()
+            if any(value in content_type for value in ("json", "text/", "audio/wav", "audio/x-wav", "audio/mpeg")):
+                raise RuntimeError("TTS provider did not return raw PCM. Select WAV or enable PCM on the provider")
+            chunk_index = 0
+            pending = b""
+            # 200 ms chunks bound browser scheduling overhead while delivering
+            # the first audio before the complete sentence has been generated.
+            chunk_size = max(2, self._pcm_sample_rate * 2 // 5)
+            async for raw_chunk in response.aiter_bytes(chunk_size=chunk_size):
+                if _generation_cancelled(gen):
+                    return False
+                pending += raw_chunk
+                aligned_size = len(pending) - len(pending) % 2
+                if not aligned_size:
+                    continue
+                audio, pending = pending[:aligned_size], pending[aligned_size:]
+                if sequence == 0 and chunk_index == 0:
+                    self.diagnostics.record("first_audio", (time.perf_counter() - started) * 1000)
+                    if hasattr(gen, "mark"):
+                        gen.mark("tts_first_chunk")
+                        gen.mark("tts_first_audio_ready")
+                payload: dict[str, Any] = {
+                    "type": "tts_pcm",
+                    "session_id": gen.session_id,
+                    "generation_id": gen.generation_id,
+                    "audio": audio,
+                    "audio_format": "pcm_s16le",
+                    "sample_rate": self._pcm_sample_rate,
+                    "channels": 1,
+                    "sample_width_bytes": 2,
+                    "duration_ms": round(len(audio) / (self._pcm_sample_rate * 2) * 1000, 1),
+                    "sequence": sequence,
+                    "chunk_index": chunk_index,
+                    "is_final": False,
+                    "text": text if chunk_index == 0 else "",
+                }
+                if hasattr(gen, "latency_snapshot"):
+                    payload["latency"] = gen.latency_snapshot()
+                await _safe_send(ws, gen, payload)
+                chunk_index += 1
+            if pending:
+                raise RuntimeError("TTS provider returned an incomplete 16-bit PCM sample")
+            if not chunk_index:
+                raise RuntimeError("TTS provider returned empty PCM audio")
+            return True
 
     async def complete_stream(self, ws: Any, gen: Any, sequence: int) -> None:
         if _generation_cancelled(gen):
@@ -255,20 +340,27 @@ class OpenAICompatibleTTSClient:
                 "model": self._model,
                 "voice": self._voice,
                 "input": text,
-                "response_format": "wav",
+                "response_format": self._response_format,
             },
-            headers={"Accept": "audio/wav"},
+            headers={"Accept": "application/octet-stream" if self._response_format == "pcm" else "audio/wav"},
         )
         response.raise_for_status()
         if not response.content:
             raise RuntimeError("TTS provider returned empty audio")
+        if self._response_format == "pcm":
+            content_type = response.headers.get("content-type", "").lower()
+            if any(value in content_type for value in ("json", "text/", "audio/wav", "audio/x-wav", "audio/mpeg")):
+                raise RuntimeError("TTS provider did not return raw PCM. Select WAV or enable PCM on the provider")
+            if len(response.content) % 2:
+                raise RuntimeError("TTS provider returned an incomplete 16-bit PCM sample")
         return response.content
 
-    async def _cancel_request(self, request: asyncio.Task[bytes] | None) -> None:
+    async def _cancel_request(self, request: asyncio.Task[Any] | None) -> None:
         if request is None or request not in self._active_requests:
             return
         self._active_requests.discard(request)
         if request.done() and not request.cancelled():
+            await asyncio.gather(request, return_exceptions=True)
             return
         started = time.perf_counter()
         request.cancel()

@@ -205,7 +205,7 @@ class CapabilityRegistry:
 
     def snapshot(self) -> dict[str, object]:
         capabilities: list[dict[str, object]] = [
-            *(self._tool_capability(tool) for tool in self.tool_registry.list()),
+            *(self._tool_capability(tool) for tool in self.tool_registry.list_available()),
             *self._skill_capabilities(),
             *self._command_capabilities(),
         ]

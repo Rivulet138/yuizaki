@@ -39,12 +39,12 @@ TTS_WARMUP_ENABLED=0
 ### 环境
 
 - Windows 10/11 x64 或 x86_64 Linux 图形桌面
-- Python 3.11–3.13
-- Node.js `^22.18.0 || >=24.11.0` 和 npm
+- Python 3.11–3.14（core 优先 3.14，含本地 Genie TTS 的 full 使用 3.11–3.13）
+- Node.js `^22.22.0 || >=24.11.0` 和 npm
 - Go 1.27+，仅在构建 Launcher 时需要
 - Docker，仅在启用 Qdrant 时需要
 
-Launcher 会创建并管理 `python/.venv`。首次安装 Genie、ASR 或 Embedding 时，应使用 `full` profile：
+Launcher 会创建并管理 `python/.venv`，创建环境时优先选择当前安装配置支持的较新 Python。`core` 支持 Python 3.14；`full` 中的 Genie TTS 2.0.2 固定依赖 ONNX Runtime 1.22.1，因此完整本地语音环境仍使用 Python 3.11–3.13。首次安装 Genie、ASR 或 Embedding 时，应使用 `full` profile：
 
 ```powershell
 # Windows
@@ -71,7 +71,7 @@ chmod +x YuizakiLauncher
 ./YuizakiLauncher start
 ```
 
-`setup` 创建 `python/.env` 并配置 LLM；`start --check` 只检查配置，不启动服务。默认打开浏览器对话页；加 `--electron-ui` 使用 Electron 控制面板和桌宠。MCP 默认关闭，需要浏览器自动化工具时才加 `--with-mcp`。
+`setup` 创建 `python/.env` 并配置 LLM；`start --check` 只检查配置，不启动服务。默认打开浏览器对话页；加 `--electron-ui` 使用 Electron 控制面板和桌宠。MCP 服务默认不启动。需要浏览器工具时使用 `--with-mcp` 或设置 `YUIZAKI_WITH_MCP=1`，工具是否启用仍由浏览器设置控制。
 
 常用 Launcher 命令：
 
@@ -129,12 +129,12 @@ chmod +x YuizakiLauncher
 
 ## 技术栈与结构
 
-Electron 44 · Vue 3 · TypeScript · Vite · Pinia · Element Plus · PixiJS · Three.js · Python 3.11–3.13 · FastAPI · Socket.IO · SQLite · 可选 Qdrant · Sherpa-ONNX · Genie TTS · RapidOCR · Go Launcher
+Electron 45 · Vue 3 · TypeScript · Vite · Pinia · Element Plus · PixiJS · Three.js · Python 3.11–3.14（full 3.11–3.13） · FastAPI · Socket.IO · SQLite · 可选 Qdrant · Sherpa-ONNX · Genie TTS · RapidOCR · Go Launcher
 
 ```text
 electron/                 Electron、preload、Vue renderer 和构建脚本
 python/                   FastAPI、Agent、记忆、调度器和测试
-node-mcp/                 可选 Playwright MCP 服务（默认不启动）
+node-mcp/                 可选 Playwright MCP 服务（默认关闭，工具由浏览器设置控制）
 tools/yuizaki-launcher/   Go Launcher
 scripts/                  文档、资源与锁文件检查
 services/                 可选外部服务
@@ -185,7 +185,7 @@ cd electron; npm ci; npm run prepare:launcher:win; cd ..
 .\YuizakiLauncher.exe start
 ```
 
-Requires Windows 10/11 x64 or a Linux x86_64 desktop, Python 3.11–3.13, Node.js `^22.18.0 || >=24.11.0`, and Go 1.27+ to build the launcher. Use `--electron-ui` for the Electron panel and pet, `--with-mcp` for browser-automation tools (MCP stays off by default). The UI ships in Simplified Chinese, English, and Japanese.
+Requires Windows 10/11 x64 or a Linux x86_64 desktop, Python 3.11–3.14 for core (3.11–3.13 for full), Node.js `^22.22.0 || >=24.11.0`, and Go 1.27+ to build the launcher. New environments prefer the newest installed Python supported by the selected profile. Genie TTS 2.0.2 pins ONNX Runtime 1.22.1, which limits full local voice installations to Python 3.13. Use `--electron-ui` for the Electron panel and pet, `--with-mcp` for browser-automation tools (MCP stays off by default). The UI ships in Simplified Chinese, English, and Japanese.
 
 Highlights: streaming chat with isolated workspaces, agent turns with tools/jobs/MCP/plugins, SQLite-authoritative memory with review and deletion, request-scoped vision, and rollback-able settings snapshots. Desktop control, messaging bridges, and MCP are opt-in and off by default.
 

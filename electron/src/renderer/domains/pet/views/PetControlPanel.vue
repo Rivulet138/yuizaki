@@ -1,7 +1,7 @@
 <template>
   <PanelShell :title="t('petControl.title')" tone="companion">
     <el-alert v-if="catalogLoadError" :title="catalogLoadError" type="warning" :closable="false" />
-    <el-alert v-if="displayLoadError" :title="`显示器不可用：${displayLoadError}；模型列表仍可使用。`" type="warning" :closable="false" />
+    <el-alert v-if="displayLoadError" :title="t('petControl.displayUnavailable', { error: displayLoadError })" type="warning" :closable="false" />
     <template #actions>
       <el-button :icon="Clock" plain @click="relationshipHistoryVisible = true">{{ t('petControl.relationshipHistory') }}</el-button>
     </template>
@@ -830,8 +830,8 @@ const refresh = async () => {
       petControl.getPlacementPresets(), petControl.getAvatarCapabilities(),
     ])
     if (requestId !== refreshSequence || !pageLifecycle.active.value) return
-    catalogLoadError.value = nextCatalog.status === 'rejected' ? errorMessage(nextCatalog.reason, '模型列表读取失败') : ''
-    displayLoadError.value = nextDisplays.status === 'rejected' ? errorMessage(nextDisplays.reason, '显示器读取失败') : ''
+    catalogLoadError.value = nextCatalog.status === 'rejected' ? errorMessage(nextCatalog.reason, t('petControl.catalogLoadFailed')) : ''
+    displayLoadError.value = nextDisplays.status === 'rejected' ? errorMessage(nextDisplays.reason, t('petControl.displayLoadFailed')) : ''
     hasLoadedState.value = true
     if (stateRequestId === stateWriteSequence && !operationLoading.value) {
       if (nextState.status === 'fulfilled') applyState(nextState.value)
@@ -1058,7 +1058,7 @@ const sendAvatarAction = async (action: AvatarAction, successMessage: string) =>
   const result = await runPetOperation(
     async () => {
       const response = await petControl.triggerAvatarCommand(command)
-      if (!response || response.commandId !== command.id) throw new Error('动作响应身份不匹配；结果未知，请同步模型状态。')
+      if (!response || response.commandId !== command.id) throw new Error(t('petControl.actionResponseMismatch'))
       return response
     },
     undefined,
@@ -1068,10 +1068,10 @@ const sendAvatarAction = async (action: AvatarAction, successMessage: string) =>
   if (!result) return
   if (result.status === 'completed') {
     operationAlertType.value = 'success'
-    operationMessage.value = `${successMessage} · 已完成`
+    operationMessage.value = t('petControl.operationCompleted', { message: successMessage })
   } else if (result.status === 'accepted' || result.status === 'started') {
     operationAlertType.value = 'info'
-    operationMessage.value = '动作请求已接受；渲染完成以舞台反馈为准。'
+    operationMessage.value = t('petControl.actionAccepted')
   } else {
     operationAlertType.value = 'warning'
     operationMessage.value = result.message ?? t('petControl.avatar.status', { status: result.status })

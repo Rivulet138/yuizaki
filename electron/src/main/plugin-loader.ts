@@ -13,6 +13,7 @@ import {
   type PluginToolCapabilityContribution,
 } from '../shared/plugin'
 import { PluginRegistry } from './plugin-registry'
+import { logger } from './logger'
 
 const PLUGIN_DIR_CANDIDATES = [path.resolve(__dirname, '../../plugins'), path.resolve(process.cwd(), 'plugins')]
 const ROUTE_NAMESPACES = new Set(['pet', 'model', 'system', 'workbench', 'plugin'])
@@ -470,12 +471,15 @@ export const loadPluginsFromDisk = (registry: PluginRegistry, pluginRootOverride
 
       if (!result.plugin) {
         registry.recordLoadFailure(buildLoadFailure(manifestPath, 'Plugin manifest validation failed', result.issues, result.pluginId))
+        logger.warn(`[Plugin] ${result.pluginId ?? entry.name} failed to load: invalid manifest`)
         continue
       }
 
       registry.register(result.plugin, result.issues)
       loaded.push(result.plugin)
+      logger.info(`[Plugin] ${result.plugin.name} (${result.plugin.id}) loaded`)
     } catch (error) {
+      logger.warn(`[Plugin] ${entry.name} failed to load:`, error)
       registry.recordLoadFailure(
         buildLoadFailure(
           manifestPath,

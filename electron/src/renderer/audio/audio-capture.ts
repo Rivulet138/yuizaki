@@ -432,8 +432,8 @@ export class AudioCapture {
     if (wasRecording) {
       this.status.phase = 'idle';
       this.status.level = 0;
+      console.log('[AudioCapture] Microphone stopped');
     }
-    console.log('[AudioCapture] Microphone stopped');
   }
 
   private sendAudioChunk(pcmData: Float32Array, socketClient: SocketClient): void {

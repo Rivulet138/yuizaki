@@ -50,13 +50,6 @@ import type { ComputerUseBridge } from './computer-use-bridge'
 import type { AuthorizedPerceptionBridge } from './authorized-perception-bridge'
 import type { DesktopActionBridge } from './desktop-action-bridge'
 import type { OnboardingReadinessCoordinator } from './onboarding-readiness-coordinator'
-import {
-  isOnboardingProbeId,
-  isOnboardingRepairActionId,
-  isOnboardingDeviceProbeReport,
-  type OnboardingProbeRequest,
-  type OnboardingRetryRequest,
-} from '../shared/onboarding-readiness'
 
 export interface IpcContext {
   live2dWindow: {
@@ -403,14 +396,18 @@ function registerInputBindingHandlers(ctx: IpcContext): void {
     return ctx.inputBindings.getSnapshot()
   })
 
-  ipcMain.handle('input-bindings:update', (event, patch: InputBindingSettingsPatch) => {
+  ipcMain.handle('input-bindings:update', async (event, patch: InputBindingSettingsPatch) => {
     assertTrustedIpcSender(event)
-    return ctx.inputBindings.update(patch && typeof patch === 'object' ? patch : {})
+    const result = await ctx.inputBindings.update(patch && typeof patch === 'object' ? patch : {})
+    logger.info('[Input] bindings updated')
+    return result
   })
 
-  ipcMain.handle('input-bindings:reset', (event) => {
+  ipcMain.handle('input-bindings:reset', async (event) => {
     assertTrustedIpcSender(event)
-    return ctx.inputBindings.reset()
+    const result = await ctx.inputBindings.reset()
+    logger.info('[Input] bindings reset')
+    return result
   })
 }
 

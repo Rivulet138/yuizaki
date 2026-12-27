@@ -5,6 +5,7 @@ Loads from environment variables with sensible defaults.
 
 import os
 from pathlib import Path
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -72,6 +73,10 @@ class LLMConfig(BaseModel):
     frequency_penalty: float = Field(default=DEFAULT_LLM_FREQUENCY_PENALTY)
     presence_penalty: float = Field(default=DEFAULT_LLM_PRESENCE_PENALTY)
     repetition_penalty: float = Field(default=DEFAULT_LLM_REPETITION_PENALTY)
+    profile_id: str = ""
+    profiles: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    fallback_profile_ids: list[str] = Field(default_factory=list)
+    request_max_retries: int = 0
     vision_enabled: bool = Field(default=False)
     vision_provider: str = Field(default="custom")
     vision_base_url: str = Field(default="")
@@ -101,6 +106,8 @@ class TTSConfig(BaseModel):
     model: str = Field(default="tts-1")
     voice: str = Field(default="alloy")
     timeout: float = Field(default=60.0)
+    response_format: Literal["wav", "pcm"] = Field(default="wav")
+    pcm_sample_rate: int = Field(default=24000, ge=8000, le=192000)
     audio_cache_dir: Path = Field(default=DEFAULT_AUDIO_CACHE_DIR)
 
 
@@ -206,6 +213,11 @@ def public_config_snapshot(value: AppConfig) -> dict[str, object]:
             continue
         for field_name in fields:
             section[f"{field_name}_configured"] = bool(section.pop(field_name, ""))
+    llm = payload.get("llm")
+    if isinstance(llm, dict):
+        for profile in llm.get("profiles", {}).values():
+            if isinstance(profile, dict):
+                profile["api_key_configured"] = bool(profile.pop("api_key", ""))
     return payload
 
 
@@ -253,6 +265,8 @@ def _load_config_from_env() -> AppConfig:
             model=os.getenv("TTS_MODEL", "tts-1"),
             voice=os.getenv("TTS_VOICE", "alloy"),
             timeout=float(os.getenv("TTS_TIMEOUT", "60")),
+            response_format=os.getenv("TTS_RESPONSE_FORMAT", "wav"),
+            pcm_sample_rate=int(os.getenv("TTS_PCM_SAMPLE_RATE", "24000")),
             audio_cache_dir=audio_cache_dir_from_env(),
         ),
         asr=ASRConfig(

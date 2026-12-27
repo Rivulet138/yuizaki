@@ -163,9 +163,9 @@ const dismissPermissionRequest = (done: () => void) => {
   })
 }
 
-const handleWorkspaceFieldUpdate = async (field: string, value: string) => {
+const handleWorkspaceFieldUpdate = async (field: string, value: string | string[] | null) => {
   const workspaceId = workspaceStore.activeWorkspaceId
-  const patch: Record<string, string> = { [field]: value }
+  const patch = { [field]: value }
   try {
     await workspaceStore.updateWorkspaceRemote(workspaceId, patch)
     ElMessage.success(t('dialogs.workspace.saved'))

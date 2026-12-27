@@ -241,10 +241,10 @@ async function deleteImportedSkills(skillIds: string[], options: { confirm?: boo
     persistImportedSkillsToLocalStorage()
     pruneSelectedSkillIds()
     importedSkillStorageError.value = ''
-    ElMessage.success(importedSkillBackendReady.value ? options.successMessage || t('tools.skills.deleted') : '已从当前浏览器删除；宿主目录未修改。')
+    ElMessage.success(importedSkillBackendReady.value ? options.successMessage || t('tools.skills.deleted') : t('tools.recovery.browserDeleted'))
   } catch (error) {
     // A timeout may have applied the delete. Never fall back to replacing the whole catalog.
-    importedSkillStorageError.value = `${describeFailure(error, t('tools.skills.backendDeleteFailed'))}；删除结果未确认，请刷新目录核对，选择已保留。`
+    importedSkillStorageError.value = t('tools.recovery.deleteUnconfirmed', { error: describeFailure(error, t('tools.skills.backendDeleteFailed')) })
     ElMessage.warning(importedSkillStorageError.value)
   } finally { savingImportedSkills.value = false }
 }

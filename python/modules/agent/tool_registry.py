@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 import secrets
 from collections.abc import Awaitable, Callable
@@ -22,6 +23,7 @@ RecheckHandler = Callable[[dict[str, Any], Any], Any]
 ExecutionPermitClaims = Callable[[dict[str, Any], Any], str]
 _EXECUTION_PERMIT_KEY = secrets.token_bytes(32)
 EffectKind = Literal["read", "write", "unknown"]
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -161,14 +163,23 @@ def tool_may_change_state(tool: ToolDefinition) -> bool:
 class ToolRegistry:
     def __init__(self) -> None:
         self._tools: dict[str, ToolDefinition] = {}
+        self._availability_checks: dict[str, Callable[[], bool]] = {}
         self._revision = 0
 
     @property
     def revision(self) -> int:
         return self._revision
 
-    def register(self, definition: ToolDefinition) -> None:
+    def register(
+        self,
+        definition: ToolDefinition,
+        availability_check: Callable[[], bool] | None = None,
+    ) -> None:
         self._tools[definition.name] = definition
+        if availability_check is None:
+            self._availability_checks.pop(definition.name, None)
+        else:
+            self._availability_checks[definition.name] = availability_check
         self._revision += 1
 
     def get(self, name: str) -> ToolDefinition | None:
@@ -176,10 +187,27 @@ class ToolRegistry:
 
     def unregister(self, name: str) -> None:
         if self._tools.pop(name, None) is not None:
+            self._availability_checks.pop(name, None)
             self._revision += 1
 
     def list(self) -> list[ToolDefinition]:
         return list(self._tools.values())
+
+    def list_available(self) -> list[ToolDefinition]:
+        """Evaluate current advertising availability without changing registration.
+
+        Probes must be synchronous and side-effect-free. A failed probe hides
+        only that tool. This view does not authorize execution.
+        """
+        available: list[ToolDefinition] = []
+        for name, tool in self._tools.items():
+            availability_check = self._availability_checks.get(name)
+            try:
+                if availability_check is None or availability_check():
+                    available.append(tool)
+            except Exception:
+                logger.debug("Tool availability check failed for %s", name, exc_info=True)
+        return available
 
     def rank_candidates(self, query: str, *, limit: int = 8) -> list[ToolDefinition]:
         """Rank tool metadata locally without invoking handlers or remote services."""
@@ -188,7 +216,7 @@ class ToolRegistry:
             return []
         terms = _query_terms(clean_query)
         ranked: list[tuple[int, int, ToolDefinition]] = []
-        for index, tool in enumerate(self._tools.values()):
+        for index, tool in enumerate(self.list_available()):
             name = tool.name.lower()
             description = tool.description.lower()
             tags = " ".join(tool.tags or []).lower()
@@ -220,7 +248,7 @@ class ToolRegistry:
                     "parameters": tool.parameters,
                 },
             }
-            for tool in self._tools.values()
+            for tool in self.list_available()
         ]
 
     def list_capabilities(self) -> list[dict[str, Any]]:
@@ -251,5 +279,5 @@ class ToolRegistry:
                 "hasRecheck": tool.recheck_handler is not None,
                 "verificationTimeoutMs": round(tool.verification_timeout_seconds * 1000),
             }
-            for tool in self._tools.values()
+            for tool in self.list_available()
         ]

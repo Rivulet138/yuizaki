@@ -316,17 +316,6 @@
   background-clip: padding-box;
 }
 
-.inference-title-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.inference-title-row .subsection-title {
-  flex: 1;
-}
-
 .subsection-title {
   margin: 2px 0 10px;
   padding-bottom: 6px;

@@ -7,6 +7,7 @@ import base64
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
 from typing import Any, cast
 
 from anyio import CancelScope, create_task_group
@@ -19,7 +20,6 @@ from modules.agent.turn_service import TurnClaimLostError, TurnIdentityConflictE
 from modules.system.api_response import error_response
 from modules.system.memory_write_pipeline import build_user_signal_event
 from pydantic import BaseModel, ConfigDict, Field
-from starlette._utils import collapse_excgroups
 from starlette.requests import ClientDisconnect
 from state.schemas import ChatCompletionRequest
 
@@ -27,11 +27,21 @@ MAX_SVC_UPLOAD_BYTES = 25 * 1024 * 1024
 UPLOAD_READ_CHUNK_BYTES = 64 * 1024
 
 
+@contextmanager
+def _collapse_exception_groups():
+    try:
+        yield
+    except BaseException as exc:
+        while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
+            exc = exc.exceptions[0]
+        raise exc
+
+
 class _ChatStreamingResponse(StreamingResponse):
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         # Keep Starlette's disconnect listener on ASGI 2.4 too: there may be
         # no next send while the producer is waiting for an LLM or tool.
-        with collapse_excgroups():
+        with _collapse_exception_groups():
             async with create_task_group() as group:
                 async def stream() -> None:
                     try:

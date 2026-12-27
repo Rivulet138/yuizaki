@@ -154,7 +154,7 @@ def build_audio_chunk_handler(
                     pipeline.schedule_retrieval_prefetch(
                         cache_key=self._sid,
                         query=partial_text,
-                        session_id=self._sid,
+                        session_id=session_id,
                         workspace_id=active_workspace_id(),
                     )
                     schedule_speculative = getattr(pipeline, "schedule_speculative_context_prefetch", None)

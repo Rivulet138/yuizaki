@@ -523,6 +523,9 @@ watch(activeTab, (tab) => {
 watch(activeVisionSettings, () => {
   const wasEnabled = visualContextEnabled
   visualContextEnabled = activeVisionSettings.value.enabled
+  if (wasEnabled !== visualContextEnabled) {
+    console.info(`[Activity] Vision ${visualContextEnabled ? 'enabled' : 'disabled'}`)
+  }
   visualCaptureRuntime.invalidate()
   systemStore.setVisualPerceptionEnabled(visualContextEnabled)
   if (wasEnabled && !visualContextEnabled) getSocketClient().clearVisualContext()

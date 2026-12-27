@@ -1,25 +1,25 @@
 <template>
   <details class="session-persona">
-    <summary>{{ copy('当前会话设定', 'Session settings') }}<span>{{ selectedSession?.title || copy('选择会话', 'Select a session') }}</span></summary>
+    <summary>{{ t('promptPanel.persona.sessionSettings') }}<span>{{ selectedSession?.title || t('promptPanel.persona.selectSession') }}</span></summary>
     <div class="session-persona-body">
       <label class="session-picker">
-        <span>{{ copy('会话', 'Session') }}</span>
-        <select :value="selectedSession?.id || ''" :disabled="loading || sessionStore.loading" :aria-label="copy('选择会话', 'Select a session')" @change="selectSession">
-          <option value="" disabled>{{ copy('选择会话', 'Select a session') }}</option>
+        <span>{{ t('promptPanel.persona.session') }}</span>
+        <select :value="selectedSession?.id || ''" :disabled="loading || sessionStore.loading" :aria-label="t('promptPanel.persona.selectSession')" @change="selectSession">
+          <option value="" disabled>{{ t('promptPanel.persona.selectSession') }}</option>
           <option v-for="session in workspaceSessions" :key="session.id" :value="session.id">{{ session.title }}</option>
         </select>
-        <el-button size="small" plain :loading="loading" @click="loadSessions">{{ copy('刷新会话', 'Refresh sessions') }}</el-button>
+        <el-button size="small" plain :loading="loading" @click="loadSessions">{{ t('promptPanel.persona.refreshSessions') }}</el-button>
       </label>
       <template v-if="draft && selectedSession">
         <div v-for="field in fields" :key="field.key" class="session-field">
           <label><input type="checkbox" :checked="hasOverride(field.key)" :disabled="saving" @change="toggleOverride(field.key, $event)" />{{ field.label }}</label>
           <el-input v-if="hasOverride(field.key)" v-model="draft.value[field.key]" type="textarea" :rows="4" :maxlength="1600" show-word-limit resize="vertical" :aria-label="field.label" />
         </div>
-        <p v-if="conflict" class="session-error" role="status">{{ copy('会话设定已更新，保留了你的草稿。', 'Session settings changed; your draft is preserved.') }}</p>
+        <p v-if="conflict" class="session-error" role="status">{{ t('promptPanel.persona.sessionChanged') }}</p>
         <div class="session-actions">
-          <el-button size="small" type="primary" :loading="saving" :disabled="!dirty" @click="save">{{ copy('保存本会话', 'Save session') }}</el-button>
-          <el-button size="small" plain :disabled="saving || (!dirty && !hasSavedOverrides)" @click="restoreInheritance">{{ copy('恢复继承', 'Restore inheritance') }}</el-button>
-          <el-button v-if="dirty" size="small" plain :disabled="saving" @click="discardDraft">{{ copy('放弃草稿', 'Discard draft') }}</el-button>
+          <el-button size="small" type="primary" :loading="saving" :disabled="!dirty" @click="save">{{ t('promptPanel.persona.saveSession') }}</el-button>
+          <el-button size="small" plain :disabled="saving || (!dirty && !hasSavedOverrides)" @click="restoreInheritance">{{ t('promptPanel.persona.restoreInheritance') }}</el-button>
+          <el-button v-if="dirty" size="small" plain :disabled="saving" @click="discardDraft">{{ t('promptPanel.persona.discardDraft') }}</el-button>
         </div>
       </template>
       <p v-if="error" class="session-error" role="alert">{{ error }}</p>
@@ -32,17 +32,16 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElButton, ElInput } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/input/style/css'
-import { currentLocale } from '@/i18n'
+import { t } from '@/i18n'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSessionStore, type SessionPersonaOverrides } from '@/stores/sessionStore'
 
 const workspaceStore = useWorkspaceStore()
 const sessionStore = useSessionStore()
-const copy = (zh: string, en: string) => currentLocale.value === 'zh-CN' ? zh : en
 const fields = computed(() => [
-  { key: 'scenario' as const, label: copy('覆盖本会话场景', 'Override session scenario') },
-  { key: 'exampleDialogue' as const, label: copy('覆盖本会话对话示例', 'Override session examples') },
+  { key: 'scenario' as const, label: t('promptPanel.persona.overrideScenario') },
+  { key: 'exampleDialogue' as const, label: t('promptPanel.persona.overrideExamples') },
 ])
 type Field = keyof SessionPersonaOverrides
 interface Draft { value: SessionPersonaOverrides; base: string }
@@ -107,7 +106,7 @@ const persist = async (value: SessionPersonaOverrides | null) => {
     if (serialize(drafts[id].value) === sentDraft) drafts[id] = { value: JSON.parse(remote), base: remote }
     else drafts[id].base = remote
   } catch (failure) {
-    if (!disposed) errors[id] = describeFailure(failure, copy('会话设定保存失败，请重试。', 'Could not save session settings. Try again.'))
+    if (!disposed) errors[id] = describeFailure(failure, t('promptPanel.persona.sessionSaveFailed'))
   } finally { pending[id] = false }
 }
 const save = () => draft.value && dirty.value ? persist(draft.value.value) : Promise.resolve()
@@ -117,7 +116,7 @@ const loadSessions = async () => {
   loading.value = true
   loadError.value = ''
   try { await sessionStore.loadSessions() }
-  catch (failure) { if (!disposed && epoch === loadEpoch) loadError.value = describeFailure(failure, copy('会话加载失败，请重试。', 'Could not load sessions. Try again.')) }
+  catch (failure) { if (!disposed && epoch === loadEpoch) loadError.value = describeFailure(failure, t('promptPanel.persona.sessionLoadFailed')) }
   finally { if (!disposed && epoch === loadEpoch) loading.value = false }
 }
 watch(workspaceId, () => { void loadSessions() })

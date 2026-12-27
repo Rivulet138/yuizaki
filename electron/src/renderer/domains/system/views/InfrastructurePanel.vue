@@ -184,7 +184,7 @@
                   <strong>{{ restorePreview.dryRun ? t('infrastructure.restorePreview') : t('infrastructure.restoreResult') }}</strong>
                   <el-tag size="small" :type="restorePreview.dryRun ? 'warning' : 'success'">{{ restorePreview.dryRun ? t('infrastructure.notWritten') : t('infrastructure.executed') }}</el-tag>
                 </div>
-                <p v-if="restorePreview.dryRun && !restorePreview.planId" role="status">{{ currentLocale === 'zh-CN' ? '此预览暂不支持执行核对，请更新服务后重新预览。' : 'This preview cannot be verified for execution. Update the service and preview again.' }}</p>
+                <p v-if="restorePreview.dryRun && !restorePreview.planId" role="status">{{ 'Execution verification is unavailable for this preview. Update the service and preview again.' }}</p>
                 <p><code>{{ restorePreview.backupDir }}</code><br /><small>Plan: {{ restorePreview.planId }}</small></p>
                 <div v-if="restorePreview.summary" class="restore-impact-grid">
                   <div><span>{{ t('infrastructure.targets') }}</span><strong>{{ restorePreview.summary.totalTargets }}</strong></div>

@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { safeStorage } from 'electron'
+import { electronEncryptionAdapter, type CredentialEncryptionAdapter } from './credential-encryption'
+export type { CredentialEncryptionAdapter } from './credential-encryption'
 
 export const SETTINGS_SECRET_MASK = '********'
 export const PROVIDER_CREDENTIALS_ENV = 'YUIZAKI_PROVIDER_CREDENTIALS_JSON'
@@ -72,25 +73,13 @@ const SECRET_FIELD_NAMES = new Set([
 ])
 const PROVIDER_CREDENTIAL_SECTIONS = new Set(['llm', 'tts', 'asr', 'svc', 'memory'])
 
-// LLM profile credentials are UI-only profile metadata. The backend accepts
-// only the top-level provider credential contract, so never persist these
-// nested values in the provider vault or forward them to Python.
+// Each model profile owns its credential, including profiles sharing a provider.
 const isNestedLlmProfileCredentialPath = (fieldPath: string): boolean =>
-  /^llm\.profiles\.[^.]+\.api_key$/.test(fieldPath)
-
-const clearLegacyLlmProfileCredentials = (values: Record<string, string>): number => {
-  let changed = 0
-  for (const fieldPath of Object.keys(values)) {
-    if (!isNestedLlmProfileCredentialPath(fieldPath)) continue
-    delete values[fieldPath]
-    changed += 1
-  }
-  return changed
-}
+  /^llm\.profiles\.[A-Za-z0-9_-]{1,80}\.api_key$/.test(fieldPath)
 
 const isProviderCredentialPath = (fieldPath: string): boolean => {
   const [section = '', field = '', ...rest] = fieldPath.split('.')
-  return rest.length === 0
+  return isNestedLlmProfileCredentialPath(fieldPath) || rest.length === 0
     && PROVIDER_CREDENTIAL_SECTIONS.has(section)
     && SECRET_FIELD_NAMES.has(field)
 }
@@ -100,21 +89,9 @@ interface CredentialFile {
   values: Record<string, string>
 }
 
-export interface CredentialEncryptionAdapter {
-  isAvailable: () => boolean
-  encrypt: (value: string) => Buffer
-  decrypt: (value: Buffer) => string
-}
-
 export interface CredentialMigrationResult {
   migrated: number
   scrubbed: boolean
-}
-
-const electronEncryptionAdapter: CredentialEncryptionAdapter = {
-  isAvailable: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (value) => safeStorage.encryptString(value),
-  decrypt: (value) => safeStorage.decryptString(value),
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -123,8 +100,12 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const writeJsonAtomic = (filePath: string, value: unknown): void => {
   fs.mkdirSync(path.dirname(filePath), { recursive: true })
   const tempPath = `${filePath}.${process.pid}.tmp`
-  fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
-  fs.renameSync(tempPath, filePath)
+  try {
+    fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    fs.renameSync(tempPath, filePath)
+  } finally {
+    fs.rmSync(tempPath, { force: true })
+  }
 }
 
 const visitSecretFields = (
@@ -148,18 +129,46 @@ export class ProviderCredentialStore {
   private readonly encryption: CredentialEncryptionAdapter
   private values: Record<string, string> = {}
 
-  constructor(storageDir: string, encryption: CredentialEncryptionAdapter = electronEncryptionAdapter) {
+  private pending: Promise<unknown> = Promise.resolve()
+  private unreadableValues: Record<string, string> = {}
+
+  private constructor(storageDir: string, encryption: CredentialEncryptionAdapter = electronEncryptionAdapter) {
     this.storagePath = path.join(storageDir, 'provider-credentials.json')
     this.encryption = encryption
-    this.values = this.load()
+  }
+
+  static async create(storageDir: string, encryption: CredentialEncryptionAdapter = electronEncryptionAdapter): Promise<ProviderCredentialStore> {
+    const store = new ProviderCredentialStore(storageDir, encryption)
+    store.values = await store.load()
+    return store
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.pending.then(operation)
+    this.pending = result.catch(() => undefined)
+    return result
+  }
+
+  private update<T>(mutate: (values: Record<string, string>, unreadable: Record<string, string>) => T): Promise<T> {
+    return this.enqueue(async () => {
+      const values = { ...this.values }
+      const unreadable = { ...this.unreadableValues }
+      const result = mutate(values, unreadable)
+      if (JSON.stringify(values) !== JSON.stringify(this.values)
+        || JSON.stringify(unreadable) !== JSON.stringify(this.unreadableValues)) {
+        this.unreadableValues = await this.save(values, unreadable)
+        this.values = values
+      }
+      return result
+    })
   }
 
   getAll(): Record<string, string> {
     return { ...this.values }
   }
 
-  isSecureStorageAvailable(): boolean {
-    return this.encryption.isAvailable()
+  async isSecureStorageAvailable(): Promise<boolean> {
+    return await this.encryption.isAvailable()
   }
 
   getPythonEnvironment(): Record<string, string> {
@@ -182,30 +191,32 @@ export class ProviderCredentialStore {
     return environment
   }
 
-  captureTwitchCredentials(payload: unknown): number {
-    if (!isRecord(payload)) return 0
-    let changed = 0
-    for (const field of TWITCH_CREDENTIAL_FIELDS) {
-      const pathKey = `twitch.${field}`
-      const clearKey = `clear${field.charAt(0).toUpperCase()}${field.slice(1)}`
-      if (payload[clearKey] === true) {
-        if (pathKey in this.values) {
-          delete this.values[pathKey]
+  captureTwitchCredentials(payload: unknown): Promise<number> {
+    return this.update((values, unreadable) => {
+      if (!isRecord(payload)) return 0
+      let changed = 0
+      for (const field of TWITCH_CREDENTIAL_FIELDS) {
+        const pathKey = `twitch.${field}`
+        const clearKey = `clear${field.charAt(0).toUpperCase()}${field.slice(1)}`
+        if (payload[clearKey] === true) {
+          if (pathKey in values || pathKey in unreadable) {
+            delete values[pathKey]
+            delete unreadable[pathKey]
+            changed += 1
+          }
+          continue
+        }
+        const value = payload[field]
+        if (typeof value !== 'string') continue
+        const clean = value.trim()
+        if (!clean) continue
+        if (values[pathKey] !== clean) {
+          values[pathKey] = clean
           changed += 1
         }
-        continue
       }
-      const value = payload[field]
-      if (typeof value !== 'string') continue
-      const clean = value.trim()
-      if (!clean) continue
-      if (this.values[pathKey] !== clean) {
-        this.values[pathKey] = clean
-        changed += 1
-      }
-    }
-    if (changed) this.save()
-    return changed
+      return changed
+    })
   }
 
   getTwitchCredentials(): Record<string, string> {
@@ -216,191 +227,202 @@ export class ProviderCredentialStore {
     )
   }
 
-  getTwitchCredentialStatus(): { secureStorageAvailable: boolean; configured: Record<string, boolean>; subscriptionProvider: string } {
+  async getTwitchCredentialStatus(): Promise<{ secureStorageAvailable: boolean; configured: Record<string, boolean>; subscriptionProvider: string }> {
     const values = this.getTwitchCredentials()
     return {
-      secureStorageAvailable: this.isSecureStorageAvailable(),
+      secureStorageAvailable: await this.isSecureStorageAvailable(),
       configured: Object.fromEntries([...TWITCH_CREDENTIAL_FIELDS].map((field) => [field, Boolean(values[field])])),
       subscriptionProvider: values['subscriptionProvider'] || 'none',
     }
   }
 
-  captureConnectorCredentials(connectorId: string, payload: unknown): number {
-    const fields = CONNECTOR_CREDENTIALS[connectorId]
-    if (!fields || !isRecord(payload)) return 0
-    let changed = 0
-    for (const field of CONNECTOR_SECRET_FIELDS) {
-      if (!(field in fields)) continue
-      const pathKey = `connector.${connectorId}.${field}`
-      const clearKey = `clear${field.charAt(0).toUpperCase()}${field.slice(1)}`
-      if (payload[clearKey] === true) {
-        if (pathKey in this.values) {
-          delete this.values[pathKey]
-          changed += 1
-        }
-        continue
-      }
-      const value = payload[field]
-      if (typeof value !== 'string') continue
-      const clean = value.trim()
-      if (!clean) continue
-      if (this.values[pathKey] !== clean) {
-        this.values[pathKey] = clean
-        changed += 1
-      }
-    }
-    if (changed) this.save()
-    return changed
-  }
-
-  captureSettingsPayload(payload: unknown): number {
-    let changed = 0
-    visitSecretFields(payload, (fieldPath, value) => {
-      if (isNestedLlmProfileCredentialPath(fieldPath)) {
-        if (fieldPath in this.values) {
-          delete this.values[fieldPath]
-          changed += 1
-        }
-        return
-      }
-      if (value === SETTINGS_SECRET_MASK) return
-      const clean = value.trim()
-      if (clean) {
-        if (this.values[fieldPath] !== clean) {
-          this.values[fieldPath] = clean
-          changed += 1
-        }
-      }
-      // Empty values are partial-form placeholders. Only the explicit DELETE
-      // settings route removes a credential from the vault.
-    })
-    if (changed) this.save()
-    return changed
-  }
-
-  captureSettingValue(fieldPath: string, value: unknown): boolean {
-    if (isNestedLlmProfileCredentialPath(fieldPath)) return false
-    const fieldParts = fieldPath.split('.')
-    const fieldName = fieldParts[fieldParts.length - 1] ?? ''
-    if (!SECRET_FIELD_NAMES.has(fieldName) || typeof value !== 'string' || value === SETTINGS_SECRET_MASK) {
-      return false
-    }
-    const clean = value.trim()
-    if (clean) {
-      if (this.values[fieldPath] === clean) return false
-      this.values[fieldPath] = clean
-    } else {
-      // Empty values are intentionally ignored; use DELETE to clear a key.
-      return false
-    }
-    this.save()
-    return true
-  }
-
-  delete(fieldPath: string): boolean {
-    let changed = false
-    if (fieldPath in this.values) {
-      delete this.values[fieldPath]
-      changed = true
-    }
-    if (fieldPath === 'llm.api_key' && clearLegacyLlmProfileCredentials(this.values) > 0) {
-      changed = true
-    }
-    if (!changed) return false
-    this.save()
-    return true
-  }
-
-  migratePlaintextSettings(settingsPath: string): CredentialMigrationResult {
-    if (!fs.existsSync(settingsPath)) return { migrated: 0, scrubbed: false }
-    const payload = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as unknown
-    let migrated = 0
-    let scrubbed = false
-    visitSecretFields(payload, (fieldPath, value, owner, key) => {
-      if (isNestedLlmProfileCredentialPath(fieldPath)) {
-        if (fieldPath in this.values) {
-          delete this.values[fieldPath]
-          migrated += 1
-        }
-        owner[key] = ''
-        scrubbed = true
-        return
-      }
-      const clean = value.trim()
-      if (clean && clean !== SETTINGS_SECRET_MASK) {
-        if (this.values[fieldPath] !== clean) {
-          this.values[fieldPath] = clean
-          migrated += 1
-        }
-        owner[key] = ''
-        scrubbed = true
-      } else if (value === SETTINGS_SECRET_MASK) {
-        owner[key] = ''
-        scrubbed = true
-      }
-    })
-    if (migrated) this.save()
-    if (scrubbed) writeJsonAtomic(settingsPath, payload)
-    return { migrated, scrubbed }
-  }
-
-  migratePlaintextConnectorState(statePath: string): CredentialMigrationResult {
-    if (!fs.existsSync(statePath)) return { migrated: 0, scrubbed: false }
-    const payload = JSON.parse(fs.readFileSync(statePath, 'utf8')) as unknown
-    const connectors = isRecord(payload) && isRecord(payload['connectors']) ? payload['connectors'] : null
-    if (!connectors) return { migrated: 0, scrubbed: false }
-    let migrated = 0
-    let scrubbed = false
-    for (const [connectorId, rawConnector] of Object.entries(connectors)) {
-      if (!isRecord(rawConnector) || !CONNECTOR_CREDENTIALS[connectorId]) continue
-      for (const [field, rawValue] of Object.entries(rawConnector)) {
-        if (!CONNECTOR_PLAINTEXT_SECRET_FIELDS.has(field) || typeof rawValue !== 'string') continue
-        const value = rawValue
+  captureConnectorCredentials(connectorId: string, payload: unknown): Promise<number> {
+    return this.update((values, unreadable) => {
+      const fields = CONNECTOR_CREDENTIALS[connectorId]
+      if (!fields || !isRecord(payload)) return 0
+      let changed = 0
+      for (const field of CONNECTOR_SECRET_FIELDS) {
+        if (!(field in fields)) continue
         const pathKey = `connector.${connectorId}.${field}`
+        const clearKey = `clear${field.charAt(0).toUpperCase()}${field.slice(1)}`
+        if (payload[clearKey] === true) {
+          if (pathKey in values || pathKey in unreadable) {
+            delete values[pathKey]
+            delete unreadable[pathKey]
+            changed += 1
+          }
+          continue
+        }
+        const value = payload[field]
+        if (typeof value !== 'string') continue
         const clean = value.trim()
-        const mappedField = CONNECTOR_CREDENTIALS[connectorId][field]
-        if (mappedField && clean && clean !== SETTINGS_SECRET_MASK) {
-          if (this.values[pathKey] !== clean) {
-            this.values[pathKey] = clean
-            migrated += 1
+        if (!clean) continue
+        if (values[pathKey] !== clean) {
+          values[pathKey] = clean
+          changed += 1
+        }
+      }
+      return changed
+    })
+  }
+
+  captureSettingsPayload(payload: unknown): Promise<number> {
+    return this.update((values) => {
+      let changed = 0
+      visitSecretFields(payload, (fieldPath, value) => {
+        if (value === SETTINGS_SECRET_MASK) return
+        const clean = value.trim()
+        if (clean) {
+          if (values[fieldPath] !== clean) {
+            values[fieldPath] = clean
+            changed += 1
           }
         }
-        rawConnector[field] = ''
-        scrubbed = true
-      }
-    }
-    if (migrated) this.save()
-    if (scrubbed) writeJsonAtomic(statePath, payload)
-    return { migrated, scrubbed }
+        // Empty values are partial-form placeholders. Only the explicit DELETE
+        // settings route removes a credential from the vault.
+      })
+      return changed
+    })
   }
 
-  private load(): Record<string, string> {
+  captureSettingValue(fieldPath: string, value: unknown): Promise<boolean> {
+    return this.update((values) => {
+      const fieldParts = fieldPath.split('.')
+      const fieldName = fieldParts[fieldParts.length - 1] ?? ''
+      if (!SECRET_FIELD_NAMES.has(fieldName) || typeof value !== 'string' || value === SETTINGS_SECRET_MASK) {
+        return false
+      }
+      const clean = value.trim()
+      if (clean) {
+        if (values[fieldPath] === clean) return false
+        values[fieldPath] = clean
+      } else {
+        // Empty values are intentionally ignored; use DELETE to clear a key.
+        return false
+      }
+      return true
+    })
+  }
+
+  delete(fieldPath: string): Promise<boolean> {
+    return this.update((values, unreadable) => {
+      let changed = false
+      if (fieldPath in values || fieldPath in unreadable) {
+        delete values[fieldPath]
+        delete unreadable[fieldPath]
+        changed = true
+      }
+      return changed
+    })
+  }
+
+  migratePlaintextSettings(settingsPath: string): Promise<CredentialMigrationResult> {
+    return this.enqueue(async () => {
+      const values = { ...this.values }
+      const unreadable = { ...this.unreadableValues }
+      if (!fs.existsSync(settingsPath)) return { migrated: 0, scrubbed: false }
+      const payload = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as unknown
+      let migrated = 0
+      let scrubbed = false
+      visitSecretFields(payload, (fieldPath, value, owner, key) => {
+        const clean = value.trim()
+        if (clean && clean !== SETTINGS_SECRET_MASK) {
+          if (values[fieldPath] !== clean) {
+            values[fieldPath] = clean
+            migrated += 1
+          }
+          owner[key] = ''
+          scrubbed = true
+        } else if (value === SETTINGS_SECRET_MASK) {
+          owner[key] = ''
+          scrubbed = true
+        }
+      })
+      const llm = isRecord(payload) && isRecord(payload['llm']) ? payload['llm'] : null
+      const profileId = llm ? String(llm['profile_id'] || llm['provider'] || 'custom') : ''
+      const profilePath = `llm.profiles.${profileId}.api_key`
+      if (llm && !llm['profile_id'] && isNestedLlmProfileCredentialPath(profilePath) && !values[profilePath] && values['llm.api_key']) {
+        values[profilePath] = values['llm.api_key']
+        migrated += 1
+      }
+      if (migrated) {
+        this.unreadableValues = await this.save(values, unreadable)
+        this.values = values
+      }
+      if (scrubbed) writeJsonAtomic(settingsPath, payload)
+      return { migrated, scrubbed }
+    })
+  }
+
+  migratePlaintextConnectorState(statePath: string): Promise<CredentialMigrationResult> {
+    return this.enqueue(async () => {
+      const values = { ...this.values }
+      if (!fs.existsSync(statePath)) return { migrated: 0, scrubbed: false }
+      const payload = JSON.parse(fs.readFileSync(statePath, 'utf8')) as unknown
+      const connectors = isRecord(payload) && isRecord(payload['connectors']) ? payload['connectors'] : null
+      if (!connectors) return { migrated: 0, scrubbed: false }
+      let migrated = 0
+      let scrubbed = false
+      for (const [connectorId, rawConnector] of Object.entries(connectors)) {
+        if (!isRecord(rawConnector) || !CONNECTOR_CREDENTIALS[connectorId]) continue
+        for (const [field, rawValue] of Object.entries(rawConnector)) {
+          if (!CONNECTOR_PLAINTEXT_SECRET_FIELDS.has(field) || typeof rawValue !== 'string') continue
+          const value = rawValue
+          const pathKey = `connector.${connectorId}.${field}`
+          const clean = value.trim()
+          const mappedField = CONNECTOR_CREDENTIALS[connectorId][field]
+          if (mappedField && clean && clean !== SETTINGS_SECRET_MASK) {
+            if (values[pathKey] !== clean) {
+              values[pathKey] = clean
+              migrated += 1
+            }
+          }
+          rawConnector[field] = ''
+          scrubbed = true
+        }
+      }
+      if (migrated) {
+        this.unreadableValues = await this.save(values)
+        this.values = values
+      }
+      if (scrubbed) writeJsonAtomic(statePath, payload)
+      return { migrated, scrubbed }
+    })
+  }
+
+  private async load(): Promise<Record<string, string>> {
     if (!fs.existsSync(this.storagePath)) return {}
-    if (!this.encryption.isAvailable()) {
+    if (!await this.encryption.isAvailable()) {
       throw new Error('Operating-system credential encryption is unavailable')
     }
     const payload = JSON.parse(fs.readFileSync(this.storagePath, 'utf8')) as CredentialFile
     const result: Record<string, string> = {}
     for (const [fieldPath, encrypted] of Object.entries(payload.values || {})) {
       try {
-        result[fieldPath] = this.encryption.decrypt(Buffer.from(encrypted, 'base64'))
+        result[fieldPath] = await this.encryption.decrypt(Buffer.from(encrypted, 'base64'))
       } catch {
-        // Ignore a single damaged credential without exposing or discarding the rest.
+        // Preserve unreadable ciphertext when other credentials are updated.
+        this.unreadableValues[fieldPath] = encrypted
       }
+    }
+    if (Object.keys(result).length && Object.keys(this.unreadableValues).length === 0) {
+      this.unreadableValues = await this.save(result)
     }
     return result
   }
 
-  private save(): void {
-    if (!this.encryption.isAvailable()) {
+  private async save(
+    plaintext: Record<string, string>,
+    unreadable: Record<string, string> = this.unreadableValues,
+  ): Promise<Record<string, string>> {
+    if (!await this.encryption.isAvailable()) {
       throw new Error('Operating-system credential encryption is unavailable')
     }
-    const values = Object.fromEntries(
-      Object.entries(this.values).map(([fieldPath, value]) => [
-        fieldPath,
-        this.encryption.encrypt(value).toString('base64'),
-      ]),
-    )
+    const values = { ...unreadable }
+    for (const [fieldPath, value] of Object.entries(plaintext)) {
+      values[fieldPath] = (await this.encryption.encrypt(value)).toString('base64')
+    }
     writeJsonAtomic(this.storagePath, { version: 1, values } satisfies CredentialFile)
+    return Object.fromEntries(Object.entries(unreadable).filter(([fieldPath]) => !(fieldPath in plaintext)))
   }
 }

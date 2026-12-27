@@ -1,14 +1,14 @@
 <template>
   <PanelShell :title="t('governance.title')" tone="admin">
     <p v-if="deliveryNotice" role="status">{{ deliveryNotice }}</p>
-    <section v-if="deliveryRecoveryRows.length" aria-label="原投递恢复" style="overflow-wrap: anywhere">
+    <section v-if="deliveryRecoveryRows.length" :aria-label="t('governance.deliveryRecovery')" style="overflow-wrap: anywhere">
       <div v-for="row in deliveryRecoveryRows" :key="row.operationKey">
-        <p>{{ row.connectorId }} · {{ row.deliveryKey }} · {{ row.snapshot?.found ? connectorDeliveryStatusLabel(row.snapshot.status) : 'unknown：原投递状态未确认，禁止自动重发' }}</p>
-        <el-button size="small" plain :loading="queryingDeliveryKeys.has(row.operationKey)" @click="queryUnknownDelivery(row.connectorId, row.deliveryKey)">精确查询原投递</el-button>
-        <el-button v-if="row.snapshot?.delivery?.retryable && !uncertainDeliveries[row.operationKey]" size="small" plain :loading="retryingDeliveryKeys.has(row.deliveryKey)" @click="retryDeliveryItem(row.connectorId, row.deliveryKey)">手动重试原投递</el-button>
+        <p>{{ row.connectorId }} · {{ row.deliveryKey }} · {{ row.snapshot?.found ? connectorDeliveryStatusLabel(row.snapshot.status) : t('governance.deliveryUnknown') }}</p>
+        <el-button size="small" plain :loading="queryingDeliveryKeys.has(row.operationKey)" @click="queryUnknownDelivery(row.connectorId, row.deliveryKey)">{{ t('governance.deliveryQueryOriginal') }}</el-button>
+        <el-button v-if="row.snapshot?.delivery?.retryable && !uncertainDeliveries[row.operationKey]" size="small" plain :loading="retryingDeliveryKeys.has(row.deliveryKey)" @click="retryDeliveryItem(row.connectorId, row.deliveryKey)">{{ t('governance.deliveryRetryOriginal') }}</el-button>
         <template v-if="row.snapshot?.delivery?.resolvable">
-          <el-button size="small" plain :disabled="resolvingEventIds.has(row.eventId)" @click="resolveConnectorEventItem(row.connectorId, row.eventId, 'delivered', row.deliveryKey)">人工确认已投递</el-button>
-          <el-button size="small" plain :disabled="resolvingEventIds.has(row.eventId)" @click="resolveConnectorEventItem(row.connectorId, row.eventId, 'failed', row.deliveryKey)">人工确认失败</el-button>
+          <el-button size="small" plain :disabled="resolvingEventIds.has(row.eventId)" @click="resolveConnectorEventItem(row.connectorId, row.eventId, 'delivered', row.deliveryKey)">{{ t('governance.deliveryConfirmSent') }}</el-button>
+          <el-button size="small" plain :disabled="resolvingEventIds.has(row.eventId)" @click="resolveConnectorEventItem(row.connectorId, row.eventId, 'failed', row.deliveryKey)">{{ t('governance.deliveryConfirmFailed') }}</el-button>
         </template>
       </div>
     </section>
@@ -283,6 +283,7 @@
                   </div>
                   <div class="action-row">
                     <el-tag size="small" :type="plugin.loaded ? 'success' : plugin.error ? 'danger' : 'info'">{{ plugin.loaded ? t('governance.loaded') : plugin.error ? t('governance.loadError') : t('governance.notLoaded') }}</el-tag>
+                    <el-button size="small" plain :loading="togglingAgentPluginIds.has(plugin.id)" @click="reloadAgentPluginItem(plugin.id)">{{ t('governance.reloadPlugin') }}</el-button>
                     <el-switch
                       :model-value="plugin.enabled"
                       size="small"
@@ -520,7 +521,7 @@ const deliveryRecoveryRows = computed(() => [...new Set([...Object.keys(uncertai
   const snapshot = deliveryLookups.value[operationKey]
   return [{ operationKey, connectorId, deliveryKey: operationKey.slice(separator + 1), eventId: uncertainDeliveries[operationKey]?.eventId || snapshot?.delivery?.eventId || '', snapshot }]
 }))
-if (Object.keys(uncertainDeliveries).length) deliveryNotice.value = '存在尚未确认的原投递；查询原 event/delivery 或人工确认后再操作。'
+if (Object.keys(uncertainDeliveries).length) deliveryNotice.value = t('governance.deliveryUncertain')
 const persistUncertainDeliveries = () => {
   try { window.sessionStorage.setItem(uncertainDeliveryKey, JSON.stringify(uncertainDeliveries)) } catch { /* Keep the in-memory lock. */ }
 }
@@ -705,7 +706,7 @@ const lookupOriginalDelivery = async (connectorId: MessageConnectorId, deliveryK
   const snapshot = await systemClient.connectorDelivery(connectorId, deliveryKey)
   const operationKey = `${connectorId}:${deliveryKey}`
   const expectedEventId = eventId || uncertainDeliveries[operationKey]?.eventId
-  if (snapshot.delivery && expectedEventId && snapshot.delivery.eventId !== expectedEventId) throw new Error('原 delivery/event 身份不一致；保持未知')
+  if (snapshot.delivery && expectedEventId && snapshot.delivery.eventId !== expectedEventId) throw new Error(t('governance.deliveryIdentityMismatch'))
   deliveryLookups.value[operationKey] = snapshot
   const uncertain = uncertainDeliveries[operationKey]
   if (snapshot.delivery?.status === 'delivered' || (snapshot.delivery?.status === 'failed' && uncertain && snapshot.delivery.attemptCount > uncertain.attemptCount)) {
@@ -721,11 +722,11 @@ const queryUnknownDelivery = async (connectorId: MessageConnectorId, deliveryKey
   try {
     const result = await lookupOriginalDelivery(connectorId, deliveryKey)
     deliveryNotice.value = result.found
-      ? `原投递 ${deliveryKey}：${connectorDeliveryStatusLabel(result.status)}；查询没有执行投递。`
-      : `原投递 ${deliveryKey} 无保留记录，副作用仍为 unknown；禁止自动重发。`
+      ? t('governance.deliveryQueryResult', { key: deliveryKey, status: connectorDeliveryStatusLabel(result.status) })
+      : t('governance.deliveryNotFound', { key: deliveryKey })
   } catch (error) {
     delete deliveryLookups.value[operationKey]
-    deliveryNotice.value = `原投递查询失败，保持未知：${describeError(error)}`
+    deliveryNotice.value = t('governance.deliveryQueryFailed', { error: describeError(error) })
   } finally { removePending(queryingDeliveryKeys, operationKey) }
 }
 const refreshUnknownDeliveries = async () => {
@@ -754,12 +755,12 @@ const retryDeliveryItem = async (connectorId: MessageConnectorId, deliveryKey: s
     }
     const uncertain = uncertainDeliveries[operationKey]
     if (uncertain && (!delivery || delivery.eventId !== uncertain.eventId || delivery.status !== 'failed' || delivery.attemptCount <= uncertain.attemptCount)) {
-      deliveryNotice.value = `原投递 ${deliveryKey} 结果尚未确认；请查询原 event/delivery 或使用人工结果确认，禁止重复发送。`
+      deliveryNotice.value = t('governance.deliveryUnconfirmed', { key: deliveryKey })
       ElMessage.warning(deliveryNotice.value)
       return
     }
     if (!delivery?.eventId || !delivery.idempotencyKey || delivery.status !== 'failed' || !delivery.retryable) {
-      ElMessage.warning('投递状态尚未确认，或不允许重试；请刷新并核对原 event/delivery。')
+      ElMessage.warning(t('governance.deliveryRetryUnavailable'))
       return
     }
     if (!pageLifecycle.active.value) return
@@ -767,7 +768,7 @@ const retryDeliveryItem = async (connectorId: MessageConnectorId, deliveryKey: s
     persistUncertainDeliveries()
     const result = await systemClient.retryConnectorDelivery(connectorId, delivery.deliveryKey)
     if (result.delivery && (result.delivery.deliveryKey !== deliveryKey || result.delivery.eventId !== delivery.eventId)) {
-      deliveryNotice.value = '返回投递身份与原请求不一致；保持未知，请核对原 delivery。'
+      deliveryNotice.value = t('governance.deliveryResponseMismatch')
       ElMessage.warning(deliveryNotice.value)
       return
     }
@@ -778,10 +779,10 @@ const retryDeliveryItem = async (connectorId: MessageConnectorId, deliveryKey: s
         persistUncertainDeliveries()
         deliveryNotice.value = ''
       }
-      ElMessage.success(result.alreadySent ? t('governance.toast.alreadySent') : '已接受原投递重试；请核对最终投递状态。')
+      ElMessage.success(result.alreadySent ? t('governance.toast.alreadySent') : t('governance.deliveryRetryAccepted'))
     } else ElMessage.warning(t('governance.toast.redeliverFailed'))
   } catch (error) {
-    deliveryNotice.value = `投递结果未知，请查询原 delivery 后再操作：${describeError(error)}`
+    deliveryNotice.value = t('governance.deliveryOutcomeUnknown', { error: describeError(error) })
     ElMessage.warning(deliveryNotice.value)
   } finally {
     removePending(retryingDeliveryKeys, deliveryKey)
@@ -823,7 +824,7 @@ const resolveConnectorEventItem = async (
     }
     const result = await systemClient.resolveConnectorEvent(connectorId, eventId, outcome)
     if (result?.ok) {
-      if (!result.delivery || result.delivery.deliveryKey !== deliveryKey || result.delivery.eventId !== eventId || result.delivery.connectorId !== connectorId || result.delivery.status !== outcome) throw new Error('人工结论响应与原投递不一致；保持未知')
+      if (!result.delivery || result.delivery.deliveryKey !== deliveryKey || result.delivery.eventId !== eventId || result.delivery.connectorId !== connectorId || result.delivery.status !== outcome) throw new Error(t('governance.deliveryResolutionMismatch'))
       await lookupOriginalDelivery(connectorId, deliveryKey, eventId)
       delete uncertainDeliveries[`${connectorId}:${delivery.deliveryKey}`]
       persistUncertainDeliveries()
@@ -987,7 +988,21 @@ const toggleMcpItem = async (serverName: string, enabled: boolean) => {
 const toggleAgentPluginItem = async (pluginId: string, enabled: boolean) => {
   addPending(togglingAgentPluginIds, pluginId)
   try {
-    await toggleAgentPlugin(pluginId, enabled)
+    const result = await toggleAgentPlugin(pluginId, enabled)
+    if (result?.error) ElMessage.error(result.error)
+  } finally {
+    removePending(togglingAgentPluginIds, pluginId)
+  }
+}
+
+const reloadAgentPluginItem = async (pluginId: string) => {
+  addPending(togglingAgentPluginIds, pluginId)
+  try {
+    const result = await systemClient.reloadAgentPlugin(pluginId)
+    if (result.error) ElMessage.error(result.error)
+    await loadAgentPlugins()
+  } catch (error) {
+    ElMessage.error(describeError(error))
   } finally {
     removePending(togglingAgentPluginIds, pluginId)
   }
@@ -1051,7 +1066,7 @@ const loadConnectorConfig = async (connectorId: MessageConnectorId) => {
 const clearConnectorSecret = (connectorId: MessageConnectorId, field: 'botToken' | 'webhookSecret' | 'publicKey' | 'bridgeUrl' | 'bridgeProtocol' | 'bridgeToken') => {
   const draft = connectorDrafts[connectorId]
   connectorDraftEpochs.set(connectorId, (connectorDraftEpochs.get(connectorId) || 0) + 1)
-  credentialNotice.value = '凭据已从当前草稿清除；保存后才会更新宿主配置。'
+  credentialNotice.value = t('governance.credentialsDraftCleared')
   draft[field] = ''
   const clearFields = { botToken: 'clearBotToken', webhookSecret: 'clearWebhookSecret', publicKey: 'clearPublicKey', bridgeUrl: 'clearBridgeUrl', bridgeProtocol: 'clearBridgeProtocol', bridgeToken: 'clearBridgeToken' } as const
   draft[clearFields[field]] = true
@@ -1110,7 +1125,7 @@ const saveConnectorConfig = async (connectorId: MessageConnectorId) => {
       draft.clearBridgeToken = false
       connectorDraftBaselines.set(connectorId, JSON.stringify(draft))
       credentialNotice.value = ''
-    } else credentialNotice.value = '提交内容已保存；请求期间新增的输入或清除标记仍在草稿中，请再次保存。'
+    } else credentialNotice.value = t('governance.credentialsDraftChanged')
   } catch (error) {
     ElMessage.error(error instanceof Error ? describeError(error) : t('governance.toast.connectorSaveFailed'))
     removePending(savingConnectorIds, connectorId)
@@ -1213,7 +1228,7 @@ const syncBridgePolling = () => {
   stopBridgePolling()
   const pending = ['awaiting_scan', 'starting'].includes(qqBridge.value?.state || '')
   if (!pageLifecycle.active.value || !pending || bridgePollInFlight) return
-  if (bridgePollAttempts >= 60) { bridgePollingError.value = '扫码等待已达轮询上限；请手动刷新状态。'; return }
+  if (bridgePollAttempts >= 60) { bridgePollingError.value = t('governance.bridgePollLimit'); return }
   bridgePollTimer = setTimeout(async () => {
     bridgePollTimer = null
     if (!pageLifecycle.active.value) return
@@ -1298,6 +1313,8 @@ const saveAgentPluginConfig = async (pluginId: string) => {
   const result = await updateAgentPluginConfig(pluginId, config as Record<string, unknown>)
   if (result?.ok) {
     ElMessage.success(t('governance.toast.pluginConfigSaved'))
+  } else if (result?.error) {
+    ElMessage.error(result.error)
   }
 }
 

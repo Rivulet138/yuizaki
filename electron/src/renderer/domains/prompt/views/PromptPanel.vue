@@ -2,18 +2,17 @@
   <PanelShell :title="t('promptPanel.panel.title')" tone="companion">
     <div class="prompt-panel">
       <div v-if="contextSaveError" class="persona-save-error" role="alert">
-        <span>{{ contextSaveError }}</span
-        ><el-button
+        <span>{{ contextSaveError }}</span><el-button
           size="small"
           plain
           @click="workspaceStore.retryContextSave(activeWorkspace.id)"
-          >{{ copy("重试保存", "Retry save") }}</el-button
+          >{{ t("promptPanel.persona.retrySave") }}</el-button
         >
       </div>
       <nav
         class="persona-tabs"
         role="tablist"
-        :aria-label="copy('人格设定分区', 'Persona sections')"
+        :aria-label="t('promptPanel.persona.personaSections')"
       >
         <button
           v-for="view in views"
@@ -45,13 +44,13 @@
             id="companion-persona"
           >
             <summary>
-              {{ copy("桌宠人格补充", "Companion persona")
+              {{ t("promptPanel.persona.companionPersona")
               }}<span>{{ activeCompanion?.name || "—" }}</span>
             </summary>
             <header class="prompt-card-header">
               <div>
                 <h3>
-                  {{ copy("桌宠人格提示词", "Companion persona prompt") }}
+                  {{ t("promptPanel.persona.companionPrompt") }}
                 </h3>
                 <span>{{
                   activeCompanion?.name || t("promptPanel.companion.noProfile")
@@ -85,31 +84,20 @@
               :rows="4"
               resize="vertical"
               :disabled="!activeCompanion"
-              :aria-label="copy('桌宠人格提示词', 'Companion persona prompt')"
+              :aria-label="t('promptPanel.persona.companionPrompt')"
             />
             <el-button
               v-if="companionPromptDirty"
               size="small"
               plain
               @click="resetCompanionDraft"
-              >{{
-                copy(
-                  "放弃草稿，读取当前已保存内容",
-                  "Discard draft and use the current saved text",
-                )
-              }}</el-button
+              >{{ t("promptPanel.persona.discardSaved") }}</el-button
             >
             <p v-if="activeRuntimeApplication" role="status">
               {{
                 activeRuntimeApplication.status === "applied"
-                  ? copy(
-                      "已保存的提示词已完成运行时应用。",
-                      "Saved prompt applied to runtime.",
-                    )
-                  : copy(
-                      "提示词已保存，运行时应用尚未完成。",
-                      "Prompt saved; runtime application is incomplete.",
-                    )
+                  ? t("promptPanel.persona.runtimeApplied")
+                  : t("promptPanel.persona.runtimeIncomplete")
               }}
               <span v-if="activeRuntimeApplication.error">{{
                 activeRuntimeApplication.error
@@ -125,21 +113,11 @@
               :loading="applyingCompanionRuntime"
               :disabled="savingCompanionPrompt"
               @click="applySavedCompanionPrompt"
-              >{{
-                copy(
-                  "重试应用已保存的提示词",
-                  "Retry applying the saved prompt",
-                )
-              }}</el-button
+              >{{ t("promptPanel.persona.retryRuntime") }}</el-button
             >
             <details v-if="companionConflict" role="status">
               <summary>
-                {{
-                  copy(
-                    "远端角色提示词已更新，已保留未保存草稿；查看远端内容",
-                    "Remote persona changed; your draft is preserved. View remote text",
-                  )
-                }}
+                {{ t("promptPanel.persona.remotePersona") }}
               </summary>
               <pre>{{ activeCompanion?.persona_prompt }}</pre>
             </details>
@@ -154,7 +132,7 @@
           >
             <header class="prompt-card-header">
               <div>
-                <h3>{{ copy("工作区补充规则", "Workspace instructions") }}</h3>
+                <h3>{{ t("promptPanel.persona.workspaceInstructions") }}</h3>
                 <span>{{ activeWorkspace.name }}</span>
               </div>
               <el-button
@@ -171,40 +149,29 @@
               type="textarea"
               :rows="4"
               resize="vertical"
-              :aria-label="copy('工作区补充规则', 'Workspace instructions')"
+              :aria-label="t('promptPanel.persona.workspaceInstructions')"
             />
             <el-button
               v-if="workspacePromptDirty"
               size="small"
               plain
               @click="resetWorkspaceDraft"
-              >{{
-                copy(
-                  "放弃草稿，读取当前已保存内容",
-                  "Discard draft and use the current saved text",
-                )
-              }}</el-button
+              >{{ t("promptPanel.persona.discardSaved") }}</el-button
             >
             <details v-if="workspaceConflict" role="status">
               <summary>
-                {{
-                  copy(
-                    "远端提示词已更新，已保留未保存草稿；查看远端内容",
-                    "Remote prompt changed; your draft is preserved. View remote text",
-                  )
-                }}
+                {{ t("promptPanel.persona.remotePrompt") }}
               </summary>
               <pre>{{ activeWorkspace.system_prompt }}</pre>
             </details>
           </section>
-
         </div>
         <aside
           class="persona-inspector"
-          :aria-label="copy('设定概览', 'Configuration overview')"
+          :aria-label="t('promptPanel.persona.configurationOverview')"
         >
           <header>
-            <h3>{{ copy("设定概览", "Overview") }}</h3>
+            <h3>{{ t("promptPanel.persona.overview") }}</h3>
             <span>{{ modeLabel }}</span>
           </header>
           <dl>
@@ -213,18 +180,18 @@
               <dd :class="{ 'is-empty': !item.ok }">{{ item.value }}</dd>
             </div>
             <div>
-              <dt>{{ copy("世界书", "Lorebook") }}</dt>
+              <dt>{{ t("promptPanel.persona.lorebook") }}</dt>
               <dd>
                 {{
                   activeWorkspace.context.worldBook.enabled
                     ? enabledWorldEntries
-                    : copy("停用", "Disabled")
+                    : t("promptPanel.world.filterDisabled")
                 }}
               </dd>
             </div>
           </dl>
           <div v-if="greetingReference" class="greeting-reference">
-            <strong>{{ copy("开场白参考", "Greeting reference") }}</strong>
+            <strong>{{ t("promptPanel.persona.greetingReference") }}</strong>
             <p>{{ greetingReference }}</p>
           </div>
         </aside>
@@ -248,7 +215,7 @@ import {
 } from "vue";
 import { ElMessage } from "element-plus";
 import PanelShell from "@/shared/components/panel/PanelShell.vue";
-import { currentLocale, t } from "@/i18n";
+import { t } from "@/i18n";
 import { describeFailure } from "@/shared/errors/describe-error";
 import WorkspacePromptEditor from "@/shared/components/prompt/WorkspacePromptEditor.vue";
 import { useCompanionRuntimeBridge } from "@/app/composables/useCompanionRuntimeBridge";
@@ -274,9 +241,19 @@ onBeforeUnmount(() => {
 const workspaceSaves = reactive<Record<string, boolean>>({});
 const companionSaves = reactive<Record<string, boolean>>({});
 const runtimePending = reactive<Record<string, boolean>>({});
-const savingWorkspacePrompt = computed(() => Boolean(workspaceSaves[activeWorkspace.value.id]));
-const savingCompanionPrompt = computed(() => Boolean(companionSaves[activeCompanion.value?.id || ""]));
-const applyingCompanionRuntime = computed(() => Boolean(runtimePending[runtimeKey(activeWorkspace.value.id, activeCompanion.value?.id || "")]));
+const savingWorkspacePrompt = computed(() =>
+  Boolean(workspaceSaves[activeWorkspace.value.id]),
+);
+const savingCompanionPrompt = computed(() =>
+  Boolean(companionSaves[activeCompanion.value?.id || ""]),
+);
+const applyingCompanionRuntime = computed(() =>
+  Boolean(
+    runtimePending[
+      runtimeKey(activeWorkspace.value.id, activeCompanion.value?.id || "")
+    ],
+  ),
+);
 const activeView = ref<"role" | "world" | "behavior">("role");
 interface RuntimeApplication {
   prompt: string;
@@ -288,8 +265,6 @@ const runtimeKey = (workspaceId: string, companionId: string) =>
   JSON.stringify([workspaceId, companionId]);
 const activeWorkspace = computed(() => workspaceStore.activeWorkspace);
 const activeCompanion = computed(() => companionStore.activeCompanion);
-const copy = (zh: string, en: string) =>
-  currentLocale.value === "zh-CN" ? zh : en;
 const syncDraft = (
   drafts: Record<string, PromptDraft>,
   id: string | undefined,
@@ -408,12 +383,7 @@ const applySavedCompanionPrompt = async () => {
   const key = runtimeKey(workspaceId, companion.id);
   const application = runtimeApplications[key];
   if (!application || application.prompt !== (companion.persona_prompt || "")) {
-    ElMessage.warning(
-      copy(
-        "已保存的提示词发生变化，请刷新后重新核对。",
-        "The saved prompt changed. Refresh and check it again.",
-      ),
-    );
+    ElMessage.warning(t("promptPanel.persona.savedChanged"));
     return;
   }
   runtimePending[key] = true;
@@ -425,32 +395,24 @@ const applySavedCompanionPrompt = async () => {
       application.prompt !== (activeCompanion.value.persona_prompt || "")
     ) {
       application.status = "pending";
-      application.error = copy(
-        "应用期间角色、工作区或已保存内容发生变化，请重新核对。",
-        "Selection or saved content changed while applying. Check it again.",
-      );
+      application.error = t("promptPanel.persona.selectionChanged");
       return;
     }
     application.status = "applied";
     application.error = undefined;
-    ElMessage.success(
-      copy(
-        "已保存的角色提示词已应用到当前运行时。",
-        "Saved persona prompt applied to the current runtime.",
-      ),
-    );
+    ElMessage.success(t("promptPanel.persona.personaApplied"));
   } catch (error) {
     application.status = "failed";
     application.error = describeFailure(
       error,
-      copy("运行时应用失败，请重试。", "Runtime application failed. Retry."),
+      t("promptPanel.persona.runtimeFailed"),
     );
     if (
       companion.id === activeCompanion.value?.id &&
       workspaceId === activeWorkspace.value.id
     )
       ElMessage.warning(
-        copy("角色提示词已保存；", "Persona saved; ") + application.error,
+        t("promptPanel.persona.personaSavedPrefix") + application.error,
       );
   } finally {
     runtimePending[key] = false;
@@ -491,13 +453,7 @@ const saveCompanionPersonaPrompt = async () => {
       workspaceId === activeWorkspace.value.id
     )
       await applySavedCompanionPrompt();
-    else
-      ElMessage.info(
-        copy(
-          "角色提示词已保存；当前角色已切换，尚未应用运行时。",
-          "Persona saved; selection changed, runtime has not been applied.",
-        ),
-      );
+    else ElMessage.info(t("promptPanel.persona.personaSavedChanged"));
   } finally {
     companionSaves[id] = false;
   }
@@ -506,9 +462,9 @@ const saveCompanionPersonaPrompt = async () => {
 const views = computed(
   () =>
     [
-      { id: "role", label: copy("角色档案", "Character") },
-      { id: "world", label: copy("世界书", "Lorebook") },
-      { id: "behavior", label: copy("行为规则", "Behavior") },
+      { id: "role", label: t("promptPanel.persona.character") },
+      { id: "world", label: t("promptPanel.persona.lorebook") },
+      { id: "behavior", label: t("promptPanel.persona.behavior") },
     ] as const,
 );
 const onViewKeydown = (event: KeyboardEvent, id: string) => {
@@ -542,55 +498,57 @@ const enabledWorldEntries = computed(
     ).length,
 );
 const roleFields = computed(() => [
-  { label: copy("角色名称", "Name"), value: roleCard.value.name, limit: 240 },
   {
-    label: copy("身份与背景", "Identity and background"),
+    label: t("promptPanel.persona.name"),
+    value: roleCard.value.name,
+    limit: 240,
+  },
+  {
+    label: t("promptPanel.persona.identity"),
     value: roleCard.value.description || "",
     limit: 1600,
   },
   {
-    label: copy("性格与价值观", "Personality and values"),
+    label: t("promptPanel.persona.personality"),
     value: roleCard.value.personality,
     limit: 1600,
   },
   {
-    label: copy("关系与情境", "Relationship and scenario"),
+    label: t("promptPanel.persona.scenario"),
     value: roleCard.value.scenario,
     limit: 1600,
   },
   {
-    label: copy("表达与行为边界", "Voice and behavior"),
+    label: t("promptPanel.persona.voice"),
     value: roleCard.value.instructions,
     limit: 1600,
   },
   {
-    label: copy("对话示例", "Example dialogue"),
+    label: t("promptPanel.persona.examples"),
     value: roleCard.value.exampleDialogue || "",
     limit: 1600,
   },
   {
-    label: copy("开场白参考", "Greeting reference"),
+    label: t("promptPanel.persona.greetingReference"),
     value: roleCard.value.firstMessage,
     limit: 500,
   },
 ]);
 const characterChecks = computed(() => [
   {
-    label: copy("角色卡", "Character card"),
+    label: t("promptPanel.persona.characterCard"),
     value: roleCard.value.enabled
-      ? copy("启用", "Enabled")
-      : copy("停用", "Disabled"),
+      ? t("promptPanel.world.filterEnabled")
+      : t("promptPanel.world.filterDisabled"),
     ok: roleCard.value.enabled,
   },
-  ...roleFields.value
-    .slice(0, 6)
-    .map((field) => ({
-      label: field.label,
-      value: field.value.trim()
-        ? `${field.value.length}`
-        : copy("未填写", "Empty"),
-      ok: Boolean(field.value.trim()),
-    })),
+  ...roleFields.value.slice(0, 6).map((field) => ({
+    label: field.label,
+    value: field.value.trim()
+      ? `${field.value.length}`
+      : t("promptPanel.persona.empty"),
+    ok: Boolean(field.value.trim()),
+  })),
 ]);
 onMounted(() => {
   if (!companionStore.companions.length) {

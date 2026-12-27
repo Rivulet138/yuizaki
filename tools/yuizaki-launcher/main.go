@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -32,9 +33,7 @@ const (
 	defaultControlPort  = "38945"
 	defaultRendererPort = "5173"
 	defaultMCPPort      = "7777"
-	// MCP is an optional capability. Keep the core text-chat startup path
-	// independent from the Node service and let users opt in explicitly.
-	defaultMCPEnabled = false
+	defaultMCPEnabled   = false
 )
 
 type launcherConfig struct {
@@ -106,9 +105,10 @@ type serviceProcess struct {
 }
 
 type logHub struct {
-	mu    sync.Mutex
-	file  *os.File
-	files map[string]*os.File
+	mu      sync.Mutex
+	file    *os.File
+	fileErr bool
+	repeats map[string]*repeatedLog
 }
 
 type electronBuildState struct {
@@ -262,12 +262,12 @@ func main() {
 	runner := &commandRunner{cfg: cfg}
 	go func() {
 		<-ctx.Done()
-		cfg.logger.Log("launcher", "shutdown requested; stopping supervised services")
+		cfg.logger.Log("launcher", "正在关闭服务")
 		runner.StopAll()
 	}()
 
 	if err := runner.Run(ctx); err != nil {
-		cfg.logger.Log("launcher", "startup failed: "+err.Error())
+		cfg.logger.Log("launcher", "启动失败 · "+err.Error())
 		runner.StopAll()
 		os.Exit(1)
 	}
@@ -282,7 +282,6 @@ func newConfig() (*launcherConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-
 	env := envMap()
 	loadDotEnv(filepath.Join(rootDir, "python", ".env"), env)
 	stateDir := launcherStateDir(rootDir)
@@ -292,7 +291,7 @@ func newConfig() (*launcherConfig, error) {
 		electronDir:       filepath.Join(rootDir, "electron"),
 		nodeMCPDir:        filepath.Join(rootDir, "node-mcp"),
 		scriptsDir:        filepath.Join(rootDir, "scripts"),
-		logDir:            filepath.Join(rootDir, "logs", "dev"),
+		logDir:            launcherLogDir(rootDir),
 		stateDir:          stateDir,
 		statePath:         filepath.Join(stateDir, "supervisor.json"),
 		withMCP:           mcpEnabled(env),
@@ -346,12 +345,17 @@ func newConfig() (*launcherConfig, error) {
 		cfg.browserOnly = false
 	}
 
-	if err := os.MkdirAll(cfg.logDir, 0o755); err != nil {
-		return nil, err
-	}
 	logger, err := newLogHub(cfg.logDir)
 	if err != nil {
-		return nil, err
+		cfg.logDir = fallbackLauncherLogDir(rootDir)
+		logger, err = newLogHub(cfg.logDir)
+		if err == nil {
+			fmt.Fprintf(os.Stderr, "[日志] 已切换至可写目录 %s\n", cfg.logDir)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[launcher] log file unavailable, continuing with terminal output: %v\n", err)
+		logger = &logHub{}
 	}
 	cfg.logger = logger
 
@@ -432,9 +436,7 @@ func newConfig() (*launcherConfig, error) {
 
 func (r *commandRunner) Run(ctx context.Context) error {
 	cfg := r.cfg
-	cfg.logger.Log("launcher", "Yuizaki supervised startup initialized")
-	cfg.logger.Log("launcher", "Project root: "+cfg.rootDir)
-	cfg.logger.Log("launcher", fmt.Sprintf("Mode: devRenderer=%t withMCP=%t", cfg.devRenderer, cfg.withMCP))
+	cfg.logger.Log("launcher", "正在启动 Yuizaki")
 
 	if err := r.ensureFirstRun(ctx); err != nil {
 		return err
@@ -443,7 +445,7 @@ func (r *commandRunner) Run(ctx context.Context) error {
 		return err
 	}
 	if cfg.checkOnly {
-		cfg.logger.Log("launcher", "preflight check passed")
+		cfg.logger.Log("launcher", "启动预检查通过")
 		return nil
 	}
 	if err := r.selectControlAndRendererPorts(ctx); err != nil {
@@ -457,31 +459,10 @@ func (r *commandRunner) Run(ctx context.Context) error {
 		if err := r.ensureQdrant(ctx); err != nil {
 			return err
 		}
-	} else {
-		cfg.logger.Log("launcher", "Qdrant Docker check skipped")
 	}
 	backendAlreadyRunning, err := r.selectAndCheckBackend(ctx)
 	if err != nil {
 		return err
-	}
-	if !backendAlreadyRunning {
-		r.checkDatabaseMigrations(ctx)
-		if err := r.startBackend(ctx); err != nil {
-			return err
-		}
-		if err := r.waitHTTP(ctx, "backend", cfg.backendURL+"/api/ping", nil, 120*time.Second); err != nil {
-			return err
-		}
-	} else {
-		cfg.logger.Log("launcher", "Reusing existing backend on "+cfg.backendURL)
-	}
-	if cfg.withMCP {
-		if err := r.ensureMCP(ctx); err != nil {
-			// MCP is an extension capability. Preserve the core chat/runtime
-			// startup when its optional process or dependencies are unavailable.
-			cfg.logger.Log("mcp", "optional MCP startup failed; continuing without MCP: "+err.Error())
-			cfg.withMCP = false
-		}
 	}
 	if cfg.devRenderer {
 		if err := r.ensureRenderer(ctx); err != nil {
@@ -494,6 +475,23 @@ func (r *commandRunner) Run(ctx context.Context) error {
 	if err := r.waitHTTP(ctx, "control", cfg.controlURL+"/api/health", nil, 240*time.Second); err != nil {
 		return err
 	}
+	if cfg.withMCP {
+		if err := r.ensureMCP(ctx); err != nil {
+			cfg.logger.Log("mcp", "MCP 启动失败 · "+err.Error())
+			cfg.withMCP = false
+		}
+	}
+	if !backendAlreadyRunning {
+		r.checkDatabaseMigrations(ctx)
+		if err := r.startBackend(ctx); err != nil {
+			return err
+		}
+		if err := r.waitHTTP(ctx, "backend", cfg.backendURL+"/api/ping", nil, 120*time.Second); err != nil {
+			return err
+		}
+	} else {
+		cfg.logger.Log("launcher", "已连接现有后端 "+cfg.backendURL)
+	}
 	if err := r.verifyControlBackend(ctx); err != nil {
 		return err
 	}
@@ -504,7 +502,7 @@ func (r *commandRunner) Run(ctx context.Context) error {
 	}
 	if !cfg.noShowPet && !cfg.browserOnly {
 		if err := r.ensurePetVisible(ctx); err != nil {
-			cfg.logger.Log("launcher", "pet restore warning: "+err.Error())
+			cfg.logger.Log("launcher", "桌宠恢复失败 · "+err.Error())
 		}
 		if cfg.smoke {
 			if err := r.waitPetReady(ctx, 30*time.Second); err != nil {
@@ -517,13 +515,7 @@ func (r *commandRunner) Run(ctx context.Context) error {
 	}
 	r.persistState()
 
-	cfg.logger.Log("launcher", "============================================")
-	cfg.logger.Log("launcher", "Yuizaki supervised launch completed")
-	cfg.logger.Log("launcher", "Backend  : "+cfg.backendURL)
-	cfg.logger.Log("launcher", "Renderer : "+cfg.rendererURL)
-	cfg.logger.Log("launcher", "Control  : "+cfg.controlURL+"/")
-	cfg.logger.Log("launcher", "Logs     : "+cfg.logDir)
-	cfg.logger.Log("launcher", "Press Ctrl+C to stop supervised services.")
+	cfg.logger.Log("launcher", "已启动 "+cfg.rendererURL+"（Ctrl+C 退出）")
 
 	return r.monitor(ctx)
 }
@@ -535,7 +527,7 @@ func (r *commandRunner) ensureFirstRun(ctx context.Context) error {
 		if err := copyFile(templatePath, envPath); err != nil {
 			return fmt.Errorf("create first-run configuration: %w", err)
 		}
-		r.cfg.logger.Log("setup", "Created python/.env from .env.example")
+		r.cfg.logger.Log("setup", "已创建 Python 配置")
 		if isInteractiveTerminal() {
 			if err := runSetupWizardForRoot(r.cfg.rootDir); err != nil {
 				return err
@@ -543,98 +535,14 @@ func (r *commandRunner) ensureFirstRun(ctx context.Context) error {
 		}
 	}
 	loadDotEnv(envPath, r.cfg.env)
-	if r.cfg.autoInstall && !r.cfg.checkOnly && !runtimeDependenciesReady(r.cfg) {
-		profile := "core"
-		if strings.EqualFold(strings.TrimSpace(r.cfg.env["YUIZAKI_INSTALL_PROFILE"]), "full") {
-			profile = "full"
-		}
-		r.cfg.logger.Log("setup", "Runtime dependencies are incomplete; installing profile "+profile)
-		return r.installRuntime(ctx, profile)
-	}
-	return nil
-}
-
-func (r *commandRunner) installRuntime(ctx context.Context, profile string) error {
-	if profile != "core" && profile != "full" {
-		return fmt.Errorf("unsupported install profile %q", profile)
-	}
-	if _, err := exec.LookPath(nodeExecutable()); err != nil {
-		return fmt.Errorf("Node.js is required: %w", err)
-	}
-	npm := "npm"
-	if runtime.GOOS == "windows" {
-		npm = "npm.cmd"
-	}
-	if _, err := exec.LookPath(npm); err != nil {
-		return fmt.Errorf("npm is required: %w", err)
-	}
-	if err := r.runLogged(ctx, "install-electron", r.cfg.electronDir, npm, "ci"); err != nil {
+	profile := pythonInstallProfile(r.cfg)
+	if _, err := existingPythonRuntime(ctx, r.cfg.pythonDir, profile); err != nil {
 		return err
 	}
-	if err := r.runLogged(ctx, "install-electron-runtime", r.cfg.electronDir, npm, "run", "install:runtime"); err != nil {
+	if err := r.ensureNodeRuntime(ctx); err != nil {
 		return err
 	}
-	if r.cfg.withMCP {
-		if err := r.runLogged(ctx, "install-mcp", r.cfg.nodeMCPDir, npm, "ci"); err != nil {
-			return err
-		}
-	} else {
-		r.cfg.logger.Log("setup", "MCP disabled; skipping Node MCP dependency installation")
-	}
-
-	pythonCommand, pythonArgs := pythonBootstrapCommand()
-	if _, err := exec.LookPath(pythonCommand); err != nil {
-		return fmt.Errorf("Python is required: %w", err)
-	}
-	venvPath := filepath.Join(r.cfg.pythonDir, ".venv")
-	pythonExe := pythonExecutable(r.cfg.pythonDir)
-	if _, err := os.Stat(pythonExe); os.IsNotExist(err) {
-		args := append(append([]string{}, pythonArgs...), "-m", "venv", venvPath)
-		if err := r.runLogged(ctx, "install-python-venv", r.cfg.pythonDir, pythonCommand, args...); err != nil {
-			return err
-		}
-	}
-	lockName := "requirements-core-lock-linux.txt"
-	if runtime.GOOS == "windows" {
-		lockName = "requirements-core-lock-windows.txt"
-	}
-	if profile == "full" {
-		lockName = strings.Replace(lockName, "core-", "", 1)
-	}
-	lockPath := filepath.Join(r.cfg.pythonDir, lockName)
-	if err := r.runLogged(ctx, "install-python", r.cfg.pythonDir, pythonExe, "-m", "pip", "install", "--upgrade", "pip"); err != nil {
-		return err
-	}
-	if err := r.runLogged(ctx, "install-python-lock", r.cfg.pythonDir, pythonExe, "-m", "pip", "install", "-r", lockPath); err != nil {
-		return err
-	}
-	if err := r.runLogged(ctx, "install-python-check", r.cfg.pythonDir, pythonExe, "-m", "pip", "check"); err != nil {
-		return err
-	}
-	if err := r.runLogged(ctx, "install-python-lock-check", r.cfg.pythonDir, pythonExe, "scripts/check_installed_lock.py", "--lock", lockName); err != nil {
-		return err
-	}
-	envPath := filepath.Join(r.cfg.pythonDir, ".env")
-	if _, err := os.Stat(envPath); os.IsNotExist(err) {
-		if err := copyFile(filepath.Join(r.cfg.pythonDir, ".env.example"), envPath); err != nil {
-			return err
-		}
-		r.cfg.logger.Log("setup", "Created python/.env from .env.example")
-	}
-	return nil
-}
-
-func pythonBootstrapCommand() (string, []string) {
-	if runtime.GOOS == "windows" {
-		if _, err := exec.LookPath("py"); err == nil {
-			return "py", []string{"-3"}
-		}
-		return "python", nil
-	}
-	if _, err := exec.LookPath("python3"); err == nil {
-		return "python3", nil
-	}
-	return "python", nil
+	return r.syncRuntimeDependencies(ctx, profile)
 }
 
 func runtimeDependenciesReady(cfg *launcherConfig) bool {
@@ -692,7 +600,29 @@ func (r *commandRunner) preflight(ctx context.Context) error {
 	if !runtimeDependenciesReady(r.cfg) {
 		return fmt.Errorf("runtime dependencies are incomplete; rerun without --check to install them")
 	}
-	r.cfg.logger.Log("preflight", "runtime and project checks passed")
+	if _, err := existingPythonRuntime(ctx, r.cfg.pythonDir, pythonInstallProfile(r.cfg)); err != nil {
+		return err
+	}
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	python := exec.CommandContext(checkCtx, pythonExecutable(r.cfg.pythonDir), "-c", "import uvicorn, fastapi")
+	python.Dir = r.cfg.pythonDir
+	if output, err := python.CombinedOutput(); err != nil {
+		return fmt.Errorf("Python runtime check failed; run setup to repair dependencies: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return r.checkElectronRuntime(ctx)
+}
+
+func (r *commandRunner) checkElectronRuntime(ctx context.Context) error {
+	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	electron := exec.CommandContext(checkCtx, nodeExecutable(), "-e", "const fs = require('fs'); const path = require('path'); const binary = require('electron'); if (typeof binary !== 'string' || !fs.existsSync(binary) || fs.readFileSync(path.join(path.dirname(require.resolve('electron')), 'dist', 'version'), 'utf8').trim().replace(/^v/, '') !== require('electron/package.json').version) throw new Error('Electron binary is missing or outdated')")
+	electron.Dir = r.cfg.electronDir
+	electron.Env = r.cfg.envList()
+	configureChildProcess(electron)
+	if output, err := electron.CombinedOutput(); err != nil {
+		return fmt.Errorf("Electron runtime check failed; run setup to repair dependencies: %w: %s", err, strings.TrimSpace(string(output)))
+	}
 	return nil
 }
 
@@ -705,7 +635,6 @@ func (r *commandRunner) selectControlAndRendererPorts(ctx context.Context) error
 		return fmt.Errorf("control ports are occupied; preferred=%s", r.cfg.controlPort)
 	}
 	r.cfg.controlPort = controlPort
-	r.cfg.logger.Log("launcher", fmt.Sprintf("Control port selected: %s (%s)", controlPort, status))
 	if r.cfg.devRenderer {
 		rendererPort, rendererStatus, err := r.selectPort(ctx, "renderer", r.cfg.rendererPort, r.cfg.renderFallbacks)
 		if err != nil {
@@ -715,7 +644,6 @@ func (r *commandRunner) selectControlAndRendererPorts(ctx context.Context) error
 			return fmt.Errorf("renderer ports are occupied; preferred=%s", r.cfg.rendererPort)
 		}
 		r.cfg.rendererPort = rendererPort
-		r.cfg.logger.Log("launcher", fmt.Sprintf("Renderer port selected: %s (%s)", rendererPort, rendererStatus))
 	}
 	r.cfg.refreshURLs()
 	return nil
@@ -735,7 +663,6 @@ func (r *commandRunner) selectAndCheckBackend(ctx context.Context) (bool, error)
 			if r.backendIdentityMatches(ctx, url) {
 				r.cfg.serverPort = port
 				r.cfg.refreshURLs()
-				r.cfg.logger.Log("launcher", fmt.Sprintf("Backend port selected: %s (reused matching identity)", port))
 				return true, nil
 			}
 			r.cfg.logger.Log("launcher", fmt.Sprintf("Backend port %s is occupied by an unowned or stale instance; skipping", port))
@@ -746,7 +673,6 @@ func (r *commandRunner) selectAndCheckBackend(ctx context.Context) (bool, error)
 			_ = listener.Close()
 			r.cfg.serverPort = port
 			r.cfg.refreshURLs()
-			r.cfg.logger.Log("launcher", fmt.Sprintf("Backend port selected: %s (available)", port))
 			return false, nil
 		}
 	}
@@ -823,7 +749,6 @@ func (r *commandRunner) buildElectron(ctx context.Context) error {
 		filepath.Join(r.cfg.electronDir, "vite.config.mts"),
 	}
 	if buildIsCurrent(outputPath, statePath, inputs, outputs) {
-		r.cfg.logger.Log("build", "Electron build is current; skipping frontend and TypeScript compilation")
 		return nil
 	}
 
@@ -831,17 +756,19 @@ func (r *commandRunner) buildElectron(ctx context.Context) error {
 	if !r.cfg.devRenderer {
 		script = "build"
 	}
+	r.cfg.logger.Log("build", "正在更新应用")
 	if err := r.runNpm(ctx, "build", script); err != nil {
 		return err
 	}
+	r.cfg.logger.Log("build", "应用更新完成")
 	inputFingerprint, inputErr := buildFingerprint(inputs)
 	outputFingerprint, outputErr := buildFingerprint(outputs)
 	if inputErr == nil && outputErr == nil {
 		if err := writeBuildState(statePath, inputFingerprint, outputFingerprint); err != nil {
-			r.cfg.logger.Log("build", "build-state warning: "+err.Error())
+			r.cfg.logger.Log("build", "构建状态保存失败 · "+err.Error())
 		}
 	} else {
-		r.cfg.logger.Log("build", "build-state warning: unable to fingerprint build inputs or outputs")
+		r.cfg.logger.Log("build", "构建状态保存失败 · unable to fingerprint build inputs or outputs")
 	}
 	return nil
 }
@@ -960,7 +887,6 @@ func (r *commandRunner) prepareModelCaches() {
 	r.cfg.env["SENTENCE_TRANSFORMERS_HOME"] = cacheDirs[0]
 	r.cfg.env["MODELSCOPE_CACHE"] = cacheDirs[1]
 	r.cfg.env["GENIE_DATA_DIR"] = cacheDirs[2]
-	r.cfg.logger.Log("launcher", "Model cache directories prepared")
 }
 
 func (r *commandRunner) ensureQdrant(ctx context.Context) error {
@@ -988,7 +914,7 @@ func (r *commandRunner) startBackend(ctx context.Context) error {
 
 func (r *commandRunner) ensureMCP(ctx context.Context) error {
 	if r.httpOK(ctx, r.cfg.mcpURL+"/health", nil, 3*time.Second) {
-		r.cfg.logger.Log("mcp", "Reusing existing MCP service: "+r.cfg.mcpURL)
+		r.cfg.logger.Log("mcp", "已连接现有 MCP 服务 "+r.cfg.mcpURL)
 		return nil
 	}
 	if err := r.startService(ctx, "mcp", r.cfg.nodeMCPDir, nodeExecutable(), "server.mjs"); err != nil {
@@ -999,7 +925,7 @@ func (r *commandRunner) ensureMCP(ctx context.Context) error {
 
 func (r *commandRunner) ensureRenderer(ctx context.Context) error {
 	if r.httpOK(ctx, r.cfg.rendererURL, nil, 2*time.Second) {
-		r.cfg.logger.Log("renderer", "Reusing existing renderer: "+r.cfg.rendererURL)
+		r.cfg.logger.Log("renderer", "已连接现有界面 "+r.cfg.rendererURL)
 		return nil
 	}
 	if err := r.startService(ctx, "renderer", r.cfg.electronDir, nodeExecutable(), filepath.Join(r.cfg.electronDir, "node_modules", "vite", "bin", "vite.js"), "--host", "127.0.0.1", "--port", r.cfg.rendererPort); err != nil {
@@ -1035,9 +961,63 @@ func (r *commandRunner) smoke(ctx context.Context) error {
 	headers := r.authHeaders()
 	paths := []string{"/api/ping", "/health", "/api/readiness", "/api/companions", "/api/pet/state", "/api/pet/catalog"}
 	for _, path := range paths {
+		if path == "/api/readiness" {
+			if err := r.checkReadiness(ctx, r.cfg.controlURL+path, headers); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := r.waitHTTP(ctx, "smoke", r.cfg.controlURL+path, headers, 30*time.Second); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (r *commandRunner) checkReadiness(ctx context.Context, url string, headers map[string]string) error {
+	requestCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	for key, value := range headers {
+		req.Header.Set(key, value)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("readiness request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("readiness request returned HTTP %d", resp.StatusCode)
+	}
+	var result struct {
+		Ready  *bool `json:"ready"`
+		Checks map[string]struct {
+			OK       bool   `json:"ok"`
+			Required bool   `json:"required"`
+			Message  string `json:"message"`
+		} `json:"checks"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return fmt.Errorf("invalid readiness response: %w", err)
+	}
+	if result.Ready == nil {
+		return errors.New("invalid readiness response: ready is missing")
+	}
+	if !*result.Ready {
+		var failed []string
+		for name, check := range result.Checks {
+			if check.Required && !check.OK {
+				failed = append(failed, fmt.Sprintf("%s: %s", name, check.Message))
+			}
+		}
+		sort.Strings(failed)
+		if len(failed) == 0 {
+			return errors.New("required capabilities are not ready")
+		}
+		return fmt.Errorf("required capabilities are not ready: %s", strings.Join(failed, "; "))
 	}
 	return nil
 }
@@ -1048,7 +1028,6 @@ func (r *commandRunner) waitPetReady(ctx context.Context, timeout time.Duration)
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		if r.petReady(ctx, url, headers, 5*time.Second) {
-			r.cfg.logger.Log("smoke", "desktop pet renderer is ready")
 			return nil
 		}
 		select {
@@ -1100,13 +1079,12 @@ func (r *commandRunner) ensurePetVisible(ctx context.Context) error {
 			return err
 		}
 	}
-	r.cfg.logger.Log("launcher", "Desktop pet layer restore commands sent")
 	return nil
 }
 
 func (r *commandRunner) openPanel() {
 	if err := openURL(r.cfg.panelOpenURL); err != nil {
-		r.cfg.logger.Log("launcher", "failed to open panel: "+err.Error())
+		r.cfg.logger.Log("launcher", "打开面板失败 · "+err.Error())
 	}
 }
 
@@ -1119,9 +1097,9 @@ func (r *commandRunner) monitor(ctx context.Context) error {
 		go func(service *serviceProcess) {
 			err := <-service.done
 			if err != nil {
-				r.cfg.logger.Log(service.name, "process exited: "+err.Error())
+				r.cfg.logger.Log(service.name, "进程退出 · "+err.Error())
 			} else {
-				r.cfg.logger.Log(service.name, "process exited")
+				r.cfg.logger.Log(service.name, "进程已退出")
 			}
 			done <- service.name
 		}(svc)
@@ -1132,7 +1110,7 @@ func (r *commandRunner) monitor(ctx context.Context) error {
 			return nil
 		case name := <-done:
 			if name == "electron" || name == "backend" || name == "renderer" {
-				r.cfg.logger.Log("launcher", name+" stopped; shutting down supervised session")
+				r.cfg.logger.Log("launcher", name+" 已停止，正在关闭服务")
 				r.StopAll()
 				return nil
 			}
@@ -1161,7 +1139,7 @@ func (r *commandRunner) startService(ctx context.Context, name, workdir, exe str
 	r.mu.Lock()
 	r.services = append(r.services, svc)
 	r.mu.Unlock()
-	r.cfg.logger.Log(name, fmt.Sprintf("started pid=%d", cmd.Process.Pid))
+	r.cfg.logger.Log(name, "已启动")
 	r.persistState()
 	go r.stream(name, stdout)
 	go r.stream(name, stderr)
@@ -1176,20 +1154,11 @@ func (r *commandRunner) runLogged(ctx context.Context, name, workdir, exe string
 	cmd.Dir = workdir
 	cmd.Env = r.cfg.envList()
 	configureChildProcess(cmd)
-	stdout, err := cmd.StdoutPipe()
+	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return err
-	}
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		return err
-	}
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	go r.stream(name, stdout)
-	go r.stream(name, stderr)
-	if err := cmd.Wait(); err != nil {
+		if detail := strings.TrimSpace(string(output)); detail != "" {
+			r.cfg.logger.Log(name, detail)
+		}
 		return fmt.Errorf("%s failed: %w", name, err)
 	}
 	return nil
@@ -1217,14 +1186,65 @@ func (r *commandRunner) runCapture(ctx context.Context, name, workdir, exe strin
 	return output.String(), nil
 }
 
+var successfulAccessLog = regexp.MustCompile(`^INFO:\s+\S+\s+-\s+"[A-Z]+\s+\S+\s+HTTP/\S+"\s+[23][0-9]{2}(?:\s|$)`)
+var routinePythonLog = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}\s+(?:INFO|DEBUG)\s+`)
+var activityPythonLog = regexp.MustCompile(`^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d{3}\s+INFO\s+(?:(?:yuizaki\.activity|yuizaki\.svc|modules\.agent_plugins(?:\.\S+)?|routes\.i18n)\s+|yuizaki\s+(?:LLM client|Vision LLM|Dedicated vision LLM|TTS client|ASR |SenseVoice final ASR|SVC client|OCR client))`)
+
+func formatPluginLog(line string) string {
+	var entry struct {
+		Event    string          `json:"event"`
+		PluginID string          `json:"pluginId"`
+		RouteID  string          `json:"routeId"`
+		Detail   json.RawMessage `json:"detail"`
+	}
+	if json.Unmarshal([]byte(line), &entry) != nil || !strings.HasPrefix(entry.Event, "plugin.route.") {
+		return line
+	}
+	message := fmt.Sprintf("[Plugin] %s / %s: %s", entry.PluginID, entry.RouteID, strings.TrimPrefix(entry.Event, "plugin.route."))
+	var detail string
+	if json.Unmarshal(entry.Detail, &detail) == nil && detail != "" {
+		return message + " - " + detail
+	}
+	var timing struct {
+		DurationMS *int `json:"durationMs"`
+	}
+	if json.Unmarshal(entry.Detail, &timing) == nil && timing.DurationMS != nil {
+		return fmt.Sprintf("%s (%d ms)", message, *timing.DurationMS)
+	}
+	return message
+}
+
 func (r *commandRunner) stream(name string, reader io.Reader) {
 	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		r.cfg.logger.Log(name, scanner.Text())
+		line := scanner.Text()
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if name == "backend" && (strings.HasPrefix(trimmed, "INFO:     Loading environment from ") || strings.HasPrefix(trimmed, "INFO:     Started server process ") || strings.HasPrefix(trimmed, "INFO:     Waiting for application startup.") || strings.HasPrefix(trimmed, "INFO:     Application startup complete.") || strings.HasPrefix(trimmed, "INFO:     Uvicorn running on ") || trimmed == "INFO:     connection open" || trimmed == "INFO:     connection closed" || strings.HasPrefix(trimmed, "INFO:") && strings.Contains(trimmed, "WebSocket /socket.io/") && strings.HasSuffix(trimmed, "[accepted]") || strings.HasPrefix(trimmed, "INFO  [alembic.") || strings.HasPrefix(trimmed, "Loading weights:")) {
+			continue
+		}
+		if name == "electron" && (strings.HasPrefix(trimmed, "[ControlServer] listening at ") || strings.HasPrefix(trimmed, "[Live2DWindow] renderer loaded") || strings.HasPrefix(trimmed, "Python service is managed externally;") || strings.HasPrefix(trimmed, "[PetShortcuts]") && strings.Contains(trimmed, " shortcut registered:") || strings.HasPrefix(trimmed, "(yuizaki-app://")) {
+			continue
+		}
+		if name == "mcp" && strings.HasPrefix(trimmed, "Playwright MCP server listening on ") {
+			continue
+		}
+		if name == "backend" && (successfulAccessLog.MatchString(line) || (routinePythonLog.MatchString(line) && !activityPythonLog.MatchString(line))) {
+			continue
+		}
+		if name == "electron" && (strings.HasPrefix(line, "[Live2DRenderer:info]") || strings.HasPrefix(line, "[Live2DRenderer:debug]")) {
+			continue
+		}
+		if name == "electron" {
+			line = formatPluginLog(line)
+		}
+		r.cfg.logger.Log(name, line)
 	}
 	if err := scanner.Err(); err != nil && !isBenignLogStreamClose(err) {
-		r.cfg.logger.Log(name, "log stream error: "+err.Error())
+		r.cfg.logger.Log(name, "日志读取失败 · "+err.Error())
 	}
 }
 
@@ -1264,7 +1284,7 @@ func (r *commandRunner) persistState() {
 		return
 	}
 	if err := os.MkdirAll(r.cfg.stateDir, 0o755); err != nil {
-		r.cfg.logger.Log("launcher", "state write failed: "+err.Error())
+		r.cfg.logger.Log("launcher", "状态保存失败 · "+err.Error())
 		return
 	}
 	data, err := json.MarshalIndent(state, "", "  ")
@@ -1281,15 +1301,38 @@ func (r *commandRunner) persistState() {
 }
 
 func (r *commandRunner) waitHTTP(ctx context.Context, name, url string, headers map[string]string, timeout time.Duration) error {
+	serviceName := name
+	if name == "control" || name == "control-backend" || name == "smoke" {
+		serviceName = "electron"
+	}
+	var service *serviceProcess
+	r.mu.Lock()
+	for i := len(r.services) - 1; i >= 0; i-- {
+		if r.services[i].name == serviceName {
+			service = r.services[i]
+			break
+		}
+	}
+	r.mu.Unlock()
+	var exited <-chan error
+	if service != nil {
+		exited = service.done
+	}
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
+		select {
+		case err := <-exited:
+			return fmt.Errorf("%s exited before %s became ready: %v", serviceName, name, err)
+		default:
+		}
 		if r.httpOK(ctx, url, headers, 5*time.Second) {
-			r.cfg.logger.Log(name, "endpoint is responding: "+url)
 			return nil
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case err := <-exited:
+			return fmt.Errorf("%s exited before %s became ready: %v", serviceName, name, err)
 		case <-time.After(1 * time.Second):
 		}
 	}
@@ -1367,6 +1410,9 @@ func (cfg *launcherConfig) refreshURLs() {
 		cfg.panelOpenURL = cfg.rendererURL + "?browser_only=1&control_token=" + cfg.token + "#/w/default/chat"
 	}
 	cfg.mcpURL = fmt.Sprintf("http://%s:%s", cfg.serverHost, cfg.mcpPort)
+	if cfg.withMCP && strings.TrimSpace(cfg.env["YUIZAKI_BROWSER_MCP_URL"]) == "" && strings.TrimSpace(cfg.env["YUIZAKI_MCP_PLAYWRIGHT_URL"]) == "" {
+		cfg.env["YUIZAKI_BROWSER_MCP_URL"] = cfg.mcpURL
+	}
 	cfg.env["SERVER_PORT"] = cfg.serverPort
 	cfg.env["CONTROL_SERVER_PORT"] = cfg.controlPort
 	cfg.env["RENDERER_PORT"] = cfg.rendererPort
@@ -1399,39 +1445,28 @@ func (cfg *launcherConfig) envList() []string {
 }
 
 func newLogHub(logDir string) (*logHub, error) {
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		return nil, err
+	}
 	mainFile, err := os.OpenFile(filepath.Join(logDir, "supervisor.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, err
 	}
-	return &logHub{file: mainFile, files: map[string]*os.File{}}, nil
+	return &logHub{file: mainFile}, nil
 }
 
 func (l *logHub) Log(source, message string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	timestamp := time.Now().Format("15:04:05")
-	line := fmt.Sprintf("[%s] [%s] %s", timestamp, source, message)
-	fmt.Println(line)
-	_, _ = l.file.WriteString(line + "\n")
-	if _, ok := l.files[source]; !ok {
-		file, err := os.OpenFile(filepath.Join(filepath.Dir(l.file.Name()), source+".supervisor.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-		if err == nil {
-			l.files[source] = file
-		}
-	}
-	if file := l.files[source]; file != nil {
-		_, _ = file.WriteString(line + "\n")
-	}
+	l.logImportant(source, message)
 }
 
 func (l *logHub) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.flushRepeatedLogs(time.Now(), true)
 	if l.file != nil {
 		_ = l.file.Close()
-	}
-	for _, file := range l.files {
-		_ = file.Close()
 	}
 }
 
@@ -1714,7 +1749,7 @@ func runLogs(args []string) error {
 	if err != nil {
 		return err
 	}
-	logPath := filepath.Join(root, "logs", "dev", "supervisor.log")
+	logPath := currentLauncherLog(root)
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		return err

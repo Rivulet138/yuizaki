@@ -99,7 +99,14 @@ electron/.vite/
 /YuizakiLauncher
 /tools/yuizaki-launcher/yuizaki-launcher
 /tools/yuizaki-launcher/yuizaki-launcher.exe
+/tools/yuizaki-launcher/.node-runtime/
+/.runtime/
 /release/
 
 # Editor tooling scratch files (atomic-edit lock files)
 .dsh-ops-update-*.lock
+
+# Local audit, build, and runtime artifacts
+/artifacts/
+/docs/audit-evidence-2026-11-09/pytest-*-tmp/
+.codex-settings-*

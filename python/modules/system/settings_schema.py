@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from copy import deepcopy
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -69,14 +70,14 @@ class LLMProviderProfileModel(BaseModel):
 def _normalized_llm_profiles(profiles: dict[str, LLMProviderProfileModel]) -> dict[str, LLMProviderProfileModel]:
     normalized: dict[str, LLMProviderProfileModel] = {}
     for raw_key, profile in profiles.items():
-        profile_key = normalize_llm_provider(raw_key, profile.base_url or "")
-        if profile.provider is None:
-            profile.provider = profile_key  # type: ignore[assignment]
-        if profile.base_url is None:
-            profile.base_url = normalize_llm_base_url("", profile_key) or None
-        if profile.provider in KEYLESS_LLM_PROVIDERS or profile_key in KEYLESS_LLM_PROVIDERS:
-            profile.provider = profile_key  # type: ignore[assignment]
-            profile.api_key = ""
+        profile_key = str(raw_key).strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", profile_key):
+            raise ValueError("模型档案 ID 仅允许字母、数字、下划线和连字符，最长 80 个字符")
+        if profile.provider is not None or profile.base_url is not None:
+            provider = normalize_llm_provider(profile.provider or raw_key, profile.base_url or "")
+            profile.provider = provider  # type: ignore[assignment]
+            if provider in KEYLESS_LLM_PROVIDERS:
+                profile.api_key = ""
         normalized[profile_key] = profile
     return normalized
 
@@ -108,6 +109,9 @@ class LLMSettingsModel(BaseModel):
     vision_model: str = Field(default_factory=lambda: env_config.llm.vision_model)
     vision_timeout: float = Field(default_factory=lambda: env_config.llm.vision_timeout, gt=0)
     vision_detail: Literal["low", "high", "auto", "original"] = Field(default_factory=_vision_detail_default)
+    profile_id: str = Field(default="", pattern=r"^[A-Za-z0-9_-]{0,80}$")
+    fallback_profile_ids: list[str] = Field(default_factory=list, max_length=8)
+    request_max_retries: int = Field(default=0, ge=0, le=3)
     profiles: dict[str, LLMProviderProfileModel] = Field(default_factory=dict)
 
     model_config = ConfigDict(extra="forbid")
@@ -210,6 +214,8 @@ class TTSSettingsModel(BaseModel):
     model: str = Field(default_factory=lambda: env_config.tts.model)
     voice: str = Field(default_factory=lambda: env_config.tts.voice)
     timeout: float = Field(default_factory=lambda: env_config.tts.timeout, gt=0)
+    response_format: Literal["wav", "pcm"] = Field(default_factory=lambda: env_config.tts.response_format)  # type: ignore[arg-type]
+    pcm_sample_rate: int = Field(default_factory=lambda: env_config.tts.pcm_sample_rate, ge=8000, le=192000)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -357,6 +363,9 @@ class LLMSettingsPatchModel(BaseModel):
     vision_model: str | None = None
     vision_timeout: float | None = None
     vision_detail: Literal["low", "high", "auto", "original"] | None = None
+    profile_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{0,80}$")
+    fallback_profile_ids: list[str] | None = Field(default=None, max_length=8)
+    request_max_retries: int | None = Field(default=None, ge=0, le=3)
     profiles: dict[str, LLMProviderProfileModel] | None = None
 
     model_config = ConfigDict(extra="forbid")
@@ -404,6 +413,8 @@ class TTSSettingsPatchModel(BaseModel):
     model: str | None = None
     voice: str | None = None
     timeout: float | None = Field(default=None, gt=0)
+    response_format: Literal["wav", "pcm"] | None = None
+    pcm_sample_rate: int | None = Field(default=None, ge=8000, le=192000)
 
     model_config = ConfigDict(extra="forbid")
 

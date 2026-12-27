@@ -24,8 +24,9 @@ from ..pet_control import (
 )
 from ..system.voice_diagnostics import VoiceDiagnostics
 from .capabilities import get_model_limits
+from .completion_request import complete_chat_request
 from .context_window import (
-    TokenEstimator,
+    TokenEstimator,  # noqa: F401 - retained client patch interface
     build_and_truncate_layered_context,
     message_content_to_text,  # noqa: F401
 )
@@ -41,6 +42,20 @@ from .generation_request import (  # noqa: F401
     _effective_model_budget,
     _should_retry_empty_reasoning_response,
 )
+from .provider_helpers import (  # noqa: F401
+    _claude_response_to_chat_completion,
+    _claude_text_from_response,
+    _gemini_response_to_chat_completion,
+    _iter_claude_text_deltas,
+    _iter_gemini_text_deltas,
+    _message_content_to_claude_content,
+    _message_content_to_gemini_parts,
+    _messages_to_claude_payload,
+    _messages_to_gemini_payload,
+    _openai_block_to_gemini_part,
+    _openai_image_url_to_claude_block,
+    _parse_sse_data,
+)
 from .providers import (
     LlmCredentialError,
     build_llm_auth_headers,
@@ -52,7 +67,6 @@ from .providers import (
     normalize_llm_base_url,
     normalize_llm_provider,
 )
-
 from .request_compat import (  # noqa: F401
     _GENERATION_COMPAT_MAX_RETRIES,
     _GENERIC_GENERATION_FIELD_MARKERS,
@@ -74,13 +88,13 @@ from .request_compat import (  # noqa: F401
     _structured_output_compat_retry_body,
     redact_error_text,
 )
-
 from .summary_operations import (  # noqa: F401 - retained client patch interface
     _build_quality_score_messages,
     _build_summary_rewrite_messages,
     _rewrite_summary_with_llm,
     _score_summary_with_llm,
 )
+from .tool_stream import stream_chat_with_tools_request
 
 logger = logging.getLogger("yuizaki.llm")
 
@@ -97,8 +111,6 @@ def _response_excerpt(response: httpx.Response) -> str:
         return response.text if response.text else ""
     except httpx.ResponseNotRead:
         return "<stream response body not read>"
-
-
 
 
 def _safe_response_excerpt(response: httpx.Response, limit: int = 500, secrets: Iterable[str] = ()) -> str:
@@ -120,30 +132,6 @@ def _raise_llm_http_error(exc: httpx.HTTPStatusError, *, context: str) -> NoRetu
         body_text,
     )
     raise RuntimeError(f"LLM API {exc.response.status_code}: {body_text}") from exc
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def extract_model_ids(payload: Any) -> list[str]:
@@ -185,6 +173,7 @@ async def fetch_available_models(base_url: str, api_key: str = "", timeout: floa
         return extract_model_ids(resp.json())
 
 
+
 async def _safe_send(ws: Any, gen: Generation, msg: dict[str, object]) -> None:
     """Send message to WebSocket, respecting cancellation."""
     if gen.invalidated or gen.cancel.is_set():
@@ -193,6 +182,25 @@ async def _safe_send(ws: Any, gen: Generation, msg: dict[str, object]) -> None:
         await ws.send_json(msg)
     except (ConnectionError, OSError, RuntimeError) as e:
         logger.warning("Failed to send WS message: %s", e)
+
+
+class _StreamRequestFailure(Exception):
+    def __init__(self, payload: dict[str, Any]):
+        super().__init__(str(payload.get("error") or "模型请求失败"))
+        self.payload = payload
+
+
+class _RetryAwareWebSocket:
+    def __init__(self, ws: Any):
+        self.ws = ws
+        self.output_started = False
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        if payload.get("type") == "error" and not self.output_started:
+            raise _StreamRequestFailure(payload)
+        if payload.get("type") in {"token", "pet_control", "done"}:
+            self.output_started = True
+        await self.ws.send_json(payload)
 
 
 class LLMClient:
@@ -209,15 +217,26 @@ class LLMClient:
         diagnostics: VoiceDiagnostics | None = None,
     ):
         self.provider = normalize_llm_provider(provider, base_url)
-        # Native streaming tool-call framing is provider-specific and is
-        # opt-in until an adapter implements the protocol.
-        self.streaming_tool_calls_supported = False
+        self.supports_tool_deltas = True
+        self.streaming_tool_calls_supported = (
+            llm_protocol(self.provider, base_url) == "openai-chat-completions"
+        )
+        self._fallback_clients: list[tuple[str, LLMClient]] = []
+        self._profile_clients: dict[str, LLMClient] = {}
+        self._owns_profile_clients = True
+        self.profile_settings: dict[str, Any] = {}
+        self._request_max_retries = 0
+        self.profile_id = ""
         self.base_url = normalize_llm_base_url(base_url, self.provider)
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
         normalized_detail = str(image_detail or "auto").strip().lower()
-        self.image_detail = normalized_detail if normalized_detail in {"low", "high", "auto", "original"} else "auto"
+        self.image_detail = (
+            normalized_detail
+            if normalized_detail in {"low", "high", "auto", "original"}
+            else "auto"
+        )
         self.diagnostics = diagnostics or VoiceDiagnostics()
         self._http: httpx.AsyncClient | None = None
         self._tool_calls_supported: bool | None = None
@@ -232,14 +251,140 @@ class LLMClient:
         self._preconnect_attempts = 0
         self._preconnect_failures = 0
 
+    def configure_fallbacks(
+        self,
+        *,
+        profiles: dict[str, dict[str, Any]],
+        profile_ids: list[str],
+        active_profile_id: str = "",
+        request_max_retries: int = 0,
+    ) -> None:
+        self.profile_id = active_profile_id
+        self._request_max_retries = max(0, min(3, int(request_max_retries)))
+        for profile_id, profile in profiles.items():
+            if profile_id == active_profile_id or not isinstance(profile, dict):
+                continue
+            if not profile.get("base_url") or not profile.get("model"):
+                continue
+            client = LLMClient(
+                str(profile["base_url"]),
+                str(profile.get("api_key") or ""),
+                str(profile["model"]),
+                float(profile.get("timeout") or self.timeout),
+                provider=str(profile.get("provider") or "custom"),
+                diagnostics=self.diagnostics,
+            )
+            client.profile_id = profile_id
+            client.profile_settings = dict(profile)
+            client._request_max_retries = self._request_max_retries
+            client._owns_profile_clients = False
+            self._profile_clients[profile_id] = client
+        self.profile_settings = dict(profiles.get(active_profile_id) or {})
+        self._fallback_clients = [
+            (profile_id, self._profile_clients[profile_id])
+            for profile_id in dict.fromkeys(profile_ids)
+            if profile_id in self._profile_clients
+        ]
+
+        shared_profiles = {self.profile_id: self, **self._profile_clients}
+        for profile_id, client in self._profile_clients.items():
+            client._profile_clients = {key: value for key, value in shared_profiles.items() if key != profile_id}
+            client._fallback_clients = [
+                (key, shared_profiles[key]) for key in dict.fromkeys(profile_ids)
+                if key in shared_profiles and key != profile_id
+            ]
+
+    def resolve_profile(self, profile_id: str) -> "LLMClient | None":
+        """Resolve a configured profile without changing the global active client."""
+        if profile_id == self.profile_id:
+            return self
+        return self._profile_clients.get(profile_id)
+
+    @staticmethod
+    def _retryable_request_error(exc: Exception) -> bool:
+        if isinstance(exc, httpx.RequestError):
+            return True
+        if isinstance(exc, httpx.HTTPStatusError):
+            return (
+                exc.response.status_code in {408, 429}
+                or exc.response.status_code >= 500
+            )
+        if isinstance(exc, _StreamRequestFailure) and exc.payload.get("retryable"):
+            return True
+        return bool(re.search(r"LLM API (?:408|429|5[0-9]{2})\b", str(exc)))
+
+    async def _request_with_fallback(
+        self,
+        method: str,
+        messages: list[dict[str, Any]],
+        **kwargs: Any,
+    ) -> Any:
+        # Tool results bind the continuation to its original execution context.
+        candidates = [(self.profile_id, self)]
+        last_user_index = next(
+            (index for index in range(len(messages) - 1, -1, -1) if messages[index].get("role") == "user"),
+            -1,
+        )
+        tool_continuation = any(message.get("role") == "tool" for message in messages[last_user_index + 1:])
+        retry_count = 0 if tool_continuation else self._request_max_retries
+        if not tool_continuation:
+            candidates.extend(self._fallback_clients)
+        last_error: Exception | None = None
+        for index, (profile_id, client) in enumerate(candidates):
+            if client._http is None:
+                await client.connect()
+            request_kwargs = dict(kwargs)
+            if client.profile_settings:
+                for field in (
+                    "temperature",
+                    "top_p",
+                    "top_k",
+                    "min_p",
+                    "frequency_penalty",
+                    "presence_penalty",
+                    "repetition_penalty",
+                ):
+                    if field in client.profile_settings and (
+                        index or request_kwargs.get(field) is None
+                    ):
+                        request_kwargs[field] = client.profile_settings[field]
+            if index:
+                request_kwargs.pop("model", None)
+                logging.getLogger("yuizaki.activity").warning(
+                    "模型连接失败，切换至档案 %s（%s）", profile_id, client.model
+                )
+            for attempt in range(retry_count + 1):
+                try:
+                    result = await getattr(client, method)(messages, **request_kwargs)
+                    if isinstance(result, dict):
+                        result["_profile_id"] = profile_id
+                    return result
+                except Exception as exc:
+                    if not self._retryable_request_error(exc) or getattr(
+                        exc, "output_started", False
+                    ):
+                        raise
+                    last_error = exc
+                    if attempt < retry_count:
+                        await asyncio.sleep(min(0.25 * 2**attempt, 2.0))
+        if last_error is not None:
+            raise last_error
+        raise RuntimeError("没有可用的模型档案")
+
     async def connect(self) -> None:
         """Initialize HTTP client."""
+        if self._http is not None:
+            return
         if not self.base_url.strip():
             self._http = None
-            logger.info("LLM client left cold because no provider endpoint is configured")
+            logger.info(
+                "LLM client left cold because no provider endpoint is configured"
+            )
             return
         self._http = httpx.AsyncClient(timeout=self.timeout)
-        logger.info("LLM client connected to %s (provider=%s)", self.base_url, self.provider)
+        logger.info(
+            "LLM client connected to %s (provider=%s)", self.base_url, self.provider
+        )
 
     async def disconnect(self) -> None:
         """Close HTTP client."""
@@ -251,6 +396,9 @@ class LLMClient:
             except asyncio.CancelledError:
                 pass
         self._preconnect_task = None
+        if self._owns_profile_clients:
+            for client in self._profile_clients.values():
+                await client.disconnect()
         if self._http:
             await self._http.aclose()
             self._http = None
@@ -324,7 +472,10 @@ class LLMClient:
             except asyncio.CancelledError:
                 pass
             except Exception as exc:  # pragma: no cover - defensive task boundary
-                logger.warning("Unexpected LLM preconnect failure: %s", redact_error_text(str(exc), secrets=[self.api_key]))
+                logger.warning(
+                    "Unexpected LLM preconnect failure: %s",
+                    redact_error_text(str(exc), secrets=[self.api_key]),
+                )
 
         task.add_done_callback(_consume_result)
         return True
@@ -341,7 +492,10 @@ class LLMClient:
             "effective_context_max_tokens": _effective_model_budget(
                 self.model,
                 None,
-                int(config.llm.context_max_tokens),
+                int(
+                    self.profile_settings.get("context_max_tokens")
+                    or config.llm.context_max_tokens
+                ),
                 "context_window_tokens",
                 provider=self.provider,
                 log_clamp=False,
@@ -349,14 +503,21 @@ class LLMClient:
             "effective_default_max_output_tokens": _effective_model_budget(
                 self.model,
                 None,
-                int(config.llm.default_max_output_tokens),
+                int(
+                    self.profile_settings.get("default_max_output_tokens")
+                    or config.llm.default_max_output_tokens
+                ),
                 "max_output_tokens",
                 provider=self.provider,
                 log_clamp=False,
             ),
-            "preconnect_running": bool(self._preconnect_task and not self._preconnect_task.done()),
+            "preconnect_running": bool(
+                self._preconnect_task and not self._preconnect_task.done()
+            ),
             "preconnect_cooldown_seconds": _PRECONNECT_COOLDOWN_SECONDS,
-            "preconnect_cooldown_remaining_ms": round(self._preconnect_cooldown_remaining() * 1000, 2),
+            "preconnect_cooldown_remaining_ms": round(
+                self._preconnect_cooldown_remaining() * 1000, 2
+            ),
             "preconnect_attempts": self._preconnect_attempts,
             "preconnect_failures": self._preconnect_failures,
             "last_preconnect_elapsed_ms": self._preconnect_last_elapsed_ms,
@@ -385,18 +546,74 @@ class LLMClient:
         reasoning_effort: str | None = None,
         thinking: str | None = None,
     ) -> None:
+        proxy = _RetryAwareWebSocket(ws)
+        options = {
+            "max_output_tokens": max_output_tokens,
+            "pet_control_context": pet_control_context,
+            "model": model,
+            "temperature": temperature,
+            "top_p": top_p,
+            "top_k": top_k,
+            "min_p": min_p,
+            "frequency_penalty": frequency_penalty,
+            "presence_penalty": presence_penalty,
+            "repetition_penalty": repetition_penalty,
+            "reasoning_effort": reasoning_effort,
+            "thinking": thinking,
+        }
+        try:
+            await self._request_with_fallback(
+                "_stream_chat_request", messages, ws=proxy, gen=gen, mgr=mgr, **options,
+            )
+        except _StreamRequestFailure as exc:
+            await _safe_send(ws, gen, exc.payload)
+
+    async def _stream_chat_request(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        ws: Any,
+        gen: Generation,
+        mgr: GenerationManager,
+        **kwargs: Any,
+    ) -> None:
+        await self._stream_chat(ws, gen, mgr, messages, **kwargs)
+
+    async def _stream_chat(
+        self,
+        ws: Any,
+        gen: Generation,
+        mgr: GenerationManager,
+        messages: list[dict[str, Any]],
+        max_output_tokens: int | None = None,
+        pet_control_context: dict[str, Any] | None = None,
+        model: str | None = None,
+        temperature: float | None = None,
+        top_p: float | None = None,
+        top_k: int | None = None,
+        min_p: float | None = None,
+        frequency_penalty: float | None = None,
+        presence_penalty: float | None = None,
+        repetition_penalty: float | None = None,
+        reasoning_effort: str | None = None,
+        thinking: str | None = None,
+    ) -> None:
         """
         Stream chat completion from LLM.
         Accumulates tokens, saves to history, and triggers TTS on completion.
         """
         if not self._http:
             logger.error("LLM client not connected")
-            await _safe_send(ws, gen, {
-                "type": "error",
-                "session_id": gen.session_id,
-                "generation_id": gen.generation_id,
-                "error": "LLM client not initialized",
-            })
+            await _safe_send(
+                ws,
+                gen,
+                {
+                    "type": "error",
+                    "session_id": gen.session_id,
+                    "generation_id": gen.generation_id,
+                    "error": "LLM client not initialized",
+                },
+            )
             return
 
         sid, gid = gen.session_id, gen.generation_id
@@ -427,11 +644,16 @@ class LLMClient:
         effective_output_tokens = _effective_model_budget(
             selected_model,
             max_output_tokens,
-            int(config.llm.default_max_output_tokens),
+            int(
+                self.profile_settings.get("default_max_output_tokens")
+                or config.llm.default_max_output_tokens
+            ),
             "max_output_tokens",
             provider=self.provider,
         )
-        output_token_field = resolve_generation_capabilities(self.provider, body["model"])["outputTokenField"]
+        output_token_field = resolve_generation_capabilities(
+            self.provider, body["model"]
+        )["outputTokenField"]
         body[output_token_field] = effective_output_tokens
         if not is_claude_provider(self.provider):
             _apply_pet_control_response_format(body, pet_control_context)
@@ -440,7 +662,10 @@ class LLMClient:
         context_max_tokens = _effective_model_budget(
             selected_model,
             None,
-            int(config.llm.context_max_tokens),
+            int(
+                self.profile_settings.get("context_max_tokens")
+                or config.llm.context_max_tokens
+            ),
             "context_window_tokens",
             provider=self.provider,
         )
@@ -452,11 +677,14 @@ class LLMClient:
             reserved_output_tokens=reserve_tokens,
             summary_text=summary_text,
         )
-        body["messages"] = merge_messages_with_pet_control_prompt(windowed_messages, pet_control_context)
+        body["messages"] = merge_messages_with_pet_control_prompt(
+            windowed_messages, pet_control_context
+        )
 
         # Periodic LLM summary rewrite for long sessions.
         # Run in background with a tight timeout to avoid delaying first token.
         if mgr.should_rewrite_summary(sid):
+
             async def _background_rewrite() -> None:
                 try:
                     await asyncio.wait_for(
@@ -464,11 +692,26 @@ class LLMClient:
                         timeout=1.2,
                     )
                 except TimeoutError:
-                    mgr.record_summary_audit(sid, source="auto", outcome="timeout", detail="background timeout")
+                    mgr.record_summary_audit(
+                        sid,
+                        source="auto",
+                        outcome="timeout",
+                        detail="background timeout",
+                    )
                     logger.warning("[%s/%s] summary rewrite timeout", sid, gid)
                 except Exception as exc:
-                    mgr.record_summary_audit(sid, source="auto", outcome="error", detail=redact_error_text(str(exc), secrets=[self.api_key]))
-                    logger.warning("[%s/%s] summary rewrite failed: %s", sid, gid, redact_error_text(str(exc), secrets=[self.api_key]))
+                    mgr.record_summary_audit(
+                        sid,
+                        source="auto",
+                        outcome="error",
+                        detail=redact_error_text(str(exc), secrets=[self.api_key]),
+                    )
+                    logger.warning(
+                        "[%s/%s] summary rewrite failed: %s",
+                        sid,
+                        gid,
+                        redact_error_text(str(exc), secrets=[self.api_key]),
+                    )
 
             asyncio.create_task(
                 _background_rewrite(),
@@ -495,16 +738,22 @@ class LLMClient:
             gen.mark("llm_first_token")
             gen.tokens.append(content)
             streamed_reply_parts.append(content)
-            await _safe_send(ws, gen, {
-                "type": "token",
-                "session_id": sid,
-                "generation_id": gid,
-                "content": content,
-            })
+            await _safe_send(
+                ws,
+                gen,
+                {
+                    "type": "token",
+                    "session_id": sid,
+                    "generation_id": gid,
+                    "content": content,
+                },
+            )
 
         async def _consume_stream_content(content: str) -> None:
             raw_stream_parts.append(content)
-            visible = reply_decoder.feed(content) if reply_decoder is not None else content
+            visible = (
+                reply_decoder.feed(content) if reply_decoder is not None else content
+            )
             await _emit_visible_reply(visible)
 
         async def _reconcile_final_reply(final_reply: str) -> None:
@@ -534,13 +783,18 @@ class LLMClient:
             )
             try:
                 async with self._http.stream(
-                    "POST", url, json=claude_payload, headers=headers,
+                    "POST",
+                    url,
+                    json=claude_payload,
+                    headers=headers,
                 ) as resp:
                     resp.raise_for_status()
 
                     async for content in _iter_claude_text_deltas(resp):
                         if gen.cancel.is_set():
-                            logger.info("[%s/%s] interrupted during Claude LLM stream", sid, gid)
+                            logger.info(
+                                "[%s/%s] interrupted during Claude LLM stream", sid, gid
+                            )
                             break
 
                         await _consume_stream_content(content)
@@ -550,8 +804,12 @@ class LLMClient:
 
                 gen.mark("llm_completed")
 
-                final_reply, pet_control = extract_pet_control_payload("".join(raw_stream_parts))
-                pet_control = filter_pet_control_payload(pet_control, pet_control_context)
+                final_reply, pet_control = extract_pet_control_payload(
+                    "".join(raw_stream_parts)
+                )
+                pet_control = filter_pet_control_payload(
+                    pet_control, pet_control_context
+                )
                 await _reconcile_final_reply(final_reply)
 
                 if final_reply:
@@ -560,52 +818,89 @@ class LLMClient:
 
                 if pet_control:
                     gen.pet_control = pet_control
-                    await _safe_send(ws, gen, {
-                        "type": "pet_control",
+                    await _safe_send(
+                        ws,
+                        gen,
+                        {
+                            "type": "pet_control",
+                            "session_id": sid,
+                            "generation_id": gid,
+                            "pet_control": pet_control,
+                        },
+                    )
+
+                await _safe_send(
+                    ws,
+                    gen,
+                    {
+                        "type": "done",
                         "session_id": sid,
                         "generation_id": gid,
-                        "pet_control": pet_control,
-                    })
-
-                await _safe_send(ws, gen, {
-                    "type": "done",
-                    "session_id": sid,
-                    "generation_id": gid,
-                    "content": final_reply,
-                })
-                logger.info("[%s/%s] Claude LLM stream done chars=%d", sid, gid, len(final_reply))
+                        "content": final_reply,
+                    },
+                )
+                logger.info(
+                    "[%s/%s] Claude LLM stream done chars=%d",
+                    sid,
+                    gid,
+                    len(final_reply),
+                )
             except httpx.HTTPStatusError as exc:
-                body_text = _safe_response_excerpt(exc.response, limit=300, secrets=[self.api_key])
+                body_text = _safe_response_excerpt(
+                    exc.response, limit=300, secrets=[self.api_key]
+                )
                 logger.error(
                     "[%s/%s] Claude LLM HTTP %d: %s",
-                    sid, gid, exc.response.status_code, body_text,
+                    sid,
+                    gid,
+                    exc.response.status_code,
+                    body_text,
                 )
-                await _safe_send(ws, gen, {
-                    "type": "error",
-                    "session_id": sid,
-                    "generation_id": gid,
-                    "error": f"LLM API {exc.response.status_code}: {body_text}",
-                })
+                await _safe_send(
+                    ws,
+                    gen,
+                    {
+                        "type": "error",
+                        "session_id": sid,
+                        "generation_id": gid,
+                        "error": f"LLM API {exc.response.status_code}: {body_text}",
+                    },
+                )
             except (httpx.RequestError, json.JSONDecodeError, RuntimeError) as exc:
-                logger.error("[%s/%s] Claude LLM stream error: %s", sid, gid, redact_error_text(str(exc), secrets=[self.api_key]))
-                await _safe_send(ws, gen, {
-                    "type": "error",
-                    "session_id": sid,
-                    "generation_id": gid,
-                    "error": redact_error_text(str(exc), secrets=[self.api_key]),
-                })
+                logger.error(
+                    "[%s/%s] Claude LLM stream error: %s",
+                    sid,
+                    gid,
+                    redact_error_text(str(exc), secrets=[self.api_key]),
+                )
+                await _safe_send(
+                    ws,
+                    gen,
+                    {
+                        "type": "error",
+                        "session_id": sid,
+                        "generation_id": gid,
+                        "error": redact_error_text(str(exc), secrets=[self.api_key]),
+                        "retryable": isinstance(exc, httpx.RequestError),
+                    },
+                )
             return
 
         if llm_protocol(self.provider, self.base_url) == "gemini-generate-content":
             gen.mark("llm_request")
             gen.mark("llm_request_started")
-            url = llm_request_url(self.base_url, self.provider, model=body["model"], stream=True)
+            url = llm_request_url(
+                self.base_url, self.provider, model=body["model"], stream=True
+            )
             payload = _messages_to_gemini_payload(body)
             # Gemini's native streaming endpoint uses SSE and returns the same
             # candidate/parts envelope for every chunk.
             try:
                 async with self._http.stream(
-                    "POST", f"{url}?alt=sse", json=payload, headers=headers,
+                    "POST",
+                    f"{url}?alt=sse",
+                    json=payload,
+                    headers=headers,
                 ) as resp:
                     resp.raise_for_status()
                     async for content in _iter_gemini_text_deltas(resp):
@@ -615,41 +910,64 @@ class LLMClient:
                 if gen.cancel.is_set() or gen.invalidated:
                     return
                 gen.mark("llm_completed")
-                final_reply, pet_control = extract_pet_control_payload("".join(raw_stream_parts))
-                pet_control = filter_pet_control_payload(pet_control, pet_control_context)
+                final_reply, pet_control = extract_pet_control_payload(
+                    "".join(raw_stream_parts)
+                )
+                pet_control = filter_pet_control_payload(
+                    pet_control, pet_control_context
+                )
                 await _reconcile_final_reply(final_reply)
                 if final_reply:
                     gen.tokens = [final_reply]
                     mgr.append_history(sid, "assistant", final_reply)
                 if pet_control:
                     gen.pet_control = pet_control
-                    await _safe_send(ws, gen, {
-                        "type": "pet_control",
+                    await _safe_send(
+                        ws,
+                        gen,
+                        {
+                            "type": "pet_control",
+                            "session_id": sid,
+                            "generation_id": gid,
+                            "pet_control": pet_control,
+                        },
+                    )
+                await _safe_send(
+                    ws,
+                    gen,
+                    {
+                        "type": "done",
                         "session_id": sid,
                         "generation_id": gid,
-                        "pet_control": pet_control,
-                    })
-                await _safe_send(ws, gen, {
-                    "type": "done",
-                    "session_id": sid,
-                    "generation_id": gid,
-                    "content": final_reply,
-                })
+                        "content": final_reply,
+                    },
+                )
             except httpx.HTTPStatusError as exc:
-                body_text = _safe_response_excerpt(exc.response, limit=300, secrets=[self.api_key])
-                await _safe_send(ws, gen, {
-                    "type": "error",
-                    "session_id": sid,
-                    "generation_id": gid,
-                    "error": f"LLM API {exc.response.status_code}: {body_text}",
-                })
+                body_text = _safe_response_excerpt(
+                    exc.response, limit=300, secrets=[self.api_key]
+                )
+                await _safe_send(
+                    ws,
+                    gen,
+                    {
+                        "type": "error",
+                        "session_id": sid,
+                        "generation_id": gid,
+                        "error": f"LLM API {exc.response.status_code}: {body_text}",
+                    },
+                )
             except (httpx.RequestError, json.JSONDecodeError, RuntimeError) as exc:
-                await _safe_send(ws, gen, {
-                    "type": "error",
-                    "session_id": sid,
-                    "generation_id": gid,
-                    "error": redact_error_text(str(exc), secrets=[self.api_key]),
-                })
+                await _safe_send(
+                    ws,
+                    gen,
+                    {
+                        "type": "error",
+                        "session_id": sid,
+                        "generation_id": gid,
+                        "error": redact_error_text(str(exc), secrets=[self.api_key]),
+                        "retryable": isinstance(exc, httpx.RequestError),
+                    },
+                )
             return
 
         url = llm_chat_url(self.base_url, self.provider)
@@ -672,13 +990,18 @@ class LLMClient:
             while True:
                 try:
                     async with self._http.stream(
-                        "POST", url, json=request_body, headers=headers,
+                        "POST",
+                        url,
+                        json=request_body,
+                        headers=headers,
                     ) as resp:
                         resp.raise_for_status()
 
                         async for raw_line in resp.aiter_lines():
                             if gen.cancel.is_set():
-                                logger.info("[%s/%s] interrupted during LLM stream", sid, gid)
+                                logger.info(
+                                    "[%s/%s] interrupted during LLM stream", sid, gid
+                                )
                                 break
 
                             data_str = _parse_sse_data(raw_line)
@@ -698,11 +1021,18 @@ class LLMClient:
                             await _consume_stream_content(content)
                     break
                 except httpx.HTTPStatusError as exc:
-                    body_text = _safe_response_excerpt(exc.response, limit=300, secrets=[self.api_key])
+                    body_text = _safe_response_excerpt(
+                        exc.response, limit=300, secrets=[self.api_key]
+                    )
                     retry_body = None
-                    if compat_retry_attempts < _GENERATION_COMPAT_MAX_RETRIES and exc.response.status_code in {400, 422}:
+                    if (
+                        compat_retry_attempts < _GENERATION_COMPAT_MAX_RETRIES
+                        and exc.response.status_code in {400, 422}
+                    ):
                         retry_body = (
-                            _structured_output_compat_retry_body(request_body, body_text)
+                            _structured_output_compat_retry_body(
+                                request_body, body_text
+                            )
                             or _generation_compat_retry_body(request_body, body_text)
                             or _multimodal_compat_retry_body(request_body, body_text)
                         )
@@ -718,7 +1048,9 @@ class LLMClient:
 
             gen.mark("llm_completed")
 
-            final_reply, pet_control = extract_pet_control_payload("".join(raw_stream_parts))
+            final_reply, pet_control = extract_pet_control_payload(
+                "".join(raw_stream_parts)
+            )
             pet_control = filter_pet_control_payload(pet_control, pet_control_context)
             await _reconcile_final_reply(final_reply)
 
@@ -729,43 +1061,75 @@ class LLMClient:
 
             if pet_control:
                 gen.pet_control = pet_control
-                await _safe_send(ws, gen, {
-                    "type": "pet_control",
+                await _safe_send(
+                    ws,
+                    gen,
+                    {
+                        "type": "pet_control",
+                        "session_id": sid,
+                        "generation_id": gid,
+                        "pet_control": pet_control,
+                    },
+                )
+
+            await _safe_send(
+                ws,
+                gen,
+                {
+                    "type": "done",
                     "session_id": sid,
                     "generation_id": gid,
-                    "pet_control": pet_control,
-                })
-
-            await _safe_send(ws, gen, {
-                "type": "done",
-                "session_id": sid,
-                "generation_id": gid,
-                "content": final_reply,
-            })
+                    "content": final_reply,
+                },
+            )
             logger.info("[%s/%s] LLM done  chars=%d", sid, gid, len(final_reply))
 
         except httpx.HTTPStatusError as exc:
-            body_text = _safe_response_excerpt(exc.response, limit=300, secrets=[self.api_key])
+            body_text = _safe_response_excerpt(
+                exc.response, limit=300, secrets=[self.api_key]
+            )
             logger.error(
                 "[%s/%s] LLM HTTP %d: %s",
-                sid, gid, exc.response.status_code, body_text,
+                sid,
+                gid,
+                exc.response.status_code,
+                body_text,
             )
-            await _safe_send(ws, gen, {
-                "type": "error",
-                "session_id": sid,
-                "generation_id": gid,
-                "error": f"LLM API {exc.response.status_code}: {body_text}",
-            })
+            await _safe_send(
+                ws,
+                gen,
+                {
+                    "type": "error",
+                    "session_id": sid,
+                    "generation_id": gid,
+                    "error": f"LLM API {exc.response.status_code}: {body_text}",
+                },
+            )
         except (httpx.RequestError, json.JSONDecodeError) as exc:
-            logger.error("[%s/%s] LLM error: %s", sid, gid, redact_error_text(str(exc), secrets=[self.api_key]))
-            await _safe_send(ws, gen, {
-                "type": "error",
-                "session_id": sid,
-                "generation_id": gid,
-                "error": redact_error_text(str(exc), secrets=[self.api_key]),
-            })
+            logger.error(
+                "[%s/%s] LLM error: %s",
+                sid,
+                gid,
+                redact_error_text(str(exc), secrets=[self.api_key]),
+            )
+            await _safe_send(
+                ws,
+                gen,
+                {
+                    "type": "error",
+                    "session_id": sid,
+                    "generation_id": gid,
+                    "error": redact_error_text(str(exc), secrets=[self.api_key]),
+                    "retryable": isinstance(exc, httpx.RequestError),
+                },
+            )
 
     async def complete_chat(
+        self, messages: list[dict[str, Any]], **kwargs: Any
+    ) -> dict[str, Any]:
+        return await self._request_with_fallback("_complete_chat", messages, **kwargs)
+
+    async def _complete_chat(
         self,
         messages: list[dict[str, Any]],
         *,
@@ -783,22 +1147,13 @@ class LLMClient:
         reasoning_effort: str | None = None,
         thinking: str | None = None,
     ) -> dict[str, Any]:
-        if not self._http:
-            raise RuntimeError("LLM client not connected")
-
-        headers = build_llm_auth_headers(self.api_key, self.provider)
-        claude_provider = is_claude_provider(self.provider)
-        native_gemini = llm_protocol(self.provider, self.base_url) == "gemini-generate-content"
-
-        body: dict[str, Any] = {
-            "model": self.model,
-            "stream": False,
-        }
-        _apply_config_generation_defaults(body)
-        _apply_generation_options(
-            body,
+        return await complete_chat_request(
+            self,
+            messages,
+            max_output_tokens=max_output_tokens,
+            pet_control_context=pet_control_context,
+            tools=tools,
             model=model,
-            provider=self.provider,
             temperature=temperature,
             top_p=top_p,
             top_k=top_k,
@@ -809,170 +1164,29 @@ class LLMClient:
             reasoning_effort=reasoning_effort,
             thinking=thinking,
         )
-        selected_model = str(model or self.model or "").strip()
-        effective_output_tokens = _effective_model_budget(
-            selected_model,
-            max_output_tokens,
-            int(config.llm.default_max_output_tokens),
-            "max_output_tokens",
-            provider=self.provider,
-        )
-        output_token_field = resolve_generation_capabilities(self.provider, body["model"])["outputTokenField"]
-        body[output_token_field] = effective_output_tokens
-        if not claude_provider and not native_gemini:
-            _apply_pet_control_response_format(body, pet_control_context)
-        request_tools = bool(tools) and self._tool_calls_supported is not False
-        if request_tools:
-            body["tools"] = tools
-            body["tool_choice"] = "auto"
 
-        # Apply the same context governance as the streaming lane. Without
-        # this, a non-streaming turn could exceed the model window and fail
-        # the request outright instead of degrading gracefully.
-        context_max_tokens = _effective_model_budget(
-            selected_model,
-            None,
-            int(config.llm.context_max_tokens),
-            "context_window_tokens",
-            provider=self.provider,
-        )
-        estimator = TokenEstimator()
-        tool_schema_tokens = 0
-        if request_tools:
-            try:
-                tool_schema_tokens = estimator.count_text(
-                    json.dumps(tools, ensure_ascii=False, separators=(",", ":"))
-                )
-            except (TypeError, ValueError):
-                tool_schema_tokens = 0
-        pet_prompt_tokens = 0
-        if pet_control_context:
-            try:
-                pet_prompt_tokens = estimator.count_text(
-                    json.dumps(
-                        merge_messages_with_pet_control_prompt([], pet_control_context),
-                        ensure_ascii=False,
-                        separators=(",", ":"),
-                    )
-                )
-            except (TypeError, ValueError):
-                pet_prompt_tokens = 0
-        # Tool schemas cannot be truncated. If they leave no usable dialog
-        # budget, degrade to a text-only turn instead of sending a guaranteed
-        # over-window request.
-        if request_tools and context_max_tokens - effective_output_tokens - pet_prompt_tokens - tool_schema_tokens < 256:
-            logger.warning(
-                "Dropping %d tool schema(s): they do not fit the %d token context window",
-                len(tools or []),
-                context_max_tokens,
-            )
-            request_tools = False
-            tool_schema_tokens = 0
-            body.pop("tools", None)
-            body.pop("tool_choice", None)
-        windowed_messages, _stats = build_and_truncate_layered_context(
-            messages=messages,
-            max_context_tokens=context_max_tokens,
-            reserved_output_tokens=effective_output_tokens + tool_schema_tokens + pet_prompt_tokens,
-        )
-        body["messages"] = merge_messages_with_pet_control_prompt(windowed_messages, pet_control_context)
-
-        url = llm_request_url(self.base_url, self.provider, model=str(body.get("model") or self.model))
-        sent_body: dict[str, Any] = body
-        active_body: dict[str, Any] = body
-        compat_retry_attempts = 0
-        tool_retry_used = False
-        while True:
-            try:
-                request_payload = (
-                    _messages_to_claude_payload(active_body)
-                    if claude_provider
-                    else _messages_to_gemini_payload(active_body)
-                    if native_gemini
-                    else active_body
-                )
-                resp = await self._http.post(url, json=request_payload, headers=headers)
-                resp.raise_for_status()
-                sent_body = active_body
-                if request_tools and "tools" in active_body:
-                    self._tool_calls_supported = True
-                break
-            except httpx.HTTPStatusError as exc:
-                body_text = _safe_response_excerpt(exc.response, secrets=[self.api_key])
-                fallback_body: dict[str, Any] | None = None
-                if not native_gemini and compat_retry_attempts < _GENERATION_COMPAT_MAX_RETRIES and exc.response.status_code in {400, 422}:
-                    fallback_body = (
-                        _structured_output_compat_retry_body(active_body, body_text)
-                        or _generation_compat_retry_body(active_body, body_text)
-                        or _multimodal_compat_retry_body(active_body, body_text)
-                    )
-                    if fallback_body is not None:
-                        compat_retry_attempts += 1
-                if (
-                    fallback_body is None
-                    and request_tools
-                    and not tool_retry_used
-                    and "tools" in active_body
-                    and exc.response.status_code in {400, 422}
-                ):
-                    logger.warning(
-                        "LLM tool-call request was rejected with HTTP %d, retrying without tools: %s",
-                        exc.response.status_code,
-                        redact_error_text(body_text, limit=500),
-                    )
-                    self._tool_calls_supported = False
-                    fallback_body = dict(active_body)
-                    fallback_body.pop("tools", None)
-                    fallback_body.pop("tool_choice", None)
-                    tool_retry_used = True
-                if fallback_body is None:
-                    _raise_llm_http_error(exc, context="LLM chat")
-                active_body = fallback_body
-        raw_data = resp.json()
-        data = (
-            _claude_response_to_chat_completion(raw_data)
-            if claude_provider
-            else _gemini_response_to_chat_completion(raw_data)
-            if native_gemini
-            else raw_data
+    async def stream_chat_with_tools(
+        self, messages: list[dict[str, Any]], **kwargs: Any
+    ) -> dict[str, Any]:
+        return await self._request_with_fallback(
+            "_stream_chat_with_tools", messages, **kwargs
         )
 
-        if not claude_provider and _should_retry_empty_reasoning_response(data, effective_output_tokens):
-            retry_body = dict(sent_body)
-            retry_token_field = "max_completion_tokens" if "max_completion_tokens" in retry_body else "max_tokens"
-            retry_body[retry_token_field] = _EMPTY_REASONING_RETRY_MIN_TOKENS
-            logger.info(
-                "LLM returned only reasoning content with max_tokens=%s; retrying with max_tokens=%s",
-                effective_output_tokens,
-                _EMPTY_REASONING_RETRY_MIN_TOKENS,
-            )
-            try:
-                retry_payload = _messages_to_gemini_payload(retry_body) if native_gemini else retry_body
-                resp = await self._http.post(url, json=retry_payload, headers=headers)
-                resp.raise_for_status()
-            except httpx.HTTPStatusError as retry_exc:
-                _raise_llm_http_error(retry_exc, context="LLM empty-reasoning retry chat")
-            raw_data = resp.json()
-            data = _gemini_response_to_chat_completion(raw_data) if native_gemini else raw_data
-
-        choices = data.get("choices") or []
-        if not choices:
-            return {"reply": "", "tool_calls": [], "pet_control": None, "reasoning_content": ""}
-
-        message = choices[0].get("message") or {}
-        content = str(message.get("content") or "").strip()
-        tool_calls = message.get("tool_calls") or []
-        reasoning_content = str(message.get("reasoning_content") or message.get("reasoning") or "")
-        final_reply, pet_control = extract_pet_control_payload(content)
-        pet_control = filter_pet_control_payload(pet_control, pet_control_context)
-
-        return {
-            "reply": final_reply,
-            "tool_calls": tool_calls,
-            "pet_control": pet_control,
-            "reasoning_content": reasoning_content,
-            "raw": data,
-        }
+    async def _stream_chat_with_tools(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        on_delta: Any = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        return await stream_chat_with_tools_request(
+            self,
+            messages,
+            tools=tools,
+            on_delta=on_delta,
+            **kwargs,
+        )
 
     async def rewrite_session_summary(
         self,
@@ -982,12 +1196,16 @@ class LLMClient:
     ) -> dict[str, Any]:
         """Force a single LLM-based summary rewrite for a session."""
         if not self._http:
-            mgr.record_summary_audit(session_id, source=source, outcome="error", detail="llm_not_initialized")
+            mgr.record_summary_audit(
+                session_id, source=source, outcome="error", detail="llm_not_initialized"
+            )
             return {"ok": False, "message": "LLM client not initialized"}
 
         source_text, source_revision = mgr.get_summary_rewrite_snapshot(session_id)
         if not source_text.strip():
-            mgr.record_summary_audit(session_id, source=source, outcome="skipped", detail="no_source_text")
+            mgr.record_summary_audit(
+                session_id, source=source, outcome="skipped", detail="no_source_text"
+            )
             return {"ok": False, "message": "No source text for summary rewrite"}
 
         headers = build_llm_auth_headers(self.api_key, self.provider)
@@ -1001,11 +1219,20 @@ class LLMClient:
             provider=self.provider,
         )
         if not rewritten:
-            mgr.record_summary_audit(session_id, source=source, outcome="error", detail="empty_summary")
+            mgr.record_summary_audit(
+                session_id, source=source, outcome="error", detail="empty_summary"
+            )
             return {"ok": False, "message": "Summary rewrite returned empty content"}
 
-        if not mgr.apply_llm_summary(session_id, rewritten, expected_revision=source_revision):
-            mgr.record_summary_audit(session_id, source=source, outcome="skipped", detail="stale_summary_source")
+        if not mgr.apply_llm_summary(
+            session_id, rewritten, expected_revision=source_revision
+        ):
+            mgr.record_summary_audit(
+                session_id,
+                source=source,
+                outcome="skipped",
+                detail="stale_summary_source",
+            )
             return {"ok": False, "message": "Summary changed while rewrite was running"}
 
         scorer_mode = mgr.get_quality_scorer_mode()
@@ -1060,19 +1287,30 @@ class LLMClient:
             headers = build_llm_auth_headers(self.api_key, self.provider)
         except LlmCredentialError as exc:
             return {"ok": False, "message": str(exc)}
-        native_gemini = llm_protocol(self.provider, self.base_url) == "gemini-generate-content"
+        native_gemini = (
+            llm_protocol(self.provider, self.base_url) == "gemini-generate-content"
+        )
 
         try:
             # Try OpenAI-compatible models endpoint first, but still verify the
             # chat endpoint because some providers expose models while rejecting
             # the configured chat model or payload shape.
-            resp = await self._http.get(llm_models_url(self.base_url, self.provider), headers=headers)
+            resp = await self._http.get(
+                llm_models_url(self.base_url, self.provider), headers=headers
+            )
             resp.raise_for_status()
         except httpx.RequestError as exc:
-            logger.warning("LLM models endpoint check failed: %s", redact_error_text(str(exc), secrets=[self.api_key]))
+            logger.warning(
+                "LLM models endpoint check failed: %s",
+                redact_error_text(str(exc), secrets=[self.api_key]),
+            )
         except httpx.HTTPStatusError as exc:
-            body_text = _safe_response_excerpt(exc.response, limit=200, secrets=[self.api_key])
-            logger.warning("LLM models endpoint HTTP %d: %s", exc.response.status_code, body_text)
+            body_text = _safe_response_excerpt(
+                exc.response, limit=200, secrets=[self.api_key]
+            )
+            logger.warning(
+                "LLM models endpoint HTTP %d: %s", exc.response.status_code, body_text
+            )
 
         try:
             # Minimal non-stream chat request against the actual configured model.
@@ -1098,17 +1336,25 @@ class LLMClient:
             resp.raise_for_status()
             return {"ok": True, "message": "LLM connection OK (provider chat endpoint)"}
         except httpx.HTTPStatusError as exc:
-            body_text = _safe_response_excerpt(exc.response, limit=200, secrets=[self.api_key])
+            body_text = _safe_response_excerpt(
+                exc.response, limit=200, secrets=[self.api_key]
+            )
             return {
                 "ok": False,
                 "message": f"LLM API {exc.response.status_code}: {body_text}",
             }
         except httpx.RequestError as exc:
-            return {"ok": False, "message": f"LLM request failed: {redact_error_text(str(exc), secrets=[self.api_key])}"}
+            return {
+                "ok": False,
+                "message": f"LLM request failed: {redact_error_text(str(exc), secrets=[self.api_key])}",
+            }
 
     async def list_models(self) -> list[str]:
         if not self._http:
             raise RuntimeError("LLM client not connected")
-        resp = await self._http.get(llm_models_url(self.base_url, self.provider), headers=build_llm_auth_headers(self.api_key, self.provider))
+        resp = await self._http.get(
+            llm_models_url(self.base_url, self.provider),
+            headers=build_llm_auth_headers(self.api_key, self.provider),
+        )
         resp.raise_for_status()
         return extract_model_ids(resp.json())

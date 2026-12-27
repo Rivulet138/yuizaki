@@ -81,6 +81,9 @@ export interface LlmProviderProfile {
 }
 
 export interface LlmSettingsResponse {
+    profile_id?: string
+    fallback_profile_ids?: string[]
+    request_max_retries?: number
     provider: string
     base_url: string
     api_key: string
@@ -146,6 +149,8 @@ export interface TtsSettingsResponse {
     model: string
     voice: string
     timeout: number
+    response_format?: 'wav' | 'pcm'
+    pcm_sample_rate?: number
 }
 
 export interface GenieCharacterResource {

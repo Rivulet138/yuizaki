@@ -7,7 +7,6 @@ import { keyGapMessages } from './keyGapMessages'
 import { pluginPanelMessages } from './pluginPanelMessages'
 import { toolPanelMessages } from './toolPanelMessages'
 import { governancePanelMessages } from './governancePanelMessages'
-import { overviewPanelMessages } from './overviewPanelMessages'
 import { agentTracePanelMessages } from './agentTracePanelMessages'
 import { petControlPanelMessages } from './petControlPanelMessages'
 import { chatPanelMessages } from './chatPanelMessages'
@@ -21,7 +20,6 @@ import { memoryPanelMessages } from './memoryPanelMessages'
 import { settingsPanelMessages } from './settingsPanelMessages'
 import { promptDefaultsMessages } from './promptDefaultsMessages'
 import { petEventMessages } from './petEventMessages'
-import { productMetricsMessages } from './productMetricsMessages'
 
 type Table = Record<string, string>
 
@@ -39,11 +37,9 @@ const modules: Array<{ name: string; tables: Record<string, Table> }> = [
   { name: 'deployMessages', tables: deployMessages as unknown as Record<string, Table> },
   { name: 'infrastructureMessages', tables: infrastructureMessages as unknown as Record<string, Table> },
   { name: 'keyGapMessages', tables: keyGapMessages as unknown as Record<string, Table> },
-  { name: 'productMetricsMessages', tables: productMetricsMessages as unknown as Record<string, Table> },
   { name: 'pluginPanelMessages', tables: pluginPanelMessages as unknown as Record<string, Table> },
   { name: 'toolPanelMessages', tables: toolPanelMessages as unknown as Record<string, Table> },
   { name: 'governancePanelMessages', tables: governancePanelMessages as unknown as Record<string, Table> },
-  { name: 'overviewPanelMessages', tables: overviewPanelMessages as unknown as Record<string, Table> },
   { name: 'agentTracePanelMessages', tables: agentTracePanelMessages as unknown as Record<string, Table> },
   { name: 'petControlPanelMessages', tables: petControlPanelMessages as unknown as Record<string, Table> },
   { name: 'chatPanelMessages', tables: chatPanelMessages as unknown as Record<string, Table> },

@@ -305,7 +305,6 @@ def build_pet_control_response_format(control_context: dict[str, Any] | None = N
     if parameter_items is None:
         parameter_items = (control_context or {}).get("parameterControls") or (control_context or {}).get("parameter_controls")
     parameter_items = [item for item in parameter_items or [] if isinstance(item, dict) and item.get("id")] if parameter_patch_enabled else []
-    motion_group_schema = _nullable_string_schema(motion_group_values)
     motion_index_schema = {"type": ["integer", "null"]}
 
     expression_mix_item = _object_schema({
@@ -375,83 +374,6 @@ def build_pet_control_response_format(control_context: dict[str, Any] | None = N
             "schema": output_schema,
         },
     }
-
-
-def _preferred_emotion(allowed_emotions: list[str]) -> str | None:
-    if not allowed_emotions:
-        return None
-    for preferred in ("happy", "playful", "shy", "surprised", "sad", "angry"):
-        if preferred in allowed_emotions:
-            return preferred
-    return allowed_emotions[0]
-
-
-def _preferred_motion(
-    allowed_motion_groups: list[str],
-    allowed_motion_pairs: set[tuple[str, int]],
-) -> tuple[str, int] | None:
-    if not allowed_motion_groups and not allowed_motion_pairs:
-        return None
-
-    for preferred in ("Tap", "TapBody", "Tap@Body", "Idle"):
-        if preferred in allowed_motion_groups:
-            indexes = sorted(index for group, index in allowed_motion_pairs if group == preferred)
-            return preferred, indexes[0] if indexes else 0
-
-    if allowed_motion_pairs:
-        group, index = sorted(allowed_motion_pairs, key=lambda item: (allowed_motion_groups.index(item[0]) if item[0] in allowed_motion_groups else 999, item[0], item[1]))[0]
-        return group, index
-
-    return allowed_motion_groups[0], 0
-
-
-def _ensure_default_emotion_motion(
-    filtered: dict[str, Any],
-    allowed_emotions: list[str],
-    allowed_motion_groups: list[str],
-    allowed_motion_pairs: set[tuple[str, int]],
-) -> dict[str, Any]:
-    has_emotion = bool(filtered.get("emotion_id"))
-    has_motion = bool(filtered.get("motion_group"))
-    has_expression_action = any(
-        filtered.get(key)
-        for key in ("expression_name", "expression_mix", "parameter_overrides", "sentence_emotions")
-    )
-    has_scalar_hint = any(key in filtered for key in ("intensity", "duration_ms"))
-    has_control_hint = has_scalar_hint or has_emotion or has_motion or has_expression_action
-
-    if not has_control_hint:
-        return filtered
-
-    if not has_emotion:
-        emotion = _preferred_emotion(allowed_emotions)
-        if emotion:
-            filtered["emotion_id"] = emotion
-
-    if not has_motion:
-        motion = _preferred_motion(allowed_motion_groups, allowed_motion_pairs)
-        if motion:
-            group, index = motion
-            filtered["motion_group"] = group
-            filtered["motion_index"] = index
-
-    has_visible_action = any(
-        filtered.get(key)
-        for key in (
-            "emotion_id",
-            "motion_group",
-            "expression_name",
-            "expression_mix",
-            "parameter_overrides",
-            "sentence_emotions",
-        )
-    )
-    if not has_visible_action:
-        return {}
-
-    filtered.setdefault("intensity", 0.55)
-    filtered.setdefault("duration_ms", 1800)
-    return filtered
 
 
 def _normalize_expression_mix(expression_mix: Any) -> list[dict[str, Any]]:

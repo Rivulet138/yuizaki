@@ -31,6 +31,7 @@ class ContextPrefetchCoordinator:
     def __init__(self, retrieval_pipeline: RetrievalPipeline | None = None) -> None:
         self.retrieval_pipeline = retrieval_pipeline
         self.retrieval_prefetch_tasks: dict[str, asyncio.Task[None]] = {}
+        self.retrieval_prefetch_requests: dict[str, RetrievalRequest] = {}
         self.retrieval_prefetch_cache: dict[str, dict[str, Any]] = {}
         self.speculative_context_cache: dict[str, dict[str, Any]] = {}
 
@@ -164,15 +165,19 @@ class ContextPrefetchCoordinator:
         clean_query = " ".join(query.split())
         if self.retrieval_pipeline is None or not cache_key or len(clean_query) < 4:
             return False
-        self.cancel_retrieval_prefetch(cache_key, clear_cache=False)
+        self.cancel_retrieval_prefetch(cache_key)
+        request = RetrievalRequest(
+            query=clean_query,
+            scope="workspace" if workspace_id else ("session" if session_id else None),
+            session_id=session_id,
+            workspace_id=workspace_id,
+            top_k=5,
+            layers=["profile", "working", "episodic", "relationship", "reflective", "semantic"],
+            context_budget_tokens=max(128, int(context_budget_tokens or DEFAULT_MEMORY_CONTEXT_BUDGET_TOKENS)),
+        )
+        self.retrieval_prefetch_requests[cache_key] = request
         task = asyncio.create_task(
-            self._run_retrieval_prefetch(
-                cache_key,
-                clean_query,
-                session_id,
-                workspace_id,
-                max(128, int(context_budget_tokens or DEFAULT_MEMORY_CONTEXT_BUDGET_TOKENS)),
-            ),
+            self._run_retrieval_prefetch(cache_key, request),
             name=f"retrieval-prefetch-{cache_key}",
         )
         self.retrieval_prefetch_tasks[cache_key] = task
@@ -181,6 +186,7 @@ class ContextPrefetchCoordinator:
 
     def cancel_retrieval_prefetch(self, cache_key: str, *, clear_cache: bool = True) -> None:
         task = self.retrieval_prefetch_tasks.pop(cache_key, None)
+        self.retrieval_prefetch_requests.pop(cache_key, None)
         if task is not None and not task.done():
             task.cancel()
         if clear_cache:
@@ -189,31 +195,22 @@ class ContextPrefetchCoordinator:
     async def _run_retrieval_prefetch(
         self,
         cache_key: str,
-        query: str,
-        session_id: str | None,
-        workspace_id: str | None,
-        context_budget_tokens: int,
+        request: RetrievalRequest,
     ) -> None:
         pipeline = self.retrieval_pipeline
         if pipeline is None:
             return
-        request = RetrievalRequest(
-            query=query,
-            scope="workspace" if workspace_id else ("session" if session_id else None),
-            session_id=session_id,
-            workspace_id=workspace_id,
-            top_k=5,
-            layers=["profile", "working", "episodic", "relationship", "reflective", "semantic"],
-            context_budget_tokens=context_budget_tokens,
-        )
         data = await asyncio.to_thread(pipeline.recall, request)
+        if self.retrieval_prefetch_tasks.get(cache_key) is not asyncio.current_task():
+            return
         if not isinstance(data, dict) or not data.get("results"):
             return
         self.retrieval_prefetch_cache[cache_key] = {
-            "query": query,
-            "workspace_id": workspace_id,
+            "query": request.query,
+            "session_id": request.session_id,
+            "workspace_id": request.workspace_id,
             "recorded_at": time.monotonic(),
-            "context_budget_tokens": context_budget_tokens,
+            "context_budget_tokens": request.context_budget_tokens,
             "data": data,
         }
         while len(self.retrieval_prefetch_cache) > RETRIEVAL_PREFETCH_MAX_ENTRIES:
@@ -222,6 +219,7 @@ class ContextPrefetchCoordinator:
     def _prefetch_done(self, cache_key: str, task: asyncio.Task[None]) -> None:
         if self.retrieval_prefetch_tasks.get(cache_key) is task:
             self.retrieval_prefetch_tasks.pop(cache_key, None)
+            self.retrieval_prefetch_requests.pop(cache_key, None)
         if task.cancelled():
             return
         error = task.exception()
@@ -234,18 +232,38 @@ class ContextPrefetchCoordinator:
         cache_key: str,
         final_query: str,
         workspace_id: str | None,
+        session_id: str | None = None,
         context_budget_tokens: int = DEFAULT_MEMORY_CONTEXT_BUDGET_TOKENS,
     ) -> dict[str, Any] | None:
         task = self.retrieval_prefetch_tasks.get(cache_key)
+        expected_budget = max(128, int(context_budget_tokens or DEFAULT_MEMORY_CONTEXT_BUDGET_TOKENS))
         if task is not None and not task.done():
+            request = self.retrieval_prefetch_requests.get(cache_key)
+            if (
+                request is None
+                or request.session_id != session_id
+                or request.workspace_id != workspace_id
+                or request.context_budget_tokens != expected_budget
+                or not _query_matches_partial(request.query, final_query)
+            ):
+                self.cancel_retrieval_prefetch(cache_key)
+                return None
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=RETRIEVAL_PREFETCH_WAIT_SECONDS)
+            except asyncio.CancelledError:
+                foreground = asyncio.current_task()
+                if foreground is not None and foreground.cancelling():
+                    raise
+                return None
             except TimeoutError:
-                pass
+                self.cancel_retrieval_prefetch(cache_key)
+                return None
+            except Exception as exc:  # noqa: BLE001 - warming must preserve foreground recall
+                logger.debug("Retrieval prefetch unavailable for %s: %s", cache_key, exc)
+                return None
         cached = self.retrieval_prefetch_cache.pop(cache_key, None)
-        if not cached or cached.get("workspace_id") != workspace_id:
+        if not cached or cached.get("workspace_id") != workspace_id or cached.get("session_id") != session_id:
             return None
-        expected_budget = max(128, int(context_budget_tokens or DEFAULT_MEMORY_CONTEXT_BUDGET_TOKENS))
         if int(cached.get("context_budget_tokens") or expected_budget) != expected_budget:
             return None
         if time.monotonic() - float(cached.get("recorded_at") or 0) > SPECULATIVE_CONTEXT_TTL_SECONDS:

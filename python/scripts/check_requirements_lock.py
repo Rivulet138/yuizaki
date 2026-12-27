@@ -51,6 +51,8 @@ def _parse_requirements(path: Path, _seen: set[Path] | None = None) -> dict[str,
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
+        if line == "--extra-index-url https://download.pytorch.org/whl/cpu":
+            continue
         if line.startswith("-r "):
             included = (path.parent / line[3:].strip()).resolve()
             if not included.exists():

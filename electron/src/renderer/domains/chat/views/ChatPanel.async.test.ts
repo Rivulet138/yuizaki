@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createRenderer, h, nextTick, reactive, ref, ssrContextKey, type Ref } from 'vue'
 import type { ChatAttachment, ChatMessage } from '../../../../shared/types'
 import ChatPanel from './ChatPanel.vue'
+import { enumerateAudioInputDevices, type AudioInputDevice } from '@/audio/audio-capture'
 
 const mocks = vi.hoisted(() => ({
   store: {} as Record<string, unknown>, session: {} as Record<string, unknown>, domain: {} as Record<string, unknown>,
@@ -39,6 +40,31 @@ vi.mock('element-plus/es/components/dialog/style/css', () => ({}))
 vi.mock('element-plus/es/components/input/style/css', () => ({}))
 
 interface PanelState {
+  expandedComposerVisible: Ref<boolean>
+  expandedComposerText: Ref<string>
+  openExpandedComposer: () => void
+  applyExpandedComposer: () => void
+  sendExpandedComposer: () => void
+  quickPanel: { visible: boolean; query: string; selectedIndex: number; mode: 'slash' | 'mention' }
+  quickPanelItems: Ref<Array<{ id: string; disabled?: boolean; run: () => void }>>
+  quickPhraseDraft: { label: string; text: string }
+  quickPhrases: Ref<Array<{ id: string; label: string; text: string }>>
+  addQuickPhrase: () => void
+  removeQuickPhrase: (id: string) => void
+  resetQuickPhrases: () => void
+  openQuickPanel: (mode: 'slash' | 'mention', query?: string) => void
+  runQuickPanelItem: (item: { disabled?: boolean; run: () => void }) => void
+  audioInputDevices: Ref<AudioInputDevice[]>
+  audioDevicesLoading: Ref<boolean>
+  refreshAudioInputDevices: () => Promise<void>
+  voiceMode: Ref<'tap' | 'hold'>
+  isHoldActive: Ref<boolean>
+  beginHoldToTalk: () => Promise<void>
+  endHoldToTalk: () => void
+  messagesContainer: Ref<HTMLElement | null>
+  showScrollBtn: Ref<boolean>
+  checkScrollPosition: () => void
+  scrollToBottom: () => Promise<void>
   refreshModelOptions: (force?: boolean) => Promise<void>
   settingsStore: { state: { llm: { provider: string; base_url: string; api_key: string; timeout: number; model: string } } }
   modelOptions: Ref<string[]>
@@ -59,6 +85,7 @@ interface PanelState {
   handleCreateBranch: (index: number, message: ChatMessage) => Promise<void>
   handleSelectSession: (id: string) => Promise<void>
   handleCreateSession: () => Promise<void>
+  handleDeleteSession: (id: string) => Promise<void>
   handleSendComposer: () => void
   translateComposerInput: () => Promise<void>
   handleTranslateMessage: (message: ChatMessage, index: number) => Promise<void>
@@ -86,7 +113,7 @@ const renderer = createRenderer<object, object>({
 describe('chat panel asynchronous composer ownership', () => {
   let state: PanelState
   let app: ReturnType<typeof renderer.createApp>
-  let chatState: { currentSessionId: string; currentWorkspaceId: string; messages: ChatMessage[]; isGenerating: boolean }
+  let chatState: { currentSessionId: string; currentWorkspaceId: string; messages: ChatMessage[]; isGenerating: boolean; currentText: string; asrPartialText: string }
   let session: { activeSessionId: string }
   beforeEach(async () => {
     vi.clearAllMocks()
@@ -98,7 +125,7 @@ describe('chat panel asynchronous composer ownership', () => {
       setTimeout, clearTimeout,
     }))
     vi.stubGlobal('FileReader', Reader)
-    chatState = reactive({ currentSessionId: 'a', currentWorkspaceId: 'workspace', messages: [], isGenerating: false })
+    chatState = reactive({ currentSessionId: 'a', currentWorkspaceId: 'workspace', messages: [], isGenerating: false, currentText: '', asrPartialText: '' })
     mocks.workspace = reactive({ activeWorkspaceId: 'workspace', activeWorkspace: { context: {
       promptMode: 'auto', promptEngineering: {}, roleCard: {}, worldBook: {},
     } } })
@@ -108,7 +135,7 @@ describe('chat panel asynchronous composer ownership', () => {
       sessions: [{ id: 'a', workspace_id: 'workspace' }, { id: 'b', workspace_id: 'workspace' }],
       setActiveSession: (id: string) => { session.activeSessionId = id },
     })
-    mocks.domain = { chatState, inputText: ref(''), isRecording: ref(false), socketDomain: { isConnected: ref(true) } }
+    mocks.domain = { chatState, inputText: ref(''), startMic: vi.fn(async () => undefined), stopMic: vi.fn(), isRecording: ref(false), socketDomain: { isConnected: ref(true) } }
     mocks.store = {
       chatOptions: reactive({ translation_target: 'en', max_tokens: 256 }), setPromptProfile: vi.fn(), setChatOptions: vi.fn(),
       translateText: mocks.translate, sendChat: mocks.send,
@@ -130,6 +157,33 @@ describe('chat panel asynchronous composer ownership', () => {
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+  it.each(['currentText', 'asrPartialText', 'messages'] as const)('preserves history reading position during %s updates', async (field) => {
+    const container = { scrollTop: 100, scrollHeight: 1000, clientHeight: 200 } as HTMLElement
+    state.messagesContainer.value = container
+    state.checkScrollPosition()
+    if (field === 'messages') chatState.messages.push({ role: 'assistant', content: 'new reply' })
+    else chatState[field] = 'new text'
+    await nextTick()
+    await nextTick()
+    expect(container.scrollTop).toBe(100)
+    expect(state.showScrollBtn.value).toBe(true)
+  })
+
+  it('follows streaming near the bottom and returns to the bottom on explicit send', async () => {
+    const container = { scrollTop: 800, scrollHeight: 1000, clientHeight: 200 } as HTMLElement
+    state.messagesContainer.value = container
+    state.checkScrollPosition()
+    chatState.currentText = 'delta'
+    await nextTick()
+    await nextTick()
+    expect(container.scrollTop).toBe(1000)
+    container.scrollTop = 100
+    state.checkScrollPosition()
+    state.inputText.value = 'new question'
+    state.handleSendComposer()
+    await nextTick()
+    expect(container.scrollTop).toBe(1000)
   })
   it.each(['delete', 'clear', 'context'] as const)('does not apply a %s confirmation to a newly selected session', async (action) => {
     let confirm!: () => void
@@ -278,6 +332,51 @@ describe('chat panel asynchronous composer ownership', () => {
     expect(mocks.replace).toHaveBeenCalledTimes(1)
   })
 
+  it('syncs a selected session workspace before routing and loading history', async () => {
+    mocks.session.sessions[1] = { id: 'b', workspace_id: 'other' }
+    const syncWorkspace = vi.fn(async (id: string) => { mocks.workspace.activeWorkspaceId = id })
+    const reloadSessions = vi.fn(async () => undefined)
+    mocks.workspace.setActiveWorkspaceSynced = syncWorkspace
+    mocks.session.loadSessions = reloadSessions
+    await state.handleSelectSession('b')
+    expect(syncWorkspace).toHaveBeenCalledExactlyOnceWith('other')
+    expect(reloadSessions).toHaveBeenCalledOnce()
+    expect(mocks.replace).toHaveBeenCalledExactlyOnceWith('/w/other/chat/b')
+    expect(mocks.store.loadHistory).toHaveBeenCalledExactlyOnceWith('b', 'other')
+  })
+
+  it('discards history loading when a session selection loses ownership during routing', async () => {
+    let finishFirstRoute!: () => void
+    mocks.replace.mockReturnValueOnce(new Promise<void>(resolve => { finishFirstRoute = resolve }))
+    const selectingB = state.handleSelectSession('b')
+    await nextTick()
+    const selectingA = state.handleSelectSession('a')
+    await selectingA
+    vi.mocked(mocks.store.loadHistory as ReturnType<typeof vi.fn>).mockClear()
+    finishFirstRoute()
+    await selectingB
+    expect(mocks.store.loadHistory).not.toHaveBeenCalledWith('b', 'workspace')
+  })
+
+  it('recovers to the remaining active session after deleting the current session', async () => {
+    mocks.confirm.mockResolvedValueOnce(undefined)
+    const sessions = mocks.session.sessions as Array<{ id: string; workspace_id: string }>
+    Object.defineProperty(mocks.session, 'activeSession', {
+      configurable: true,
+      get: () => sessions.find(item => item.id === session.activeSessionId),
+    })
+    mocks.session.deleteSession = vi.fn(async (id: string) => {
+      const index = sessions.findIndex(item => item.id === id)
+      if (index >= 0) sessions.splice(index, 1)
+      session.activeSessionId = sessions[0]?.id || 'default'
+    })
+    await state.handleDeleteSession('a')
+    expect(mocks.session.deleteSession).toHaveBeenCalledExactlyOnceWith('a', 'workspace')
+    expect(chatState.currentSessionId).toBe('b')
+    expect(mocks.replace).toHaveBeenCalledExactlyOnceWith('/w/workspace/chat/b')
+    expect(mocks.store.loadHistory).toHaveBeenCalledExactlyOnceWith('b', 'workspace')
+  })
+
   it('keeps a newer session selection when an older create request returns', async () => {
     let release!: (value: { id: string }) => void
     mocks.createSession.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
@@ -381,6 +480,99 @@ describe('chat panel asynchronous composer ownership', () => {
     reject(new Error('late failure'))
     await creating
     expect(mocks.error).not.toHaveBeenCalled()
+  })
+
+  it('applies expanded drafts, sends through the composer, and clears the editor on session change', async () => {
+    state.inputText.value = 'draft'
+    state.openExpandedComposer()
+    expect(state.expandedComposerText.value).toBe('draft')
+    state.expandedComposerText.value = 'applied'
+    state.applyExpandedComposer()
+    expect(state.inputText.value).toBe('applied')
+    expect(state.expandedComposerVisible.value).toBe(false)
+    state.openExpandedComposer()
+    state.expandedComposerText.value = 'sent'
+    state.sendExpandedComposer()
+    expect(mocks.send).toHaveBeenCalledWith('sent', expect.any(Object))
+    state.openExpandedComposer()
+    state.expandedComposerText.value = 'abandoned'
+    session.activeSessionId = 'b'
+    expect(state.expandedComposerVisible.value).toBe(false)
+    expect(state.expandedComposerText.value).toBe('')
+    await nextTick()
+  })
+
+  it('persists custom phrases and applies a filtered slash entry without its trigger', async () => {
+    Object.assign(state.quickPhraseDraft, { label: ' Custom ', text: ' phrase text ' })
+    state.addQuickPhrase()
+    await nextTick()
+    expect(state.quickPhraseDraft).toEqual({ label: '', text: '' })
+    const saved = JSON.parse(window.localStorage.getItem('yuizaki.chat.quickPhrases')!)
+    expect(saved.at(-1)).toMatchObject({ label: 'Custom', text: 'phrase text' })
+    state.inputText.value = 'hello /Custom'
+    await nextTick()
+    expect(state.quickPanel.visible).toBe(true)
+    expect(state.quickPanelItems.value).toHaveLength(1)
+    state.runQuickPanelItem(state.quickPanelItems.value[0]!)
+    expect(state.inputText.value).toBe('hello\nphrase text')
+    expect(state.quickPanel.visible).toBe(false)
+    state.removeQuickPhrase(saved.at(-1).id)
+    expect(state.quickPhrases.value.some(phrase => phrase.label === 'Custom')).toBe(false)
+    state.resetQuickPhrases()
+    expect(state.quickPhrases.value).toHaveLength(4)
+  })
+
+  it('selects a mentioned model and skips disabled quick panel entries', async () => {
+    state.inputText.value = 'hello @test'
+    await nextTick()
+    state.runQuickPanelItem(state.quickPanelItems.value[0]!)
+    expect(mocks.store.chatOptions).toMatchObject({ model: 'test-model' })
+    expect(state.inputText.value).toBe('hello ')
+    state.openQuickPanel('slash')
+    const disabledIndex = state.quickPanelItems.value.findIndex(item => item.disabled)
+    expect(disabledIndex).toBeGreaterThanOrEqual(0)
+    state.runQuickPanelItem(state.quickPanelItems.value[disabledIndex]!)
+    expect(state.quickPanel.visible).toBe(true)
+    state.runQuickPanelItem(state.quickPanelItems.value.find(item => !item.disabled)!)
+    expect(state.quickPanel.visible).toBe(false)
+  })
+
+  it('loads audio input devices once while discovery is pending and clears failed results', async () => {
+    const enumerate = vi.mocked(enumerateAudioInputDevices)
+    let resolveDevices!: (devices: AudioInputDevice[]) => void
+    enumerate.mockReturnValueOnce(new Promise(resolve => { resolveDevices = resolve }))
+    const discovery = state.refreshAudioInputDevices()
+    await state.refreshAudioInputDevices()
+    expect(enumerate).toHaveBeenCalledTimes(1)
+    expect(state.audioDevicesLoading.value).toBe(true)
+    const devices: AudioInputDevice[] = [{ deviceId: 'mic-1', label: 'Microphone' }]
+    resolveDevices(devices)
+    await discovery
+    expect(state.audioInputDevices.value).toEqual(devices)
+    expect(state.audioDevicesLoading.value).toBe(false)
+    enumerate.mockRejectedValueOnce(new Error('device unavailable'))
+    await state.refreshAudioInputDevices()
+    expect(state.audioInputDevices.value).toEqual([])
+    expect(state.audioDevicesLoading.value).toBe(false)
+  })
+
+  it('deduplicates hold starts and stops an active hold when switching to tap mode', async () => {
+    let release!: () => void
+    const startMic = vi.mocked(mocks.domain.startMic as () => Promise<void>)
+    const stopMic = vi.mocked(mocks.domain.stopMic as () => void)
+    startMic.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve }))
+    state.voiceMode.value = 'hold'
+    const starting = state.beginHoldToTalk()
+    await state.beginHoldToTalk()
+    expect(startMic).toHaveBeenCalledTimes(1)
+    expect(state.isHoldActive.value).toBe(true)
+    state.voiceMode.value = 'tap'
+    await nextTick()
+    expect(stopMic).toHaveBeenCalledTimes(1)
+    state.endHoldToTalk()
+    expect(stopMic).toHaveBeenCalledTimes(1)
+    release()
+    await starting
   })
 
 })

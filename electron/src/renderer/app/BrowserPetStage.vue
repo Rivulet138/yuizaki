@@ -210,10 +210,9 @@ const handleLlmControl = (event: Event): void => {
   renderer.applyPetControlDirective(directive)
 }
 
-const shouldDriveEmbeddedLipSync = (): boolean => false
 
 const handleTtsPlayUrl = (event: Event): void => {
-  if (!renderer || shouldDriveEmbeddedLipSync()) return
+  if (!renderer) return
   const detail = (event as CustomEvent<{
     audio_url?: unknown
     generationId?: string
@@ -257,14 +256,14 @@ const handleAudioEnded = (event: Event): void => {
 }
 
 const handleLipSyncLevel = (event: Event): void => {
-  if (!renderer || shouldDriveEmbeddedLipSync()) return
+  if (!renderer) return
   const detail = (event as CustomEvent<PetLipSyncLevelPayload>).detail
   if (!detail || typeof detail !== 'object') return
   renderer.setExternalLipSync(detail)
 }
 
 const handleLipSyncViseme = (event: Event): void => {
-  if (!renderer || shouldDriveEmbeddedLipSync()) return
+  if (!renderer) return
   const detail = (event as CustomEvent<PetLipSyncVisemePayload>).detail
   if (!detail || typeof detail !== 'object') return
   renderer.setExternalViseme(detail)

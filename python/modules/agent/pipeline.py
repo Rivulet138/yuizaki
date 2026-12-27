@@ -154,12 +154,14 @@ class AgentPipeline:
         cache_key: str,
         final_query: str,
         workspace_id: str | None,
+        session_id: str | None = None,
         context_budget_tokens: int = 1200,
     ) -> dict[str, Any] | None:
         return await self._context_prefetch.take_retrieval_prefetch(
             cache_key=cache_key,
             final_query=final_query,
             workspace_id=workspace_id,
+            session_id=session_id,
             context_budget_tokens=context_budget_tokens,
         )
 
@@ -199,6 +201,7 @@ class AgentPipeline:
 
     async def prepare_context(self, ctx: AgentRequestContext):
         ctx = await self.normalize_input(ctx)
+        await self._context_stage.load_workspace_presets(ctx, logger)
         self._append_runtime_loop(
             ctx,
             stage="observe",

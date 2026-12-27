@@ -46,10 +46,10 @@
           <p v-if="importReport.skipped.length > 50">{{ t('memoryPanel.importSkippedTruncated', { count: importReport.skipped.length }) }}</p>
         </details>
       </section>
-      <p v-if="deletePreflightLoading" role="status">{{ memoryText('正在预检删除影响…', 'Checking deletion effects…') }}</p>
+      <p v-if="deletePreflightLoading" role="status">{{ t('memoryPanel.deletionPreflight') }}</p>
       <p v-if="deletePreflightError" role="alert">{{ deletePreflightError }}</p>
       <details v-if="batchResults.length" class="memory-import-report" open>
-        <summary>{{ memoryText('最近批处理逐项结果', 'Latest batch item results') }} · {{ batchContext }}</summary>
+        <summary>{{ t('memoryPanel.batchResults') }} · {{ batchContext }}</summary>
         <ul><li v-for="item in batchResults" :key="item.id"><code>{{ item.id }}</code> · {{ item.status }} · {{ item.detail }}</li></ul>
       </details>
       <nav class="memory-tabs" role="tablist" :aria-label="t('memoryPanel.tabsAria')">
@@ -153,7 +153,7 @@ import { memoryClient } from '@/api/clients/memory-client'
 import type { MemoryDeletePreview, MemoryImportResult, MemoryIndexRebuildJob, MemoryIndexStatus, MemoryMaintenancePolicyPayload, MemoryMaintenancePreview } from '@/api/clients/memory-client'
 import { getMemoryIndexUiStatus } from '../memory-index-status'
 import type { MemoryDoc } from '../composables/useMemoryDomain'
-import { memoryText, memoryIndexLabel, memoryDeletionNote, memoryIndexCleanupStatus, memoryDeletionResultText } from '../memory-feedback'
+import { memoryIndexLabel, memoryDeletionNote, memoryIndexCleanupStatus, memoryDeletionResultText } from '../memory-feedback'
 import { memoryInspectorActionsKey } from '../components/memory-panel-types'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { t } from '@/i18n'
@@ -428,8 +428,8 @@ const refreshAfterDeletion = async (authorityConfirmed = true) => {
   try { await refreshMemoryState() }
   catch (error) {
     ElMessage.warning((authorityConfirmed
-      ? memoryText('权威删除结果已保留；列表刷新失败：', 'Authority deletion result preserved; list refresh failed: ')
-      : memoryText('列表刷新失败：', 'List refresh failed: ')) + describeFailure(error, t('memoryPanel.docDeleteFailed')))
+      ? t('memoryPanel.deletionRefreshFailed')
+      : t('memoryPanel.refreshFailed')) + describeFailure(error, t('memoryPanel.docDeleteFailed')))
   }
 }
 
@@ -578,7 +578,7 @@ const openLayerInLibrary = (layer: string) => {
 
 const selectDocFromAdvanced = (id: string) => {
   if (!docs.value.some(doc => doc.id === id)) {
-    ElMessage.warning(memoryText('此结果不在当前资料库范围，请先切换到结果所属范围再查看。', 'This result is outside the current library. Switch to its scope to inspect it.'))
+    ElMessage.warning(t('memoryPanel.resultOutsideScope'))
     return
   }
   selectDocById(id)
@@ -747,7 +747,7 @@ const refreshIndexStatus = async () => {
       lastObservedRebuildJob.value = job
       rebuildMonitorError.value = ''
     } else if (lastObservedRebuildJob.value && !rebuildTerminalStates.has(lastObservedRebuildJob.value.state)) {
-      rebuildMonitorError.value = memoryText('当前服务未找到此前的重建任务，终态未知。可以重新发起重建。', 'The service no longer has the previous rebuild job. Its final state is unknown. A new rebuild can be started.')
+      rebuildMonitorError.value = t('memoryPanel.rebuildJobMissing')
       activeRebuildJobId = ''
       rebuildMonitorSequence += 1
       rebuildIndexLoading.value = false
@@ -863,7 +863,7 @@ const handleMemoryImportFile = async (event: Event) => {
         && (candidate.id === undefined || typeof candidate.id === 'string')
         && (candidate.metadata === undefined || (candidate.metadata !== null && typeof candidate.metadata === 'object' && !Array.isArray(candidate.metadata)))
     })
-    if (importDocs.length !== envelope.docs.length) throw new Error(memoryText('备份中包含无效记录，尚未导入。请检查正文、ID和metadata格式。', 'The backup contains invalid records. Nothing was imported. Check text, IDs and metadata.'))
+    if (importDocs.length !== envelope.docs.length) throw new Error(t('memoryPanel.invalidBackup'))
     if (!importDocs.length) throw new Error(t('memoryPanel.importEmpty'))
     if (context !== memoryContextKey() || memoryPanelDisposed) return
     const targetLabel = [options.scope, options.workspaceId, options.sessionId].filter(Boolean).join(' / ')
@@ -873,7 +873,7 @@ const handleMemoryImportFile = async (event: Event) => {
       t('memoryPanel.importConfirmMessage', {
         count: importDocs.length,
         scope: scopeLabel(options.scope) + ' · ' + targetLabel,
-        note: (duplicateCount ? t('memoryPanel.importConfirmNote', { count: duplicateCount }) + ' · ' : '') + memoryText('备份原范围将重新映射到此目标范围；保留软遗忘状态。', 'The backup scope will be remapped to this target scope; soft-forgotten state is preserved.'),
+        note: (duplicateCount ? t('memoryPanel.importConfirmNote', { count: duplicateCount }) + ' · ' : '') + t('memoryPanel.importScopeRemap'),
       }),
       t('memoryPanel.importConfirmTitle'),
       { confirmButtonText: t('memoryPanel.importStart'), cancelButtonText: t('memoryPanel.cancel'), type: 'info' },
@@ -978,7 +978,7 @@ const monitorMemoryIndexRebuild = async (jobId: string, announceCompletion: bool
   let polls = 0
   try {
     while (canReadMemory() && activeRebuildJobId === jobId && monitorSequence === rebuildMonitorSequence) {
-      if (++polls > 240) throw new Error(memoryText('已停止自动跟踪，重建终态未知；刷新状态以继续核对。', 'Automatic tracking stopped; final rebuild state unknown. Refresh status to check again.'))
+      if (++polls > 240) throw new Error(t('memoryPanel.trackingStopped'))
       const response = await memoryClient.getIndexRebuildJob(jobId)
       if (!canReadMemory() || activeRebuildJobId !== jobId || monitorSequence !== rebuildMonitorSequence) return
       projectRebuildJob(response.job, response.index_status)
@@ -1065,7 +1065,7 @@ const parseJsonObject = (rawValue: string, label: string) => {
 const submitQuery = async () => {
   if (!queryForm.query.trim() || queryRequest.loading) return
   if (queryForm.scope === 'session' && !sessionStore.activeSession) {
-    ElMessage.warning(memoryText('会话范围需要当前会话。', 'Session scope requires an active session.'))
+    ElMessage.warning(t('memoryPanel.sessionRequired'))
     return
   }
   feedbackById.value = {}
@@ -1255,10 +1255,10 @@ const batchUpdateVisibleDocs = async (
       }
     }
     const done = new Set(batchResults.value.map(item => item.id))
-    for (const target of targets) if (!done.has(target.id)) batchResults.value.push({ id: target.id, status: 'skipped', detail: memoryText('范围或面板已切换，未执行', 'Scope or panel changed; not executed') })
+    for (const target of targets) if (!done.has(target.id)) batchResults.value.push({ id: target.id, status: 'skipped', detail: t('memoryPanel.batchSkipped') })
     if (memoryPanelDisposed) return
     if (batchResults.value.every(item => item.status === 'success')) ElMessage.success(t('memoryPanel.batchProcessed', { count: targets.length }))
-    else ElMessage.warning(memoryText('批处理未全部成功，请查看逐项结果。', 'Some items did not succeed. Review the item results.'))
+    else ElMessage.warning(t('memoryPanel.batchIncomplete'))
     await refreshMemoryState()
   } finally { batchActionLoading.value = false }
 }
@@ -1321,10 +1321,10 @@ const batchDeleteVisibleDocs = async () => {
       }
     }
     const done = new Set(batchResults.value.map(item => item.id))
-    for (const doc of targets) if (!done.has(doc.id)) batchResults.value.push({ id: doc.id, status: 'skipped', detail: memoryText('范围或面板已切换，未执行', 'Scope or panel changed; not executed') })
+    for (const doc of targets) if (!done.has(doc.id)) batchResults.value.push({ id: doc.id, status: 'skipped', detail: t('memoryPanel.batchSkipped') })
     if (memoryPanelDisposed) return
     const complete = batchResults.value.every(item => item.status === 'success')
-    const message = t('memoryPanel.batchDeleted', { count: batchDeleteProgress.done }) + (complete ? '' : ' · ' + memoryText('部分条目失败、跳过或索引清理待核对；请查看逐项结果。', 'Some items failed, were skipped or await index cleanup confirmation. Review item results.'))
+    const message = t('memoryPanel.batchDeleted', { count: batchDeleteProgress.done }) + (complete ? '' : ' · ' + t('memoryPanel.batchCleanupIncomplete'))
     deletionReport.value = { message, warning: !complete }
     if (complete) ElMessage.success(message)
     else ElMessage.warning(message)
@@ -1339,7 +1339,7 @@ const submitEditDoc = async () => {
   const target = editTarget.value
   if (!target || !editForm.text.trim() || updateRequest.loading || batchActionLoading.value) return
   if (editContext !== memoryContextKey()) {
-    ElMessage.warning(memoryText('范围已切换；草稿已保留，请回到原范围保存。', 'Scope changed; draft preserved. Return to the original scope to save.'))
+    ElMessage.warning(t('memoryPanel.scopeChangedDraft'))
     return
   }
   const key = editDraftKey
@@ -1406,7 +1406,7 @@ const deletePreviewMessage = (preview: MemoryDeletePreview) => {
   if (preview.affected_message_count) parts.push(t('memoryPanel.deletePreviewMessages', { count: preview.affected_message_count }))
   parts.push(memoryDeletionNote())
   const effects = preview.effects as MemoryDeletePreview['effects'] & { prefetch?: string }
-  if (effects.prefetch === 'invalidated') parts.push(memoryText('预取缓存将失效。', 'Prefetch cache will be invalidated.'))
+  if (effects.prefetch === 'invalidated') parts.push(t('memoryPanel.prefetchInvalidated'))
   return parts.join(t('memoryPanel.clauseSeparator'))
 }
 

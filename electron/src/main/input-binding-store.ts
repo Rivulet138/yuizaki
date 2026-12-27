@@ -9,7 +9,7 @@ import {
 } from '../shared/input-bindings'
 
 const INPUT_BINDINGS_FILENAME = 'input-bindings.json'
-const INPUT_BINDINGS_SCHEMA_VERSION = 1
+const INPUT_BINDINGS_SCHEMA_VERSION = 2
 
 export class InputBindingStore {
   private readonly filePath: string
@@ -41,10 +41,15 @@ export class InputBindingStore {
       const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8')) as Record<string, unknown>
       const migrated = normalizeInputBindingSettings(raw)
       if (raw['schemaVersion'] !== INPUT_BINDINGS_SCHEMA_VERSION) {
-        // Older files implicitly enabled a native global mouse hook. Require
-        // an explicit opt-in once so existing installations get the safe
-        // startup behavior without losing their keyboard bindings.
-        migrated.pushToTalk.enabled = false
+        // Schema 1 introduced explicit opt-in for the native mouse hook.
+        if (raw['schemaVersion'] !== 1) migrated.pushToTalk.enabled = false
+        // Replace the original defaults, which can be reserved or occupied on Windows.
+        if (migrated.keyboard.toggleVision === 'Control+Alt+V') {
+          migrated.keyboard.toggleVision = DEFAULT_INPUT_BINDINGS.keyboard.toggleVision
+        }
+        if (migrated.keyboard.emergencyStop === 'Control+Shift+Escape') {
+          migrated.keyboard.emergencyStop = DEFAULT_INPUT_BINDINGS.keyboard.emergencyStop
+        }
         this.settings = migrated
         this.save()
       }

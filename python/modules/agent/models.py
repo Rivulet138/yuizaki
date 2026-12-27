@@ -246,6 +246,7 @@ class PluginSnapshot:
     version: str
     enabled: bool
     loaded: bool
+    workspace_optional: bool = False
     error: str | None = None
     config: dict[str, Any] | None = None
     config_schema: dict[str, Any] | None = None

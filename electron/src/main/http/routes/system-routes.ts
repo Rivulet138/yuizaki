@@ -69,12 +69,14 @@ export const restoreVaultedLlmCredential = (
   const baseUrl = typeof llm['base_url'] === 'string' ? llm['base_url'].trim() : ''
   if (provider === 'ollama' || provider === 'lmstudio') return body
   try {
-    const hostname = new URL(baseUrl).hostname.toLowerCase()
-    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]') return body
+    const endpoint = new URL(baseUrl)
+    if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') return body
+    if (['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) return body
   } catch {
     return body
   }
-  const vaultedKey = credentials['llm.api_key']
+  const profileId = typeof llm['profile_id'] === 'string' ? llm['profile_id'] : ''
+  const vaultedKey = profileId ? credentials[`llm.profiles.${profileId}.api_key`] : credentials['llm.api_key']
   if (!vaultedKey) return body
   return { ...body, llm: { ...llm, api_key: vaultedKey } }
 }
@@ -115,7 +117,7 @@ const proxyPythonJson = async (
   url: URL,
   ctx: Parameters<HttpRouteHandler>[4],
   bodyOverride?: unknown,
-  onSuccess?: (body: unknown) => void,
+  onSuccess?: (body: unknown) => void | Promise<void>,
 ) => {
   let body = bodyOverride !== undefined
     ? bodyOverride
@@ -161,28 +163,28 @@ const proxyPythonJson = async (
   }
   if (response.ok) {
     try {
-      onSuccess?.(body)
+      await onSuccess?.(body)
+      if (method === 'PATCH' && url.pathname === '/api/settings/' && body !== undefined) {
+        const changed = await ctx.providerCredentialStore.captureSettingsPayload(body)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      } else if (method === 'POST' && url.pathname.startsWith('/api/settings/') && body !== undefined) {
+        const fieldPath = decodeURIComponent(url.pathname.slice('/api/settings/'.length))
+        const changed = await ctx.providerCredentialStore.captureSettingValue(fieldPath, body)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      } else if (method === 'DELETE' && url.pathname.startsWith('/api/settings/')) {
+        const fieldPath = decodeURIComponent(url.pathname.slice('/api/settings/'.length))
+        const changed = await ctx.providerCredentialStore.delete(fieldPath)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      }
     } catch {
       sendJson(res, 500, { error: 'Credential persistence failed after backend accepted the request' })
       return
-    }
-    if (method === 'PATCH' && url.pathname === '/api/settings/' && body !== undefined) {
-      const changed = ctx.providerCredentialStore.captureSettingsPayload(body)
-      if (changed) {
-        ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
-      }
-    } else if (method === 'POST' && url.pathname.startsWith('/api/settings/') && body !== undefined) {
-      const fieldPath = decodeURIComponent(url.pathname.slice('/api/settings/'.length))
-      const changed = ctx.providerCredentialStore.captureSettingValue(fieldPath, body)
-      if (changed) {
-        ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
-      }
-    } else if (method === 'DELETE' && url.pathname.startsWith('/api/settings/')) {
-      const fieldPath = decodeURIComponent(url.pathname.slice('/api/settings/'.length))
-      const changed = ctx.providerCredentialStore.delete(fieldPath)
-      if (changed) {
-        ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
-      }
     }
   }
   sendJson(res, response.status, payload)
@@ -526,11 +528,18 @@ const validateRestoreDestination = (targetPath: string): string | null => {
   const relativeParts = path.relative(parsed.root, parentDir).split(path.sep).filter(Boolean)
   for (const part of relativeParts) {
     currentPath = path.join(currentPath, part)
-    if (!fs.existsSync(currentPath)) {
-      break
-    }
-    if (fs.lstatSync(currentPath).isSymbolicLink()) {
-      return 'backup restore target parent must not be a symbolic link'
+    try {
+      const parentStats = fs.lstatSync(currentPath)
+      const resolvedParent = fs.realpathSync.native(currentPath)
+      // Windows junctions are not reported as symbolic links by lstat. Comparing
+      // the canonical path with the lexical absolute path catches junctions and
+      // links at every ancestor without resolving the same link on both sides.
+      if (parentStats.isSymbolicLink() || comparablePath(resolvedParent) !== comparablePath(path.resolve(currentPath))) {
+        return 'backup restore target parent must not be a symbolic link'
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') break
+      throw error
     }
   }
 
@@ -1019,8 +1028,7 @@ export const handleSystemRoutes: HttpRouteHandler = async (_req, res, method, ur
     const selection = await collectBackupTargets(ctx)
     const backupRoot = resolveBackupRoot()
     fs.mkdirSync(backupRoot, { recursive: true })
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
-    const backupDir = fs.mkdtempSync(path.join(backupRoot, `backup-${timestamp}-`))
+    const backupDir = fs.mkdtempSync(path.join(backupRoot, 'backup-'))
 
     const manifest = await createBackupManifest(backupDir, selection)
 
@@ -1132,7 +1140,7 @@ export const handleSystemRoutes: HttpRouteHandler = async (_req, res, method, ur
     sendJson(res, 200, {
       ok: true,
       schemaVersion: 'yuizaki.twitch-credentials.v1',
-      ...ctx.providerCredentialStore.getTwitchCredentialStatus(),
+      ...await ctx.providerCredentialStore.getTwitchCredentialStatus(),
     })
     return true
   }
@@ -1152,7 +1160,7 @@ export const handleSystemRoutes: HttpRouteHandler = async (_req, res, method, ur
       typeof body[field] === 'string'
       || body[`clear${field.charAt(0).toUpperCase()}${field.slice(1)}`] === true,
     )
-    if (touchesCredential && !ctx.providerCredentialStore.isSecureStorageAvailable()) {
+    if (touchesCredential && !(await ctx.providerCredentialStore.isSecureStorageAvailable())) {
       sendJson(res, 503, { ok: false, error: 'secure_credential_storage_unavailable' })
       return true
     }
@@ -1163,8 +1171,8 @@ export const handleSystemRoutes: HttpRouteHandler = async (_req, res, method, ur
       url,
       ctx,
       body,
-      () => {
-        const changed = ctx.providerCredentialStore.captureTwitchCredentials(body)
+      async () => {
+        const changed = await ctx.providerCredentialStore.captureTwitchCredentials(body)
         if (changed) {
           ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
         }
@@ -1191,7 +1199,7 @@ export const handleSystemRoutes: HttpRouteHandler = async (_req, res, method, ur
       typeof body[field] === 'string'
       || body[`clear${field.charAt(0).toUpperCase()}${field.slice(1)}`] === true,
     )
-    if (touchesSecret && !ctx.providerCredentialStore.isSecureStorageAvailable()) {
+    if (touchesSecret && !(await ctx.providerCredentialStore.isSecureStorageAvailable())) {
       sendJson(res, 503, { ok: false, error: 'secure_credential_storage_unavailable' })
       return true
     }
@@ -1202,8 +1210,8 @@ export const handleSystemRoutes: HttpRouteHandler = async (_req, res, method, ur
       url,
       ctx,
       body,
-      (payload) => {
-        const changed = ctx.providerCredentialStore.captureConnectorCredentials(connectorId, payload)
+      async (payload) => {
+        const changed = await ctx.providerCredentialStore.captureConnectorCredentials(connectorId, payload)
         if (changed) {
           ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
         }

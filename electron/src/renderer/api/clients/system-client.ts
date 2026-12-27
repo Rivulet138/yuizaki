@@ -180,16 +180,11 @@ export const systemClient = {
   removeMcp: async (serverName: string) => requestJson<{ ok: boolean }>(`${CONTROL_ORIGIN}/api/system/mcp/${encodeURIComponent(serverName)}`, { method: 'DELETE' }),
   refreshMcp: async (serverName: string) => requestJson<MCPRefreshResponse>(`${CONTROL_ORIGIN}/api/system/mcp/${encodeURIComponent(serverName)}/refresh`, { method: 'POST', timeoutMs: MCP_OPERATION_TIMEOUT_MS }),
   agentPlugins: async () => requestJson<AgentPluginsSnapshot>(`${CONTROL_ORIGIN}/api/system/agent-plugins`),
+  reloadAgentPlugin: async (pluginId: string) => requestJson<AgentPluginMutationResponse>(`${CONTROL_ORIGIN}/api/system/agent-plugins/${encodeURIComponent(pluginId)}/reload`, { method: 'POST' }),
   toggleAgentPlugin: async (pluginId: string, enabled: boolean) => requestJson<AgentPluginMutationResponse>(`${CONTROL_ORIGIN}/api/system/agent-plugins/${encodeURIComponent(pluginId)}/toggle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }) }),
   updateAgentPluginConfig: async (pluginId: string, config: Record<string, unknown>) => requestJson<AgentPluginMutationResponse>(`${CONTROL_ORIGIN}/api/system/agent-plugins/${encodeURIComponent(pluginId)}/config`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(config) }),
   agentTrace: async () => requestJson<AgentTraceSnapshot>(`${CONTROL_ORIGIN}/api/system/agent-trace`),
   experienceMetrics: async () => requestJson<ExperienceMetricsSnapshot>(`${CONTROL_ORIGIN}/api/system/experience-metrics`),
-  productMetricsConsent: async () => requestJson<{ consented: boolean; scope: string; transport: string }>(`${CONTROL_ORIGIN}/api/system/product-metrics/consent`),
-  patchProductMetricsConsent: async (consented: boolean) => requestJson<{ consented: boolean; scope: string; transport: string }>(`${CONTROL_ORIGIN}/api/system/product-metrics/consent`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ consented }),
-  }),
   schedules: async () => requestJson<SchedulesSnapshot>(`${CONTROL_ORIGIN}/api/system/schedules`),
   createOnceSchedule: async (payload: { name: string; prompt: string; run_after_seconds: number }) => requestJson<ScheduleMutationResponse>(`${CONTROL_ORIGIN}/api/system/schedules/once`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
   createIntervalSchedule: async (payload: { name: string; prompt: string; interval_seconds: number }) => requestJson<ScheduleMutationResponse>(`${CONTROL_ORIGIN}/api/system/schedules/interval`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
@@ -378,11 +373,11 @@ export const systemClient = {
   connectorDelivery: async (connectorId: MessageConnectorConfigSnapshot['id'], deliveryKey: string): Promise<ConnectorDeliveryLookup> => {
     const result = await requestJson<{ ok: boolean; connector_id: string; delivery_key: string; found: boolean; status: string; delivery: RawConnectorDelivery | null; external_side_effects: boolean }>(`${CONTROL_ORIGIN}/api/system/connectors/${encodeURIComponent(connectorId)}/deliveries?delivery_key=${encodeURIComponent(deliveryKey)}`)
     if (!result.ok || result.connector_id !== connectorId || result.delivery_key !== deliveryKey || typeof result.found !== 'boolean' || result.external_side_effects !== false) {
-      throw new Error('宿主未返回原 delivery 的精确只读状态；保持未知')
+      throw new Error('The host did not return the exact read-only delivery state. Keeping it unknown.')
     }
     const delivery = result.delivery ? normalizeConnectorDelivery(result.delivery) : null
     if ((result.found && (!delivery || delivery.deliveryKey !== deliveryKey || delivery.connectorId !== connectorId || delivery.status !== result.status)) || (!result.found && (delivery || result.status !== 'unknown'))) {
-      throw new Error('原 delivery 状态或身份不一致；保持未知')
+      throw new Error('The original delivery state or identity is inconsistent. Keeping it unknown.')
     }
     return { ok: true, connectorId, deliveryKey, found: result.found, status: result.status, delivery, externalSideEffects: false }
   },

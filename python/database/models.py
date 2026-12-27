@@ -85,6 +85,8 @@ class Workspace(Base):
     color: Mapped[str | None] = mapped_column(String(32))
     companion_profile_id: Mapped[str] = mapped_column(String(50), ForeignKey("companions.id"), nullable=False, default="default")
     default_model: Mapped[str | None] = mapped_column(String(100))
+    llm_profile_id: Mapped[str | None] = mapped_column(String(100))
+    plugin_preset: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     system_prompt: Mapped[str | None] = mapped_column(Text)
     tool_preset: Mapped[str | None] = mapped_column(Text)
     memory_scope: Mapped[str | None] = mapped_column(String(32), default="workspace")

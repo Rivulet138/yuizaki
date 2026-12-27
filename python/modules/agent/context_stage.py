@@ -40,7 +40,8 @@ class ContextStage:
         logger: logging.Logger | None = None,
     ) -> AgentRequestContext:
         log = logger or logging.getLogger(__name__)
-        await self._load_workspace_presets(ctx, log)
+        if not ctx.extra.get("workspace_presets_loaded"):
+            await self.load_workspace_presets(ctx, log)
         user_text = self._user_text(ctx)
         if not user_text.strip():
             return ctx
@@ -63,8 +64,8 @@ class ContextStage:
         return ctx
 
     @staticmethod
-    async def _load_workspace_presets(ctx: AgentRequestContext, log: logging.Logger) -> None:
-        if not ctx.workspace_id or not ctx.tool_registry:
+    async def load_workspace_presets(ctx: AgentRequestContext, log: logging.Logger) -> None:
+        if not ctx.workspace_id:
             return
         bindings = get_runtime_bindings(ctx)
         db_repo = bindings.db_repo or ctx.extra.get("db_repo")
@@ -88,8 +89,37 @@ class ContextStage:
             raw_mcp_preset = workspace.get("mcp_preset_id")
             if isinstance(raw_mcp_preset, str) and raw_mcp_preset.strip():
                 ctx.extra["workspace_mcp_preset"] = [raw_mcp_preset.strip()]
+            plugin_preset = workspace.get("plugin_preset")
+            if isinstance(plugin_preset, list):
+                ctx.extra["workspace_plugin_preset"] = list(plugin_preset)
+                if ctx.plugin_manager and ctx.tool_registry:
+                    excluded = ctx.plugin_manager.excluded_workspace_tools(ctx)
+                    allowed = [tool.name for tool in ctx.tool_registry.list() if tool.name not in excluded]
+                    for key in ("workspace_tool_preset", "allowed_tool_names"):
+                        existing = ctx.extra.get(key)
+                        ctx.extra[key] = [name for name in allowed if existing is None or name in existing]
+            profile_id = str(workspace.get("llm_profile_id") or "").strip()
+            if profile_id and ctx.llm_client is not None:
+                selected = ctx.llm_client.resolve_profile(profile_id)
+                if selected is None:
+                    raise ValueError(f"工作区模型档案不可用，请重新选择模型档案 {profile_id}")
+                if selected._http is None:
+                    await selected.connect()
+                ctx.llm_client = selected
+                ctx.model = selected.model
+                settings = selected.profile_settings
+                for field in ("temperature", "top_p", "top_k", "min_p", "frequency_penalty", "presence_penalty", "repetition_penalty"):
+                    if settings.get(field) is not None:
+                        setattr(ctx, field, settings[field])
+                if settings.get("default_max_output_tokens"):
+                    ctx.max_tokens = int(settings["default_max_output_tokens"])
+            if workspace.get("default_model"):
+                ctx.model = workspace["default_model"]
+            ctx.extra["workspace_presets_loaded"] = True
+        except ValueError:
+            raise
         except Exception as exc:  # noqa: BLE001 - optional preset degrades locally
-            log.warning("[pipeline] workspace tool_preset parse failed: %s", exc)
+            log.warning("[pipeline] workspace preset loading failed: %s", exc)
 
     @staticmethod
     def _user_text(ctx: AgentRequestContext) -> str:
@@ -109,23 +139,28 @@ class ContextStage:
     ) -> None:
         try:
             context_budget_tokens = self._context_budget_tokens(ctx)
+            prefetch_kwargs: dict[str, Any] = {
+                "cache_key": ctx.sid,
+                "final_query": user_text,
+                "workspace_id": ctx.workspace_id,
+                "session_id": ctx.session_id,
+                "context_budget_tokens": context_budget_tokens,
+            }
             try:
-                data = await take_retrieval_prefetch(
-                    cache_key=ctx.sid,
-                    final_query=user_text,
-                    workspace_id=ctx.workspace_id,
-                    context_budget_tokens=context_budget_tokens,
-                )
-            except TypeError as exc:
-                # Keep custom runtime integrations written against the old
-                # callback shape working while they migrate to budgets.
-                if "context_budget_tokens" not in str(exc):
-                    raise
-                data = await take_retrieval_prefetch(
-                    cache_key=ctx.sid,
-                    final_query=user_text,
-                    workspace_id=ctx.workspace_id,
-                )
+                while True:
+                    try:
+                        data = await take_retrieval_prefetch(**prefetch_kwargs)
+                        break
+                    except TypeError as exc:
+                        # Preserve custom callbacks using the earlier keyword shapes.
+                        unsupported = next((key for key in ("session_id", "context_budget_tokens")
+                                            if key in prefetch_kwargs and f"unexpected keyword argument '{key}'" in str(exc)), None)
+                        if unsupported is None:
+                            raise
+                        prefetch_kwargs.pop(unsupported)
+            except Exception as exc:  # noqa: BLE001 - optional cache miss retries authoritative recall
+                logging.getLogger(__name__).debug("Retrieval prefetch unavailable: %s", exc)
+                data = None
             prefetch_hit = data is not None
             if data is None:
                 request = RetrievalRequest(

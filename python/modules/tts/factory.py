@@ -27,6 +27,8 @@ def create_tts_client(
     mode: str,
     save_mode: str,
     audio_cache_dir: Path,
+    response_format: str = "wav",
+    pcm_sample_rate: int = 24000,
     diagnostics: VoiceDiagnostics | None = None,
 ) -> TTSProviderClient:
     normalized_provider = provider.strip().lower()
@@ -37,6 +39,8 @@ def create_tts_client(
             model=model,
             voice=voice,
             timeout=timeout,
+            response_format=response_format,
+            pcm_sample_rate=pcm_sample_rate,
             audio_cache_dir=audio_cache_dir,
             diagnostics=diagnostics,
         )

@@ -603,6 +603,18 @@ describe('settings panel operation boundaries', () => {
     expect(state.runtimeReload.value.sections.svc.state).toBe('applied')
   })
 
+  it('exposes reactive resource view and cancellable IDs used by the template', () => {
+    expect(state.resourceView.value).toBeNull()
+    expect(state.cancellableResourceIds.value).toEqual([])
+    state.activeResourceIds.value = ['tts']
+    state.resourceStatus.value = {
+      ...emptyResources(),
+      activeDownloads: [{ resourceId: 'sherpa', phase: 'downloading' }],
+    }
+    expect(state.resourceView.value.activeDownloads.map(({ resourceId, phase }) => ({ resourceId, phase }))).toEqual([{ resourceId: 'sherpa', phase: 'downloading' }])
+    expect(state.cancellableResourceIds.value).toEqual(['tts', 'sherpa'])
+  })
+
   it('retains only unfinished resources for a partial retry', async () => {
     const status = { ...emptyResources(), tts: { ready: true }, sherpa: { ready: false, state: 'partial' } }
     await state.runResourceCommand('test', async () => ({ success: false, errorCode: 'network_timeout', message: 'partial failure', status }), ['tts', 'sherpa'])

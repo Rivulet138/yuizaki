@@ -14,6 +14,7 @@ import type {
   PetImportableModelType,
   PetModelImportMode,
 } from '../shared/resource-manager'
+import { logger } from './logger'
 
 export const isImportableModelType = (value: unknown): value is PetImportableModelType =>
   value === 'live2d' || value === 'vrm'
@@ -214,6 +215,7 @@ export const importLocalModelFromPath = async (
     modelId: importedModel.id,
     modelType: importedModel.type,
   }))
+  logger.info(`[Pet] local model imported: ${importedModel.id} (${importedModel.type})`)
 
   return {
     success: true,
@@ -236,6 +238,7 @@ export const deleteLocalModelById = (
   }
 
   const fresh = refreshPetCatalog(ctx, { fallbackMissingToDefault: true })
+  logger.info(`[Pet] local model deleted: ${modelId}`)
   return {
     success: true,
     state: fresh.state,

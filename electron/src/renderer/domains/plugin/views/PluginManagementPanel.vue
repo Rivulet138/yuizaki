@@ -173,7 +173,7 @@
             <el-table-column prop="startedAt" :label="t('pluginPanel.columnStartedAt')" min-width="160" />
             <el-table-column prop="status" :label="t('pluginPanel.columnStatus')" min-width="210">
               <template #default="scope">
-                <el-tag size="small" type="info">{{ cancellationStates[scope.row.invocationId] && scope.row.status !== 'cancelled' ? (currentLocale === 'zh-CN' ? '取消已接受，等待终态' : 'Cancellation accepted; awaiting final state') : executionStatusLabel(scope.row.status) }}</el-tag>
+                <el-tag size="small" type="info">{{ cancellationStates[scope.row.invocationId] && scope.row.status !== 'cancelled' ? ('Cancellation accepted; awaiting final state') : executionStatusLabel(scope.row.status) }}</el-tag>
               </template>
             </el-table-column>
             <el-table-column :label="t('pluginPanel.columnActions')" width="100">

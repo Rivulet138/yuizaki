@@ -67,6 +67,8 @@ const state = reactive<SettingsState>({
     model: 'tts-1',
     voice: 'alloy',
     timeout: 60,
+    response_format: 'wav',
+    pcm_sample_rate: 24000,
   },
   asr: {
     provider: 'sherpa-onnx',

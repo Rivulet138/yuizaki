@@ -151,6 +151,13 @@ class PolicyEngine:
         if remembered is True and (
             not tool.allow_remembered_decision or tool.risk_level in {"high", "critical"}
         ):
+            # A previously persisted allow must not become active again if the
+            # current tool definition has moved to fresh approval. Remove the
+            # stale grant while it is being rejected so later re-registration
+            # cannot silently resurrect it under weaker metadata.
+            with self._store_lock:
+                self._remembered.pop(scope_key, None)
+                self._save_store()
             remembered = None
         if remembered is not None and (not force_confirm or remembered is False):
             return PolicyDecision(allowed=remembered, reason="remembered")
@@ -239,6 +246,12 @@ class PolicyEngine:
                     "agent_request_id": agent_request_id,
                     "capability_call_id": capability_call_id,
                     "permission_scope": scope,
+                    "tool_name": tool.name,
+                    "allow_remembered_decision": (
+                        "true" if tool.allow_remembered_decision
+                        and tool.risk_level not in {"high", "critical"}
+                        else "false"
+                    ),
                 }
             self._append_audit(PermissionAuditRecord(
                 timestamp=datetime.now().isoformat(),
@@ -323,6 +336,14 @@ class PolicyEngine:
             if future is None or future.done():
                 return False
 
+            # Bind persisted grants to the capability and scope that produced
+            # the prompt. Reply fields cannot broaden that authority.
+            tool_name = metadata.get("tool_name") or tool_name
+            permission_scope = metadata.get("permission_scope") or permission_scope
+            remember = bool(
+                remember
+                and (not allowed or metadata.get("allow_remembered_decision") != "false")
+            )
             remembered_snapshot = dict(self._remembered)
             audit_snapshot = list(self._audit)
             try:

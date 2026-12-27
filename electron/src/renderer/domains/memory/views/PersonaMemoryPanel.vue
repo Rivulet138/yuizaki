@@ -8,7 +8,7 @@
         <el-button type="primary" plain :loading="loading" :disabled="loading" @click="loadHeartbeat">{{ t('memoryView.personaRefresh') }}</el-button>
       </div>
 
-      <p role="status">角色：{{ heartbeat?.active_companion?.name || '未知' }} ({{ heartbeat?.active_companion?.id || '-' }}) · 角色配置模型：{{ heartbeat?.active_companion?.model_id || '未知' }} · 当前模型：{{ avatarCapabilities?.modelId || '未知' }} / {{ avatarCapabilities?.modelType || '-' }}</p>
+      <p role="status">{{ t('memoryView.personaLabel') }}{{ heartbeat?.active_companion?.name || t('memoryView.personaUnknown') }} ({{ heartbeat?.active_companion?.id || '-' }}) · {{ t('memoryView.personaConfiguredModel') }}{{ heartbeat?.active_companion?.model_id || t('memoryView.personaUnknown') }} · {{ t('memoryView.personaCurrentModel') }}{{ avatarCapabilities?.modelId || t('memoryView.personaUnknown') }} / {{ avatarCapabilities?.modelType || '-' }}</p>
       <el-alert v-if="avatarError" :title="avatarError" type="warning" :closable="false" />
       <el-alert v-if="loadError" :title="loadError" type="warning" show-icon :closable="false" />
 
@@ -25,10 +25,10 @@
       </el-card>
 
       <el-card shadow="never">
-        <template #header>{{ t('memoryView.personaLatestBehavior') }} · 历史记录</template>
+        <template #header>{{ t('memoryView.personaLatestBehavior') }} · {{ t('memoryView.personaHistory') }}</template>
         <el-empty v-if="!latestBehaviorEvent" :description="t('memoryView.personaNoInterceptedEvents')" />
         <div v-else class="event-section">
-          <p>记录于 {{ formatEventTime(latestBehaviorEvent.at) }}</p>
+          <p>{{ t('memoryView.personaRecordedAt', { time: formatEventTime(latestBehaviorEvent.at) }) }}</p>
           <el-descriptions :column="2" border>
             <el-descriptions-item :label="t('memoryView.personaType')">{{ behaviorTypeLabel(latestBehaviorEvent.type) }}</el-descriptions-item>
             <el-descriptions-item :label="t('memoryView.personaTriggerReason')">{{ latestBehaviorEvent.trigger_reason || '-' }}</el-descriptions-item>
@@ -48,8 +48,8 @@
           />
 
           <div class="button-row">
-            <el-button size="small" type="primary" plain :loading="triggeringEmotion" :disabled="triggeringEmotion || !latestBehaviorEvent.emotion_id || !canTriggerEmotion" :title="canTriggerEmotion ? '向当前模型发送表情' : '能力未确认或角色与当前模型不匹配；请同步角色与模型后重试'" @click="triggerEmotion">{{ t('memoryView.personaTriggerEmotion') }}</el-button>
-            <el-button size="small" type="primary" plain :loading="triggeringMotion" :disabled="triggeringMotion || !latestBehaviorEvent.motion_group || !canTriggerMotion" :title="canTriggerMotion ? '向当前模型发送动作' : '当前模型未提供该 motion，或角色与当前模型不匹配；可改用聊天建议'" @click="triggerMotion">{{ t('memoryView.personaTriggerMotion') }}</el-button>
+            <el-button size="small" type="primary" plain :loading="triggeringEmotion" :disabled="triggeringEmotion || !latestBehaviorEvent.emotion_id || !canTriggerEmotion" :title="canTriggerEmotion ? t('memoryView.personaEmotionTitle') : t('memoryView.personaEmotionDisabled')" @click="triggerEmotion">{{ t('memoryView.personaTriggerEmotion') }}</el-button>
+            <el-button size="small" type="primary" plain :loading="triggeringMotion" :disabled="triggeringMotion || !latestBehaviorEvent.motion_group || !canTriggerMotion" :title="canTriggerMotion ? t('memoryView.personaMotionTitle') : t('memoryView.personaMotionDisabled')" @click="triggerMotion">{{ t('memoryView.personaTriggerMotion') }}</el-button>
             <el-button size="small" type="success" plain @click="pushPromptToAdvice">{{ t('memoryView.personaPushAdvice') }}</el-button>
           </div>
         </div>
@@ -138,7 +138,7 @@ const canTriggerMotion = computed(() => avatarMatchesPersona.value && avatarCapa
   && avatarCapabilities.value.motions.some((motion) => motion.group === latestBehaviorEvent.value?.motion_group && motion.index === 0)
   && uiCapabilities.capability('hostHttp').available)
 const formatEventTime = (value?: string | null) => {
-  if (!value) return '时间未知'
+  if (!value) return t('memoryView.personaUnknownTime')
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
 }
@@ -152,7 +152,7 @@ const loadAvatar = async () => {
   } catch (error) {
     if (requestId !== heartbeatLoadSequence) return
     avatarCapabilities.value = null
-    avatarError.value = describeFailure(error, '当前模型能力读取失败')
+    avatarError.value = describeFailure(error, t('memoryView.personaAvatarLoadFailed'))
   }
 }
 
@@ -239,10 +239,10 @@ const replayAvatarAction = async (action: AvatarAction) => {
     actions: [action],
   })
   if (sequence !== heartbeatLoadSequence || !pageLifecycle.active.value) return
-  if (!result || result.commandId !== commandId) throw new Error('动作响应身份不匹配；结果未知，请先同步模型状态。')
-  if (result.status === 'completed') ElMessage.success('当前模型动作已完成。')
-  else if (result.status === 'accepted' || result.status === 'started') ElMessage.info('动作请求已接受；渲染完成以舞台反馈为准。')
-  else ElMessage.warning(result.message || `动作未完成：${result.status}`)
+  if (!result || result.commandId !== commandId) throw new Error(t('memoryView.personaResponseMismatch'))
+  if (result.status === 'completed') ElMessage.success(t('memoryView.personaActionCompleted'))
+  else if (result.status === 'accepted' || result.status === 'started') ElMessage.info(t('memoryView.personaActionAccepted'))
+  else ElMessage.warning(result.message || t('memoryView.personaActionIncomplete', { status: result.status }))
 }
 
 const triggerEmotion = async () => {

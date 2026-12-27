@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import re
 import subprocess
-from pathlib import Path
-from urllib.parse import unquote
+from pathlib import Path, PureWindowsPath
+from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKDOWN_LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
@@ -53,8 +53,43 @@ def local_link_target(document: Path, raw_target: str) -> Path | None:
     target = raw_target.strip().split(maxsplit=1)[0].strip("<>")
     if not target or target.startswith("#") or target.lower().startswith(IGNORED_SCHEMES):
         return None
-    path_part = unquote(target.split("#", 1)[0])
-    return (document.parent / path_part).resolve()
+
+    parsed = urlsplit(target)
+    if parsed.scheme.lower() == "file":
+        if parsed.netloc and not re.fullmatch(r"[a-zA-Z]:", parsed.netloc):
+            return None
+        path_part = f"{parsed.netloc}{parsed.path}" if parsed.netloc else parsed.path
+    else:
+        path_part = target.split("#", 1)[0]
+    path_part = unquote(path_part)
+    # Source evidence links may end with an editor-style line and column.
+    path_part = re.sub(r":\d+(?::\d+)?$", "", path_part)
+
+    windows_path = PureWindowsPath(path_part)
+    if windows_path.is_absolute():
+        absolute_path = Path(path_part)
+        if absolute_path.exists():
+            return absolute_path.resolve()
+        path_parts = [part.casefold() for part in windows_path.parts]
+        root_name = ROOT.name.casefold()
+        if root_name in path_parts:
+            root_index = len(path_parts) - 1 - path_parts[::-1].index(root_name)
+            relative_parts = windows_path.parts[root_index + 1:]
+            return (ROOT.joinpath(*relative_parts)).resolve()
+        return absolute_path.resolve()
+
+    resolved = (document.parent / path_part).resolve()
+    if resolved.exists():
+        return resolved
+    path_parts = Path(path_part).parts
+    root_name = ROOT.name.casefold()
+    matching_root = next(
+        (index for index in range(len(path_parts) - 1, -1, -1) if path_parts[index].casefold() == root_name),
+        None,
+    )
+    if matching_root is not None:
+        return ROOT.joinpath(*path_parts[matching_root + 1:]).resolve()
+    return resolved
 
 
 def main() -> int:

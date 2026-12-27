@@ -1,4 +1,4 @@
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from route_manifest import build_route_manifest
 
 
@@ -59,3 +59,23 @@ def test_route_manifest_accepts_explicit_prefix_boundary() -> None:
 
     assert [entry["path"] for entry in manifest["routes"]] == ["/health"]
     assert manifest["proxy_prefixes"] == ["/health"]
+
+
+def test_route_manifest_includes_nested_router_prefixes() -> None:
+    app = FastAPI()
+    outer = APIRouter(prefix="/api")
+    inner = APIRouter(prefix="/nested")
+
+    @inner.get("/item")
+    async def item() -> dict[str, bool]:
+        return {"ok": True}
+
+    outer.include_router(inner)
+    app.include_router(outer)
+
+    assert build_route_manifest(app)["routes"] == [{
+        "path": "/api/nested/item",
+        "methods": ["GET"],
+        "name": "item",
+        "proxy": True,
+    }]

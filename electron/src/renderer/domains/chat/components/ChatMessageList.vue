@@ -1,5 +1,5 @@
 <template>
-  <div v-for="({ message, answer }, index) in presentedMessages" :key="message.id ?? index">
+  <div v-for="({ message, answer, answerHtml }, index) in presentedMessages" :key="message.id ?? index">
     <div v-if="contextStartIndex === index && index > 0" class="context-start-divider">
       <span>{{ t('chatPanel.message.contextStart') }}</span>
     </div>
@@ -59,7 +59,7 @@
               <span
                 v-if="answer"
                 class="md-content"
-                v-html="renderMarkdown(answer)"
+                v-html="answerHtml"
               ></span>
               <div
                 v-if="message.agentSteps?.length || message.memorySources?.length"
@@ -295,10 +295,10 @@ const extractVisibleAnswer = (content: string) => {
   return match?.[2]?.trim() || withoutTaggedReasoning
 }
 
-const presentedMessages = computed(() => props.messages.map((message) => ({
-  message,
-  answer: message.role === 'user' ? message.content : extractVisibleAnswer(message.content),
-})))
+const presentedMessages = computed(() => props.messages.map((message) => {
+  const answer = message.role === 'user' ? message.content : extractVisibleAnswer(message.content)
+  return { message, answer, answerHtml: message.role === 'user' ? '' : renderMarkdown(answer) }
+}))
 const searchMatchSet = computed(() => new Set(props.searchMatches))
 const currentAssistantAnswer = computed(() => extractVisibleAnswer(props.currentText))
 const messageRowClass = (role: ChatMessage['role']) => role === 'user' ? 'items-end' : 'items-start'

@@ -9,6 +9,21 @@ DEFAULT_LOG_MAX_BYTES = 5 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 3
 
 
+class ImportantEventsFilter(logging.Filter):
+    """Keep user actions and failures visible in the default log level."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return (
+            record.levelno >= logging.WARNING
+            or record.name == "yuizaki.activity"
+            or record.name.startswith(("yuizaki.svc", "modules.agent_plugins", "routes.i18n"))
+            or record.name == "yuizaki" and record.getMessage().startswith((
+                "LLM client", "Vision LLM", "Dedicated vision LLM", "TTS client",
+                "ASR ", "SenseVoice final ASR", "SVC client", "OCR client",
+            ))
+        )
+
+
 def _bounded_env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:
     try:
         value = int(os.getenv(name, str(default)))
@@ -63,6 +78,11 @@ def configure_application_logging(default_log_file: Path, log_format: str) -> No
 
     root_logger = logging.getLogger()
     root_logger.setLevel(level)
+    important_events = ImportantEventsFilter()
+    if level > logging.DEBUG:
+        for handler in root_logger.handlers:
+            if not any(isinstance(item, ImportantEventsFilter) for item in handler.filters):
+                handler.addFilter(important_events)
     log_file = Path(os.getenv("YUIZAKI_PYTHON_LOG_FILE") or default_log_file)
     max_bytes = _bounded_env_int(
         "YUIZAKI_LOG_MAX_BYTES",
@@ -78,7 +98,7 @@ def configure_application_logging(default_log_file: Path, log_format: str) -> No
     )
     try:
         log_file.parent.mkdir(parents=True, exist_ok=True)
-        install_rotating_file_handler(
+        handler = install_rotating_file_handler(
             root_logger,
             log_file,
             level=level,
@@ -86,5 +106,7 @@ def configure_application_logging(default_log_file: Path, log_format: str) -> No
             max_bytes=max_bytes,
             backup_count=backup_count,
         )
+        if level > logging.DEBUG and not any(isinstance(item, ImportantEventsFilter) for item in handler.filters):
+            handler.addFilter(important_events)
     except OSError as exc:
         root_logger.warning("Failed to initialize Python file logging: %s", exc)

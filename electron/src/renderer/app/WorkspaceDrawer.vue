@@ -68,9 +68,26 @@
 
       <section class="drawer-section">
         <h3>{{ t('workspaceDrawer.capabilities.title') }}</h3>
-        <div class="summary-link">
-          <span>{{ t('workspaceDrawer.capabilities.model') }}</span><strong>{{ workspace.default_model || t('workspaceDrawer.capabilities.globalModel') }}</strong>
-        </div>
+        <el-form label-position="top" class="w-full">
+          <el-form-item :label="t('workspaceDrawer.capabilities.modelProfile')">
+            <el-select :model-value="workspace.llm_profile_id || ''" class="w-full" @change="updateField('llm_profile_id', $event || null)">
+              <el-option :label="t('workspaceDrawer.capabilities.globalModel')" value="" />
+              <el-option v-for="profile in modelProfiles" :key="profile.id" :label="profile.label" :value="profile.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="t('workspaceDrawer.capabilities.model')">
+            <el-input :model-value="workspace.default_model || ''" :placeholder="t('workspaceDrawer.capabilities.profileModel')" @change="updateField('default_model', $event)" />
+          </el-form-item>
+          <el-form-item :label="t('workspaceDrawer.capabilities.plugins')">
+            <el-select :model-value="workspace.plugin_preset == null ? 'global' : 'custom'" class="w-full" @change="updateField('plugin_preset', $event === 'global' ? null : optionalPlugins.filter(plugin => plugin.enabled).map(plugin => plugin.id))">
+              <el-option :label="t('workspaceDrawer.capabilities.globalPlugins')" value="global" />
+              <el-option :label="t('workspaceDrawer.capabilities.customPlugins')" value="custom" />
+            </el-select>
+            <el-select v-if="workspace.plugin_preset != null" :model-value="workspace.plugin_preset" multiple class="w-full" @change="updateField('plugin_preset', $event)">
+              <el-option v-for="plugin in optionalPlugins" :key="plugin.id" :label="plugin.name" :value="plugin.id" :disabled="!plugin.enabled || !plugin.loaded" />
+            </el-select>
+          </el-form-item>
+        </el-form>
         <div class="summary-link">
           <span>{{ t('workspaceDrawer.capabilities.memory') }}</span><strong>{{ memoryScopeSummary }}</strong>
         </div>
@@ -97,7 +114,11 @@ import { ElDrawer, ElForm, ElFormItem } from 'element-plus'
 import 'element-plus/es/components/drawer/style/css'
 import 'element-plus/es/components/form/style/css'
 import 'element-plus/es/components/form-item/style/css'
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
+import { settingsClient, systemClient } from '@/api/client'
+import type { PluginSnapshot } from '@/../shared/agent'
+import type { LlmProviderProfile } from '@/api/clients/settings-client'
 import type { CompanionRuntimeSnapshot } from '@/../shared/agent'
 import { parseProactiveOpportunityIdentity } from '@/../shared/proactive'
 import type { WorkspaceRecord } from '@/../shared/workspace'
@@ -116,11 +137,27 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
-  (e: 'update-field', field: string, value: string): void
+  (e: 'update-field', field: string, value: string | string[] | null): void
   (e: 'set-muted', value: boolean): void
 }>()
 
 const { t } = useI18n()
+const availableProfiles = ref<Record<string, LlmProviderProfile>>({})
+const optionalPlugins = ref<PluginSnapshot[]>([])
+const modelProfiles = computed(() => Object.entries(availableProfiles.value).map(([id, profile]) => ({
+  id,
+  label: `${id} · ${profile.model || profile.provider || id}`,
+})))
+watch(() => props.visible, async (visible) => {
+  if (!visible) return
+  try {
+    const [settings, plugins] = await Promise.all([settingsClient.load(), systemClient.agentPlugins()])
+    availableProfiles.value = settings.llm.profiles || {}
+    optionalPlugins.value = plugins.plugins.filter(plugin => plugin.workspace_optional)
+  } catch {
+    ElMessage.error(t('workspaceDrawer.capabilities.loadFailed'))
+  }
+}, { immediate: true })
 const proactiveOpportunity = computed(() => {
   const events = props.runtimeSnapshot?.heartbeat?.behavior_events ?? []
   for (let index = events.length - 1; index >= 0; index -= 1) {
@@ -129,7 +166,7 @@ const proactiveOpportunity = computed(() => {
   }
   return null
 })
-const updateField = (field: string, value: string) => emit('update-field', field, value)
+const updateField = (field: string, value: string | string[] | null) => emit('update-field', field, value)
 const canonicalRoute = (panel: string) => `/w/${encodeURIComponent(props.workspace.id)}/${panel}`
 const emitMuted = (value: Event) => {
   if (!(value.target instanceof HTMLInputElement)) return

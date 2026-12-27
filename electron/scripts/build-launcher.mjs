@@ -14,8 +14,8 @@ const requestedArch = process.argv
   .find(argument => argument.startsWith('--arch='))
   ?.slice('--arch='.length) || (process.arch === 'arm64' ? 'arm64' : 'amd64')
 
-const hostTarget = process.platform === 'win32' ? 'windows' : 'linux'
-const validTargets = new Set(['current', 'windows', 'linux', 'all'])
+const hostTarget = process.platform === 'win32' ? 'windows' : process.platform
+const validTargets = new Set(['current', 'windows', 'linux', 'darwin', 'all'])
 const validArchitectures = new Set(['amd64', 'arm64'])
 if (!validTargets.has(requestedTarget)) {
   console.error(`[ERROR] Unsupported launcher target: ${requestedTarget}`)
@@ -27,11 +27,14 @@ if (!validArchitectures.has(requestedArch)) {
 }
 
 const targets = requestedTarget === 'all'
-  ? ['windows', 'linux']
+  ? ['windows', 'linux', 'darwin']
   : [requestedTarget === 'current' ? hostTarget : requestedTarget]
 
 for (const target of targets) {
-  const output = path.join(projectRoot, target === 'windows' ? 'YuizakiLauncher.exe' : 'YuizakiLauncher')
+  const outputName = target === 'windows'
+    ? 'YuizakiLauncher.exe'
+    : target === 'darwin' ? 'YuizakiLauncher-macos' : 'YuizakiLauncher'
+  const output = path.join(projectRoot, outputName)
   const result = spawnSync('go', [
     'build',
     '-trimpath',
@@ -56,6 +59,6 @@ for (const target of targets) {
     process.exit(1)
   }
   if (result.status !== 0) process.exit(result.status ?? 1)
-  if (target === 'linux' && process.platform !== 'win32') fs.chmodSync(output, 0o755)
+  if (target !== 'windows' && process.platform !== 'win32') fs.chmodSync(output, 0o755)
   console.log(`[OK] Built ${target}/${requestedArch}: ${output}`)
 }

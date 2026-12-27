@@ -237,17 +237,17 @@ async function createApp(): Promise<void> {
   petTray = new PetTray()
   pluginRegistry = new PluginRegistry()
   backendApiTokenStore = new BackendApiTokenStore(path.join(app.getPath('userData'), 'auth'))
-  providerCredentialStore = new ProviderCredentialStore(path.join(app.getPath('userData'), 'credentials'))
-  mcpConfigVault = new McpConfigVault(path.join(app.getPath('userData'), 'credentials'))
+  providerCredentialStore = await ProviderCredentialStore.create(path.join(app.getPath('userData'), 'credentials'))
+  mcpConfigVault = await McpConfigVault.create(path.join(app.getPath('userData'), 'credentials'))
   const runtimeRoot = resolveRuntimeProjectRoot()
   const settingsPaths = new Set<string>([path.join(runtimeRoot, 'python', 'config', 'settings.json')])
   if (isPackagedRuntime(runtimeRoot)) {
     settingsPaths.add(resolveWritableRuntimePaths(app.getPath('userData')).settingsPath)
   }
   for (const settingsPath of settingsPaths) {
-    providerCredentialStore.migratePlaintextSettings(settingsPath)
+    await providerCredentialStore.migratePlaintextSettings(settingsPath)
   }
-  providerCredentialStore.migratePlaintextConnectorState(path.join(runtimeRoot, 'python', 'data', 'message_connectors.json'))
+  await providerCredentialStore.migratePlaintextConnectorState(path.join(runtimeRoot, 'python', 'data', 'message_connectors.json'))
   inputBindingStore = new InputBindingStore(path.join(app.getPath('userData'), 'input'))
   const packageStateStore: JsonPackageStateStore = createDefaultPackageStateStore(app.getPath('userData'))
   const packageArtifactStore: LocalPackageArtifactStore = createDefaultPackageArtifactStore(app.getPath('userData'))

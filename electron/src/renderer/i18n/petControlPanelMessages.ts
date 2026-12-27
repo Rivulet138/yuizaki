@@ -9,6 +9,12 @@ import { definePanelMessages } from './definePanelMessages'
  */
 export const petControlPanelMessages = definePanelMessages({
   'zh-CN': {
+    'petControl.displayUnavailable': '显示器不可用：{error}；模型列表仍可使用。',
+    'petControl.catalogLoadFailed': '模型列表读取失败',
+    'petControl.displayLoadFailed': '显示器读取失败',
+    'petControl.actionResponseMismatch': '动作响应身份不匹配；结果未知，请同步模型状态。',
+    'petControl.operationCompleted': '{message} · 已完成',
+    'petControl.actionAccepted': '动作请求已接受；渲染完成以舞台反馈为准。',
     'petControl.title': '桌宠控制',
     'petControl.relationshipHistory': '关系历史',
     'petControl.statusAria': '桌宠状态',
@@ -236,6 +242,12 @@ export const petControlPanelMessages = definePanelMessages({
     'petControl.action.cancel': '取消',
   },
   'en-US': {
+    'petControl.displayUnavailable': 'Displays unavailable: {error}. The model list remains available.',
+    'petControl.catalogLoadFailed': 'Failed to load the model list',
+    'petControl.displayLoadFailed': 'Failed to load displays',
+    'petControl.actionResponseMismatch': 'Action response identity mismatch. The result is unknown. Sync model state.',
+    'petControl.operationCompleted': '{message} · Completed',
+    'petControl.actionAccepted': 'Action request accepted. Check the stage feedback for rendering completion.',
     'petControl.title': 'Pet control',
     'petControl.relationshipHistory': 'Relationship history',
     'petControl.statusAria': 'Pet status',
@@ -463,6 +475,12 @@ export const petControlPanelMessages = definePanelMessages({
     'petControl.action.cancel': 'Cancel',
   },
   'ja-JP': {
+    'petControl.displayUnavailable': 'ディスプレイを利用できません：{error}。モデル一覧は引き続き利用できます。',
+    'petControl.catalogLoadFailed': 'モデル一覧を読み込めませんでした',
+    'petControl.displayLoadFailed': 'ディスプレイを読み込めませんでした',
+    'petControl.actionResponseMismatch': '動作応答の識別情報が一致しません。結果は不明です。モデルの状態を同期してください。',
+    'petControl.operationCompleted': '{message} · 完了',
+    'petControl.actionAccepted': '動作リクエストを受け付けました。描画の完了はステージのフィードバックで確認してください。',
     'petControl.title': 'ペット操作',
     'petControl.relationshipHistory': '関係履歴',
     'petControl.statusAria': 'ペットの状態',

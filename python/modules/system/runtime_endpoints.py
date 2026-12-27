@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import re
 from collections.abc import Callable, Coroutine, Mapping
@@ -14,10 +15,13 @@ from .connector_registry import build_connector_registry_snapshot
 from .platform_capabilities import build_platform_capability_snapshot
 from .provider_registry import build_provider_registry_snapshot
 
+activity_logger = logging.getLogger("yuizaki.activity")
+
 __all__ = [
     "build_active_workspace_endpoint",
     "build_activity_frame_endpoints",
     "build_add_mcp_endpoint",
+    "build_agent_plugin_lifecycle_endpoint",
     "build_agent_plugin_state_endpoint",
     "build_agent_trace_state_endpoint",
     "build_cancel_schedule_endpoint",
@@ -82,7 +86,9 @@ def build_activity_frame_endpoints(
         return _service().get_settings(workspace_id)
 
     def patch_settings(workspace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return _service().patch_settings(workspace_id, payload)
+        result = _service().patch_settings(workspace_id, payload)
+        activity_logger.info("Proactive activity settings updated")
+        return result
 
     def list_frames(workspace_id: str, limit: int = 50) -> dict[str, Any]:
         return _service().list_frames(workspace_id, limit)
@@ -756,6 +762,8 @@ def build_disable_connector_endpoint(
             connector = await asyncio.to_thread(adapter_registry.disable, connector_id)
             if connector is None:
                 return {"ok": False, "connector": None, "error": "connector is not installed or cannot be disabled"}
+            if connector.get("state") == "disabled":
+                activity_logger.info("Connector %s disabled", connector_id)
             return {"ok": connector.get("state") == "disabled", "connector": connector}
         if not name or prefix not in {"mcp", "plugin"}:
             return {"ok": False, "connector": None, "error": "connector is not installed or cannot be disabled"}
@@ -765,7 +773,7 @@ def build_disable_connector_endpoint(
                 return {"ok": False, "connector": None, "error": "connector not found"}
             await mcp_manager.refresh_one(name, timeout_seconds=3.0)
         else:
-            result = await asyncio.to_thread(plugin_manager.set_enabled, name, False)
+            result = await plugin_manager.set_enabled(name, False)
             if result is None:
                 return {"ok": False, "connector": None, "error": "connector not found"}
         snapshot = await asyncio.to_thread(mcp_manager.snapshot)
@@ -1039,6 +1047,7 @@ def build_add_mcp_endpoint(mcp_manager: Any) -> Callable[[str, str, str, bool, s
         headers: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         server = await asyncio.to_thread(mcp_manager.add_server, name, base_url, transport, enabled, command, args, env, headers)
+        activity_logger.info("MCP server %s added (%s)", name, "enabled" if enabled else "disabled")
         await mcp_manager.refresh_one(name, timeout_seconds=3.0)
         return {"ok": True, "server": server}
 
@@ -1050,6 +1059,7 @@ def build_install_mcp_preset_endpoint(mcp_manager: Any) -> Callable[[str], Corou
         server = await asyncio.to_thread(mcp_manager.install_preset, preset_id)
         if server is None:
             return {"ok": False, "server": None, "error": "unknown_mcp_preset"}
+        activity_logger.info("MCP preset %s installed", preset_id)
         await mcp_manager.refresh_one(str(server.get("name") or preset_id), timeout_seconds=3.0)
         return {"ok": True, "server": server}
 
@@ -1059,6 +1069,8 @@ def build_install_mcp_preset_endpoint(mcp_manager: Any) -> Callable[[str], Corou
 def build_remove_mcp_endpoint(mcp_manager: Any) -> Callable[[str], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(server_name: str) -> dict[str, Any]:
         ok = await asyncio.to_thread(mcp_manager.remove_server, server_name)
+        if ok:
+            activity_logger.info("MCP server %s removed", server_name)
         return {"ok": ok}
 
     return _endpoint
@@ -1081,16 +1093,35 @@ def build_agent_plugin_state_endpoint(plugin_manager: Any) -> Callable[[], Corou
 
 def build_toggle_agent_plugin_endpoint(plugin_manager: Any) -> Callable[[str, bool], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(plugin_id: str, enabled: bool) -> dict[str, Any]:
-        state = await asyncio.to_thread(plugin_manager.set_enabled, plugin_id, enabled)
-        return {"ok": state is not None, "plugin": state}
+        try:
+            state = await plugin_manager.set_enabled(plugin_id, enabled)
+            return {"ok": state is not None, "plugin": state}
+        except Exception as exc:  # noqa: BLE001 - return plugin failures to the management UI.
+            return {"ok": False, "plugin": None, "error": str(exc) or type(exc).__name__}
+
+    return _endpoint
+
+
+def build_agent_plugin_lifecycle_endpoint(plugin_manager: Any) -> Callable[[str, str], Coroutine[Any, Any, dict[str, Any]]]:
+    async def _endpoint(plugin_id: str, action: str) -> dict[str, Any]:
+        if action not in {"reload", "unload"}:
+            return {"ok": False, "plugin": None, "error": "不支持的插件操作"}
+        try:
+            state = await getattr(plugin_manager, action)(plugin_id)
+            return {"ok": state is not None, "plugin": state}
+        except Exception as exc:  # noqa: BLE001 - return plugin failures to the management UI.
+            return {"ok": False, "plugin": None, "error": str(exc) or type(exc).__name__}
 
     return _endpoint
 
 
 def build_update_agent_plugin_config_endpoint(plugin_manager: Any) -> Callable[[str, dict[str, Any]], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(plugin_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        state = await plugin_manager.update_config(plugin_id, payload)
-        return {"ok": state is not None, "plugin": state}
+        try:
+            state = await plugin_manager.update_config(plugin_id, payload)
+            return {"ok": state is not None, "plugin": state}
+        except Exception as exc:  # noqa: BLE001 - return plugin failures to the management UI.
+            return {"ok": False, "plugin": None, "error": str(exc) or type(exc).__name__}
 
     return _endpoint
 
@@ -1104,14 +1135,19 @@ def build_imported_skills_state_endpoint(skill_store: Any) -> Callable[[], Corou
 
 def build_save_imported_skills_endpoint(skill_store: Any) -> Callable[[list[dict[str, Any]]], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(items: list[dict[str, Any]]) -> dict[str, Any]:
-        return await asyncio.to_thread(skill_store.replace, items)
+        result = await asyncio.to_thread(skill_store.replace, items)
+        activity_logger.info("Imported skills updated (%d items)", len(result.get("items", [])))
+        return result
 
     return _endpoint
 
 
 def build_remove_imported_skills_endpoint(skill_store: Any) -> Callable[[list[str]], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(skill_ids: list[str]) -> dict[str, Any]:
-        return await asyncio.to_thread(skill_store.remove_many, skill_ids)
+        result = await asyncio.to_thread(skill_store.remove_many, skill_ids)
+        if result.get("removed"):
+            activity_logger.info("Imported skills removed (%d items)", result["removed"])
+        return result
 
     return _endpoint
 
@@ -1143,6 +1179,7 @@ def build_system_status_endpoint(
 def build_create_once_schedule_endpoint(scheduler: Any) -> Callable[[str, str, int], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(name: str, prompt: str, run_after_seconds: int) -> dict[str, Any]:
         task = await scheduler.add_once(name, prompt, run_after_seconds)
+        activity_logger.info("Scheduled task %s created (once)", task.id)
         return {"ok": True, "task": task.__dict__}
 
     return _endpoint
@@ -1151,6 +1188,7 @@ def build_create_once_schedule_endpoint(scheduler: Any) -> Callable[[str, str, i
 def build_create_interval_schedule_endpoint(scheduler: Any) -> Callable[[str, str, int], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(name: str, prompt: str, interval_seconds: int) -> dict[str, Any]:
         task = await scheduler.add_interval(name, prompt, interval_seconds)
+        activity_logger.info("Scheduled task %s created (interval)", task.id)
         return {"ok": True, "task": task.__dict__}
 
     return _endpoint
@@ -1159,6 +1197,7 @@ def build_create_interval_schedule_endpoint(scheduler: Any) -> Callable[[str, st
 def build_remove_schedule_endpoint(scheduler: Any) -> Callable[[str], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(task_id: str) -> dict[str, Any]:
         await scheduler.remove_task(task_id)
+        activity_logger.info("Scheduled task %s removal requested", task_id)
         return {"ok": True}
 
     return _endpoint
@@ -1167,6 +1206,8 @@ def build_remove_schedule_endpoint(scheduler: Any) -> Callable[[str], Coroutine[
 def build_toggle_schedule_endpoint(scheduler: Any) -> Callable[[str, bool], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(task_id: str, enabled: bool) -> dict[str, Any]:
         task = await scheduler.set_enabled(task_id, enabled)
+        if task is not None:
+            activity_logger.info("Scheduled task %s %s", task_id, "enabled" if enabled else "disabled")
         return {"ok": task is not None, "task": task.__dict__ if task else None}
 
     return _endpoint
@@ -1175,6 +1216,8 @@ def build_toggle_schedule_endpoint(scheduler: Any) -> Callable[[str, bool], Coro
 def build_run_schedule_now_endpoint(scheduler: Any) -> Callable[[str], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(task_id: str) -> dict[str, Any]:
         task = await scheduler.run_now(task_id)
+        if task is not None:
+            activity_logger.info("Scheduled task %s requested to run", task_id)
         get_run = getattr(scheduler, "get_run", None)
         run = get_run(task_id) if task is not None and callable(get_run) else None
         return {"ok": task is not None, "task": task.__dict__ if task else None, "run": run}
@@ -1185,6 +1228,8 @@ def build_run_schedule_now_endpoint(scheduler: Any) -> Callable[[str], Coroutine
 def build_cancel_schedule_endpoint(scheduler: Any) -> Callable[[str], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint(task_or_job_id: str) -> dict[str, Any]:
         cancelled = await scheduler.cancel(task_or_job_id)
+        if cancelled:
+            activity_logger.info("Scheduled task or run %s cancelled", task_or_job_id)
         get_run = getattr(scheduler, "get_run", None)
         run = get_run(task_or_job_id) if callable(get_run) else None
         return {"ok": cancelled, "run": run}

@@ -73,6 +73,7 @@ def create_system_router(
     install_mcp_preset_handler: Callable[[str], Any] | None = None,
     remove_mcp_handler: Callable[[str], Any] | None = None,
     refresh_mcp_handler: Callable[[str], Any] | None = None,
+    agent_plugin_lifecycle_handler: Callable[[str, str], Any] | None = None,
     agent_plugin_state_handler: Callable[[], Any] | None = None,
     toggle_agent_plugin_handler: Callable[[str, bool], Any] | None = None,
     update_agent_plugin_config_handler: Callable[[str, dict[str, Any]], Any] | None = None,
@@ -608,6 +609,15 @@ def create_system_router(
         @router.get("/api/system/agent-plugins")
         async def agent_plugin_state():
             return await _call_handler(agent_plugin_state_handler, offload=True)
+
+    if agent_plugin_lifecycle_handler is not None:
+        @router.post("/api/system/agent-plugins/{plugin_id:path}/reload")
+        async def reload_agent_plugin(plugin_id: str):
+            return await _call_handler(agent_plugin_lifecycle_handler, plugin_id, "reload", offload=True)
+
+        @router.post("/api/system/agent-plugins/{plugin_id:path}/unload")
+        async def unload_agent_plugin(plugin_id: str):
+            return await _call_handler(agent_plugin_lifecycle_handler, plugin_id, "unload", offload=True)
 
     if toggle_agent_plugin_handler is not None:
         @router.post("/api/system/agent-plugins/{plugin_id:path}/toggle")

@@ -363,7 +363,7 @@ export function useSystemDomain() {
 
   const toggleAgentPlugin = async (pluginId: string, enabled: boolean) => {
     const result = await toggleAgentPluginRequest.execute(() => systemClient.toggleAgentPlugin(pluginId, enabled))
-    if (result?.ok && toggleAgentPluginRequest.isCurrent(result)) {
+    if (result && toggleAgentPluginRequest.isCurrent(result)) {
       await loadAgentPlugins()
     }
     return result

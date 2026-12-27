@@ -20,7 +20,9 @@ _DELEGATION_PROMPT = (
 
 class DshDelegatePlugin(AgentPlugin):
     id = "dsh-delegate"
+    workspace_optional = True
     name = "DSH 编码任务委托"
+    non_blocking_hooks = frozenset({"before_llm"})
 
     async def _handle(self, args: dict[str, Any], ctx: Any, receipt: Any, permit: Any) -> ToolResultEnvelope:
         task = args.get("task")

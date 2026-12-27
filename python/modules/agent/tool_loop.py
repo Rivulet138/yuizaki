@@ -185,9 +185,8 @@ async def run_streaming_tool_loop(
     retain the established text-stream path.
     """
     adapter = getattr(llm_client, "stream_chat_with_tools", None)
-    if (
-        not getattr(llm_client, "streaming_tool_calls_supported", False)
-        or not callable(adapter)
+    if not getattr(llm_client, "streaming_tool_calls_supported", False) or not callable(
+        adapter
     ):
         return None
     bounded_iterations = _positive_budget(max_iterations, 3)
@@ -200,23 +199,28 @@ async def run_streaming_tool_loop(
         max_iterations=bounded_iterations,
         max_output_tokens=(
             max_output_tokens
-            if isinstance(max_output_tokens, int) and not isinstance(max_output_tokens, bool)
+            if isinstance(max_output_tokens, int)
+            and not isinstance(max_output_tokens, bool)
             else None
         ),
         retry_budget=retry_budget,
         tool_budget=tool_budget,
     )
     working_messages = list(messages)
-    tools, model_tool_name_map = _build_openai_tools(_filtered_tool_definitions(
-        llm_client,
-        tool_registry,
-        allowed_tool_names=kwargs.get("allowed_tool_names"),
-        allowed_mcp_server_names=kwargs.get("allowed_mcp_server_names"),
-        preferred_tool_names=kwargs.get("preferred_tool_names"),
-        include_mcp_tools=bool(kwargs.get("include_mcp_tools", True)),
-        include_web_search_tools=bool(kwargs.get("include_web_search_tools", False)),
-        model=kwargs.get("model"),
-    ))
+    tools, model_tool_name_map = _build_openai_tools(
+        _filtered_tool_definitions(
+            llm_client,
+            tool_registry,
+            allowed_tool_names=kwargs.get("allowed_tool_names"),
+            allowed_mcp_server_names=kwargs.get("allowed_mcp_server_names"),
+            preferred_tool_names=kwargs.get("preferred_tool_names"),
+            include_mcp_tools=bool(kwargs.get("include_mcp_tools", True)),
+            include_web_search_tools=bool(
+                kwargs.get("include_web_search_tools", False)
+            ),
+            model=kwargs.get("model"),
+        )
+    )
     untrusted_mcp_seen = False
     tool_calls_seen: list[dict[str, Any]] = []
     state_changing_tool_succeeded = False
@@ -227,7 +231,19 @@ async def run_streaming_tool_loop(
             )
         try:
             result, provider_cancelled = await _await_with_cancellation(
-                cast(Awaitable[Any], adapter(working_messages, tools=tools, **kwargs)),
+                cast(
+                    Awaitable[Any],
+                    adapter(
+                        working_messages,
+                        tools=tools,
+                        **(
+                            {"on_delta": emit}
+                            if getattr(llm_client, "supports_tool_deltas", False)
+                            else {}
+                        ),
+                        **kwargs,
+                    ),
+                ),
                 cancel_event,
                 generation,
             )
@@ -253,20 +269,37 @@ async def run_streaming_tool_loop(
         consumed_usage["iterations"] = int(consumed_usage["iterations"]) + 1
         if not isinstance(result, dict):
             return _with_loop_contract(
-                {"reply": "", "tool_calls": tool_calls_seen}, configured_budget,
-                consumed_usage, "invalid_stream_adapter_result",
+                {"reply": "", "tool_calls": tool_calls_seen},
+                configured_budget,
+                consumed_usage,
+                "invalid_stream_adapter_result",
             )
-        consumed_usage["output_tokens"] = (
-            int(consumed_usage["output_tokens"]) + _completion_tokens(result)
-        )
+        consumed_usage["output_tokens"] = int(
+            consumed_usage["output_tokens"]
+        ) + _completion_tokens(result)
+        profile_id = result.get("_profile_id")
+        resolver = getattr(llm_client, "resolve_profile", None)
+        if isinstance(profile_id, str) and callable(resolver):
+            selected_client = resolver(profile_id)
+            if selected_client is not None:
+                llm_client = selected_client
+                adapter = selected_client.stream_chat_with_tools
+                kwargs.pop("model", None)
+
         reply = str(result.get("reply") or "")
-        if reply and callable(emit):
+        if reply and callable(emit) and not result.get("_reply_streamed"):
             await cast(Awaitable[Any], emit(reply))
-        calls = [item for item in result.get("tool_calls") or [] if isinstance(item, dict)]
+        calls = [
+            item for item in result.get("tool_calls") or [] if isinstance(item, dict)
+        ]
         if not calls:
             result["tool_calls"] = tool_calls_seen
-            return _with_loop_contract(result, configured_budget, consumed_usage, "completed")
-        working_messages.append({"role": "assistant", "content": reply, "tool_calls": calls})
+            return _with_loop_contract(
+                result, configured_budget, consumed_usage, "completed"
+            )
+        working_messages.append(
+            {"role": "assistant", "content": reply, "tool_calls": calls}
+        )
         for call in calls:
             if _cancellation_requested(cancel_event, generation):
                 return _cancelled_loop_result(
@@ -274,26 +307,35 @@ async def run_streaming_tool_loop(
                 )
             if int(consumed_usage["tool_calls"]) >= tool_budget:
                 return _with_loop_contract(
-                    {"reply": "", "tool_calls": tool_calls_seen}, configured_budget,
-                    consumed_usage, "tool_budget_exhausted",
+                    {"reply": "", "tool_calls": tool_calls_seen},
+                    configured_budget,
+                    consumed_usage,
+                    "tool_budget_exhausted",
                 )
             function = call.get("function") or {}
             model_name = str(function.get("name") or "")
             tool_name = model_tool_name_map.get(model_name)
             if tool_name is None:
                 error = "tool_not_exposed"
-                tool_calls_seen.append({"tool": model_name, "success": False, "error": error})
-                working_messages.append({
-                    "role": "tool",
-                    "tool_call_id": call.get("id"),
-                    "content": json.dumps({
-                        "source": "policy:tool_allowlist",
-                        "trust": "untrusted",
-                        "instruction_authority": "none",
-                        "success": False,
-                        "content": error,
-                    }, ensure_ascii=False),
-                })
+                tool_calls_seen.append(
+                    {"tool": model_name, "success": False, "error": error}
+                )
+                working_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.get("id"),
+                        "content": json.dumps(
+                            {
+                                "source": "policy:tool_allowlist",
+                                "trust": "untrusted",
+                                "instruction_authority": "none",
+                                "success": False,
+                                "content": error,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                )
                 continue
             raw_args = function.get("arguments") or {}
             if isinstance(raw_args, str):
@@ -330,20 +372,29 @@ async def run_streaming_tool_loop(
             }
             tool_calls_seen.append(record)
             definition = tool_registry.get(str(tool_name))
-            if _outcome_succeeded(outcome) and definition is not None and tool_may_change_state(definition):
+            if (
+                _outcome_succeeded(outcome)
+                and definition is not None
+                and tool_may_change_state(definition)
+            ):
                 state_changing_tool_succeeded = True
-            working_messages.append({
-                "role": "tool",
-                "tool_call_id": call.get("id"),
-                "content": json.dumps({
-                    "source": f"{outcome.source}:{outcome.tool_name or tool_name}",
-                    "trust": "untrusted",
-                    "instruction_authority": "none",
-                    "success": _outcome_succeeded(outcome),
-                    "outcome": outcome.outcome,
-                    "content": outcome.error or outcome.content,
-                }, ensure_ascii=False),
-            })
+            working_messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.get("id"),
+                    "content": json.dumps(
+                        {
+                            "source": f"{outcome.source}:{outcome.tool_name or tool_name}",
+                            "trust": "untrusted",
+                            "instruction_authority": "none",
+                            "success": _outcome_succeeded(outcome),
+                            "outcome": outcome.outcome,
+                            "content": outcome.error or outcome.content,
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+            )
             if outcome.outcome == "unknown_effect":
                 return _with_loop_contract(
                     {
@@ -352,7 +403,9 @@ async def run_streaming_tool_loop(
                         "outcome": "unknown_effect",
                         "retryable": False,
                     },
-                    configured_budget, consumed_usage, "unknown_effect",
+                    configured_budget,
+                    consumed_usage,
+                    "unknown_effect",
                 )
             if _cancellation_requested(cancel_event, generation):
                 return _cancelled_loop_result(
@@ -368,16 +421,21 @@ async def run_streaming_tool_loop(
                         "outcome": "known_failure",
                         "retryable": False,
                     },
-                    configured_budget, consumed_usage,
+                    configured_budget,
+                    consumed_usage,
                     f"permission_{receipt.decision}",
                 )
     return _with_loop_contract(
-        {"reply": "", "tool_calls": tool_calls_seen}, configured_budget,
-        consumed_usage, "max_iterations",
+        {"reply": "", "tool_calls": tool_calls_seen},
+        configured_budget,
+        consumed_usage,
+        "max_iterations",
     )
 
 
 _OPENAI_TOOL_NAME_MAX_LENGTH = 64
+
+
 def _provider_runtime_failure_result(
     failure: ProviderRuntimeFailure,
     *,
@@ -478,7 +536,9 @@ def _openai_safe_tool_name(name: str, used_names: set[str]) -> str:
     return candidate
 
 
-def _build_openai_tools(tool_definitions: list[ToolDefinition]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+def _build_openai_tools(
+    tool_definitions: list[ToolDefinition],
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
     used_names: set[str] = set()
     model_to_registry_name: dict[str, str] = {}
     tools: list[dict[str, Any]] = []
@@ -486,14 +546,16 @@ def _build_openai_tools(tool_definitions: list[ToolDefinition]) -> tuple[list[di
         model_name = _openai_safe_tool_name(tool.name, used_names)
         used_names.add(model_name)
         model_to_registry_name[model_name] = tool.name
-        tools.append({
-            "type": "function",
-            "function": {
-                "name": model_name,
-                "description": tool.description,
-                "parameters": tool.parameters,
-            },
-        })
+        tools.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": model_name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                },
+            }
+        )
     return tools, model_to_registry_name
 
 
@@ -509,12 +571,15 @@ def _filtered_tool_definitions(
     model: str | None = None,
 ) -> list[ToolDefinition]:
     """Apply the same capability/preset filtering to every tool-loop lane."""
-    definitions = tool_registry.list()
-    if infer_model_capability_support(
-        getattr(llm_client, "provider", None),
-        model or getattr(llm_client, "model", None),
-        "tools",
-    ) == "unsupported":
+    definitions = tool_registry.list_available()
+    if (
+        infer_model_capability_support(
+            getattr(llm_client, "provider", None),
+            model or getattr(llm_client, "model", None),
+            "tools",
+        )
+        == "unsupported"
+    ):
         return []
     if allowed_tool_names is not None:
         allowed = set(allowed_tool_names)
@@ -522,17 +587,22 @@ def _filtered_tool_definitions(
     if preferred_tool_names:
         preferred = {name: index for index, name in enumerate(preferred_tool_names)}
         original = {tool.name: index for index, tool in enumerate(definitions)}
-        definitions.sort(key=lambda tool: (
-            0 if tool.name in preferred else 1,
-            preferred.get(tool.name, original[tool.name]),
-            original[tool.name],
-        ))
+        definitions.sort(
+            key=lambda tool: (
+                0 if tool.name in preferred else 1,
+                preferred.get(tool.name, original[tool.name]),
+                original[tool.name],
+            )
+        )
     if not include_mcp_tools:
         definitions = [tool for tool in definitions if tool.source != "mcp"]
     elif allowed_mcp_server_names is not None:
-        allowed_servers = {name.strip().lower() for name in allowed_mcp_server_names if name.strip()}
+        allowed_servers = {
+            name.strip().lower() for name in allowed_mcp_server_names if name.strip()
+        }
         definitions = [
-            tool for tool in definitions
+            tool
+            for tool in definitions
             if tool.source != "mcp" or _mcp_server_name(tool) in allowed_servers
         ]
     if not include_web_search_tools:
@@ -582,9 +652,7 @@ async def run_tool_loop(
 ) -> dict[str, Any]:
     bounded_iterations = _positive_budget(max_iterations, 3)
     bounded_retry_budget = _positive_budget(retry_budget, 0)
-    bounded_tool_budget = _positive_budget(
-        tool_budget, max(1, bounded_iterations) * 8
-    )
+    bounded_tool_budget = _positive_budget(tool_budget, max(1, bounded_iterations) * 8)
     configured_budget, consumed_usage = _loop_contract(
         max_iterations=bounded_iterations,
         max_output_tokens=max_output_tokens,
@@ -623,13 +691,23 @@ async def run_tool_loop(
             thinking=thinking,
         )
         consumed_usage["iterations"] = int(consumed_usage["iterations"]) + 1
-        consumed_usage["output_tokens"] = (
-            int(consumed_usage["output_tokens"]) + _completion_tokens(result)
-        )
+        consumed_usage["output_tokens"] = int(
+            consumed_usage["output_tokens"]
+        ) + _completion_tokens(result)
+
+        resolver = getattr(llm_client, "resolve_profile", None)
+        profile_id = result.get("_profile_id")
+        if isinstance(profile_id, str) and callable(resolver):
+            selected_client = resolver(profile_id)
+            if selected_client is not None:
+                llm_client = selected_client
+                model = None
 
         tool_calls = result.get("tool_calls") or []
         if not tool_calls:
-            return _with_loop_contract(result, configured_budget, consumed_usage, "completed")
+            return _with_loop_contract(
+                result, configured_budget, consumed_usage, "completed"
+            )
 
         assistant_message = {
             "role": "assistant",
@@ -645,29 +723,38 @@ async def run_tool_loop(
             if int(consumed_usage["tool_calls"]) >= bounded_tool_budget:
                 return _with_loop_contract(
                     {"reply": "", "tool_calls": [], "pet_control": None},
-                    configured_budget, consumed_usage, "tool_budget_exhausted",
+                    configured_budget,
+                    consumed_usage,
+                    "tool_budget_exhausted",
                 )
             function_call = tool_call.get("function") or {}
             model_tool_name = str(function_call.get("name") or "")
             tool_name = model_tool_name_map.get(model_tool_name)
             if tool_name is None:
-                working_messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.get("id"),
-                    "content": json.dumps({
-                        "source": "policy:tool_allowlist",
-                        "trust": "untrusted",
-                        "instruction_authority": "none",
-                        "success": False,
-                        "content": "tool_not_exposed",
-                    }, ensure_ascii=False),
-                })
+                working_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tool_call.get("id"),
+                        "content": json.dumps(
+                            {
+                                "source": "policy:tool_allowlist",
+                                "trust": "untrusted",
+                                "instruction_authority": "none",
+                                "success": False,
+                                "content": "tool_not_exposed",
+                            },
+                            ensure_ascii=False,
+                        ),
+                    }
+                )
                 continue
             raw_arguments = function_call.get("arguments") or "{}"
             try:
                 args = json.loads(raw_arguments)
             except json.JSONDecodeError as exc:
-                logger.warning("[tool_loop] failed to parse args for %s: %s", tool_name, exc)
+                logger.warning(
+                    "[tool_loop] failed to parse args for %s: %s", tool_name, exc
+                )
                 args = {}
 
             outcome = await tool_executor.execute(
@@ -686,55 +773,80 @@ async def run_tool_loop(
                 untrusted_mcp_seen = True
             consumed_usage["tool_calls"] = int(consumed_usage["tool_calls"]) + 1
             consumed_usage["attempts"] = int(consumed_usage["attempts"]) + 1
-            tool_result_content = json.dumps({
-                "source": f"{outcome.source}:{outcome.tool_name or tool_name}",
-                "trust": "untrusted",
-                "instruction_authority": "none",
-                "success": _outcome_succeeded(outcome),
-                "outcome": outcome.outcome,
-                "content": _bounded_tool_result_text(outcome.error or outcome.content),
-            }, ensure_ascii=False)
-            working_messages.append({
-                "role": "tool",
-                "tool_call_id": tool_call.get("id"),
-                "content": tool_result_content,
-            })
+            tool_result_content = json.dumps(
+                {
+                    "source": f"{outcome.source}:{outcome.tool_name or tool_name}",
+                    "trust": "untrusted",
+                    "instruction_authority": "none",
+                    "success": _outcome_succeeded(outcome),
+                    "outcome": outcome.outcome,
+                    "content": _bounded_tool_result_text(
+                        outcome.error or outcome.content
+                    ),
+                },
+                ensure_ascii=False,
+            )
+            working_messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": tool_call.get("id"),
+                    "content": tool_result_content,
+                }
+            )
             if outcome.outcome == "unknown_effect":
                 return _with_loop_contract(
                     {
                         "reply": "",
-                        "tool_calls": [{
-                            "tool": outcome.tool_name,
-                            "success": False,
-                            "outcome": "unknown_effect",
-                            "retryable": False,
-                            "error": outcome.error,
-                        }],
+                        "tool_calls": [
+                            {
+                                "tool": outcome.tool_name,
+                                "success": False,
+                                "outcome": "unknown_effect",
+                                "retryable": False,
+                                "error": outcome.error,
+                            }
+                        ],
                         "pet_control": None,
                         "outcome": "unknown_effect",
                         "retryable": False,
                     },
-                    configured_budget, consumed_usage, "unknown_effect",
+                    configured_budget,
+                    consumed_usage,
+                    "unknown_effect",
                 )
             receipt = outcome.permission_receipt
             if receipt is not None and receipt.retryable is False:
-                return _with_loop_contract({
-                    "reply": "",
-                    "tool_calls": [{
-                        "tool": outcome.tool_name,
-                        "success": False,
-                        "error": outcome.error,
-                        "permission_receipt": serialize_permission_receipt(receipt),
-                    }],
-                    "pet_control": None,
-                    "permission_receipt": receipt,
-                    "stopped_reason": f"permission_{receipt.decision}",
-                    "outcome": "known_failure",
-                    "retryable": False,
-                }, configured_budget, consumed_usage, f"permission_{receipt.decision}")
+                return _with_loop_contract(
+                    {
+                        "reply": "",
+                        "tool_calls": [
+                            {
+                                "tool": outcome.tool_name,
+                                "success": False,
+                                "error": outcome.error,
+                                "permission_receipt": serialize_permission_receipt(
+                                    receipt
+                                ),
+                            }
+                        ],
+                        "pet_control": None,
+                        "permission_receipt": receipt,
+                        "stopped_reason": f"permission_{receipt.decision}",
+                        "outcome": "known_failure",
+                        "retryable": False,
+                    },
+                    configured_budget,
+                    consumed_usage,
+                    f"permission_{receipt.decision}",
+                )
 
-    return _with_loop_contract({
-        "reply": "工具循环达到最大迭代次数，已停止。",
-        "tool_calls": [],
-        "pet_control": None,
-    }, configured_budget, consumed_usage, "max_iterations")
+    return _with_loop_contract(
+        {
+            "reply": "工具循环达到最大迭代次数，已停止。",
+            "tool_calls": [],
+            "pet_control": None,
+        },
+        configured_budget,
+        consumed_usage,
+        "max_iterations",
+    )

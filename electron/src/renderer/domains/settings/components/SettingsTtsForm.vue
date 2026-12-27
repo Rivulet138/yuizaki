@@ -28,6 +28,16 @@
                       <el-form-item :label="t('settings.tts.timeout')">
                         <el-input-number :model-value="modelValue.timeout" :min="1" :max="300" @change="emitField('timeout', $event, { flush: true })" />
                       </el-form-item>
+                      <el-form-item :label="t('settings.tts.responseFormat')">
+                        <el-select :model-value="modelValue.response_format" class="full-width" @change="emitField('response_format', $event, { flush: true })">
+                          <el-option :label="t('settings.tts.responseFormat.wav')" value="wav" />
+                          <el-option :label="t('settings.tts.responseFormat.pcm')" value="pcm" />
+                        </el-select>
+                      </el-form-item>
+                      <el-form-item v-if="modelValue.response_format === 'pcm'" :label="t('settings.tts.pcmSampleRate')">
+                        <el-input-number :model-value="modelValue.pcm_sample_rate" :min="8000" :max="192000" :step="1000" @change="emitField('pcm_sample_rate', $event, { flush: true })" />
+                        <small>{{ t('settings.tts.pcmHint') }}</small>
+                      </el-form-item>
                     </template>
                   </div>
                   <div class="form-grid">
@@ -113,7 +123,7 @@ import { t } from '@/i18n'
 import type { GenieCharacterResource } from '@/api/clients/settings-client'
 import { settingsPanelTtsTokens as TTS_CONTRACT_VALUES } from '@/i18n/settingsPanelMessages'
 
-type TtsField = 'provider' | 'base_url' | 'api_key' | 'model' | 'voice' | 'timeout' | 'genie_character' | 'genie_model_dir' | 'lang' | 'ref_audio' | 'ref_text' | 'device' | 'quality' | 'split' | 'mode' | 'save_mode'
+type TtsField = 'provider' | 'base_url' | 'api_key' | 'model' | 'voice' | 'timeout' | 'response_format' | 'pcm_sample_rate' | 'genie_character' | 'genie_model_dir' | 'lang' | 'ref_audio' | 'ref_text' | 'device' | 'quality' | 'split' | 'mode' | 'save_mode'
 type TtsFormModel = Partial<Record<TtsField, string | number>>
 
 defineProps<{

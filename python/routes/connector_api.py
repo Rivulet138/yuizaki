@@ -26,6 +26,7 @@ from modules.system.qq_bridge import QqBridgeError
 
 MAX_CONNECTOR_BODY_BYTES = 512 * 1024
 LOGGER = logging.getLogger(__name__)
+ACTIVITY_LOGGER = logging.getLogger("yuizaki.activity")
 
 # Delivery errors are exposed through the API and durable delivery records.
 # Keep these values deliberately opaque: provider exceptions can contain URLs,
@@ -383,6 +384,10 @@ def create_message_connector_router(
             return JSONResponse({"ok": False, "error": exc.code, "message": str(exc)}, status_code=422)
         if snapshot is None:
             return JSONResponse({"ok": False, "error": "unknown_connector"}, status_code=404)
+        if "enabled" in payload:
+            ACTIVITY_LOGGER.info("Connector %s %s", connector_id, "enabled" if payload["enabled"] else "disabled")
+        else:
+            ACTIVITY_LOGGER.info("Connector %s configuration updated", connector_id)
         return JSONResponse({"ok": True, "config": snapshot})
 
     @router.post("/api/system/connectors/{connector_id}/probe")
@@ -410,6 +415,7 @@ def create_message_connector_router(
             snapshot = await asyncio.to_thread(registry.login_account, connector_id)
         except MessageConnectorError as exc:
             return JSONResponse({"ok": False, "error": exc.code, "message": str(exc), "account": registry.account_status(connector_id)}, status_code=exc.status_code)
+        ACTIVITY_LOGGER.info("Connector %s account login requested", connector_id)
         return JSONResponse({"ok": True, "account": snapshot})
 
     @router.get("/api/system/connectors/{connector_id}/account/status")
@@ -425,6 +431,8 @@ def create_message_connector_router(
             snapshot = await asyncio.to_thread(registry.logout_account, connector_id)
         except MessageConnectorError as exc:
             return JSONResponse({"ok": False, "error": exc.code, "message": str(exc)}, status_code=exc.status_code)
+        if snapshot is not None:
+            ACTIVITY_LOGGER.info("Connector %s account logged out", connector_id)
         return JSONResponse({"ok": True, "account": snapshot}) if snapshot is not None else JSONResponse({"ok": False, "error": "account_binding_not_supported"}, status_code=404)
 
     @router.delete("/api/system/connectors/{connector_id}/account")
@@ -436,6 +444,7 @@ def create_message_connector_router(
             return JSONResponse({"ok": False, "error": exc.code, "message": str(exc)}, status_code=exc.status_code)
         if snapshot is None:
             return JSONResponse({"ok": False, "error": "account_binding_not_supported"}, status_code=404)
+        ACTIVITY_LOGGER.info("Connector %s account unbound", connector_id)
         return JSONResponse({"ok": True, "account": snapshot, "config": registry.config_snapshot(connector_id)})
 
     # ---------------------------------------------------------------- bridge

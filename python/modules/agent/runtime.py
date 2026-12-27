@@ -30,6 +30,7 @@ from .desktop_actions import (
     register_desktop_action_tools,
 )
 from .mcp_manager import MCPManager
+from .message_metadata import normalize_visible_message_metadata
 from .perception import PerceptionProviderRegistry
 from .pipeline import AgentPipeline
 from .policy_engine import PolicyEngine
@@ -377,17 +378,7 @@ def create_agent_runtime(
             raise RuntimeError(  # noqa: TRY004 - missing runtime dependency, not invalid input.
                 "chat projection repository is not available"
             )
-        tool_trace: list[dict[str, Any]] = []
-        memory_trace: list[dict[str, Any]] = []
-        action_envelope = payload.get("action_envelope")
-        actions = action_envelope.get("actions") if isinstance(action_envelope, dict) else None
-        for action in actions if isinstance(actions, list) else []:
-            if not isinstance(action, dict) or not isinstance(action.get("payload"), list):
-                continue
-            if action.get("type") == "tool_trace":
-                tool_trace.extend(item for item in action["payload"] if isinstance(item, dict))
-            elif action.get("type") == "memory_citation":
-                memory_trace.extend(item for item in action["payload"] if isinstance(item, dict))
+        tool_trace, memory_trace = normalize_visible_message_metadata(payload.get("action_envelope"))
         saved_pair = await asyncio.to_thread(
             save_pair,
             str(payload.get("session_id") or ""),

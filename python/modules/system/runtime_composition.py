@@ -11,6 +11,7 @@ from .runtime_endpoints import (
     build_active_workspace_endpoint,
     build_activity_frame_endpoints,
     build_add_mcp_endpoint,
+    build_agent_plugin_lifecycle_endpoint,
     build_agent_plugin_state_endpoint,
     build_agent_trace_state_endpoint,
     build_cancel_schedule_endpoint,
@@ -108,6 +109,7 @@ class RuntimeHandlers:
     install_mcp_preset: Callable[..., Any]
     remove_mcp: Callable[..., Any]
     refresh_mcp: Callable[..., Any]
+    agent_plugin_lifecycle: Callable[..., Any]
     agent_plugin_state: Callable[..., Any]
     toggle_agent_plugin: Callable[..., Any]
     update_agent_plugin_config: Callable[..., Any]
@@ -421,6 +423,7 @@ def build_runtime_handlers(
         install_mcp_preset=build_install_mcp_preset_endpoint(sio_server.mcp_manager),
         remove_mcp=build_remove_mcp_endpoint(sio_server.mcp_manager),
         refresh_mcp=build_refresh_mcp_endpoint(sio_server.mcp_manager),
+        agent_plugin_lifecycle=build_agent_plugin_lifecycle_endpoint(sio_server.plugin_manager),
         agent_plugin_state=build_agent_plugin_state_endpoint(sio_server.plugin_manager),
         toggle_agent_plugin=build_toggle_agent_plugin_endpoint(sio_server.plugin_manager),
         update_agent_plugin_config=build_update_agent_plugin_config_endpoint(sio_server.plugin_manager),
@@ -515,6 +518,7 @@ def build_system_router_from_handlers(
         install_mcp_preset_handler=handlers.install_mcp_preset,
         remove_mcp_handler=handlers.remove_mcp,
         refresh_mcp_handler=handlers.refresh_mcp,
+        agent_plugin_lifecycle_handler=handlers.agent_plugin_lifecycle,
         agent_plugin_state_handler=handlers.agent_plugin_state,
         toggle_agent_plugin_handler=handlers.toggle_agent_plugin,
         update_agent_plugin_config_handler=handlers.update_agent_plugin_config,

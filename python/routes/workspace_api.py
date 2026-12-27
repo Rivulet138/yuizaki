@@ -323,6 +323,10 @@ def create_workspace_router(
         return {
             "workspace_id": workspace_id,
             "tool_names": tool_names,
+            "llm_profile_id": workspace.get("llm_profile_id"),
+            "default_model": workspace.get("default_model"),
+            "companion_profile_id": workspace.get("companion_profile_id"),
+            "plugin_preset": workspace.get("plugin_preset"),
             "mcp_preset_id": mcp_preset_id,
             "mcp_server": mcp_server,
         }

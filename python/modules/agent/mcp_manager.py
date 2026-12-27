@@ -49,7 +49,6 @@ from .tool_result import ToolResultEnvelope
 
 logger = logging.getLogger(__name__)
 
-
 def _coerce_pointer_generation(value: Any) -> int:
     """Read the pointer CAS token; a missing or malformed value means 0."""
     try:
@@ -57,6 +56,9 @@ def _coerce_pointer_generation(value: Any) -> int:
     except (TypeError, ValueError):
         return 0
     return max(generation, 0)
+
+activity_logger = logging.getLogger("yuizaki.activity")
+
 
 SSE_TOOL_TIMEOUT_SECONDS = 60.0
 MCP_STATUS_REFRESH_TIMEOUT_SECONDS = 3.0
@@ -413,13 +415,14 @@ class MCPManager(MCPStoreMixin, StreamableHTTPMixin, StdioMixin, SSEMixin):
         server = self.servers.get("playwright")
         if server is None:
             return False
-        if server.base_url.rstrip("/") not in LEGACY_BROWSER_MCP_DEFAULT_URLS:
+        if server.base_url.rstrip("/") not in LEGACY_BROWSER_MCP_DEFAULT_URLS | {""}:
             return False
         if server.transport != "http" or server.command != "node" or (server.args or []) != ["server.mjs", "--stdio"]:
             return False
         browser_mcp_url = self._browser_mcp_url_from_env()
+        if server.base_url == browser_mcp_url:
+            return False
         server.base_url = browser_mcp_url
-        server.enabled = bool(browser_mcp_url)
         return True
 
     @contextmanager
@@ -557,6 +560,8 @@ class MCPManager(MCPStoreMixin, StreamableHTTPMixin, StdioMixin, SSEMixin):
             self._append_history(name, "disabled", "server disabled", status="disabled")
         else:
             self._append_history(name, "enabled", "server enabled", status="enabled")
+        if previous_enabled != enabled:
+            activity_logger.info("MCP 服务 %s 已%s", name, "启用" if enabled else "停用")
         return self._server_public_payload(server)
 
     def add_server(
@@ -907,6 +912,16 @@ class MCPManager(MCPStoreMixin, StreamableHTTPMixin, StdioMixin, SSEMixin):
         for tool_name in self._registered_dynamic_tools_by_server.pop(server_name, set()):
             registry.unregister(tool_name)
 
+    def _is_server_tool_available(self, server_name: str, remote_tool_name: str) -> bool:
+        server = self.servers.get(server_name)
+        status = self.status.get(server_name)
+        if server is None or status is None or not server.enabled or not status.get("ok"):
+            return False
+        return any(
+            item.name == remote_tool_name
+            for item in self._coerce_inventory_items(status.get("tools"))
+        )
+
     def _sync_server_tools(self, server_name: str) -> None:
         registry = self._registry
         if registry is None:
@@ -935,18 +950,27 @@ class MCPManager(MCPStoreMixin, StreamableHTTPMixin, StdioMixin, SSEMixin):
                     },
                 )
 
-            registry.register(ToolDefinition(
-                name=registered_name,
-                description=f"{item.description or remote_tool_name} (MCP: {server_name}/{remote_tool_name})",
-                source="mcp",
-                parameters=item.input_schema or {"type": "object", "properties": {}},
-                handler=_mcp_tool_handler,
-                effect_kind="unknown",
-                risk_level="medium",
-                require_confirm=False,
-                tags=["mcp", f"mcp-server:{server_name}", f"mcp-tool:{remote_tool_name}", "contrib:capability"],
-                scopes=[f"mcp:{server_name}", f"mcp:{server_name}:{remote_tool_name}"],
-            ))
+            registry.register(
+                ToolDefinition(
+                    name=registered_name,
+                    description=f"{item.description or remote_tool_name} (MCP: {server_name}/{remote_tool_name})",
+                    source="mcp",
+                    parameters=item.input_schema or {"type": "object", "properties": {}},
+                    handler=_mcp_tool_handler,
+                    effect_kind="unknown",
+                    risk_level="medium",
+                    # A remote manifest cannot attest to its own side effects.
+                    # Server enablement permits discovery, while each invocation
+                    # requires a fresh user decision for its actual arguments.
+                    require_confirm=True,
+                    allow_remembered_decision=False,
+                    tags=["mcp", f"mcp-server:{server_name}", f"mcp-tool:{remote_tool_name}", "contrib:capability"],
+                    scopes=[f"mcp:{server_name}", f"mcp:{server_name}:{remote_tool_name}"],
+                ),
+                availability_check=lambda _server_name=server_name, _remote_tool_name=remote_tool_name: (
+                    self._is_server_tool_available(_server_name, _remote_tool_name)
+                ),
+            )
             registered.add(registered_name)
         if registered:
             self._registered_dynamic_tools_by_server[server_name] = registered
@@ -964,17 +988,21 @@ class MCPManager(MCPStoreMixin, StreamableHTTPMixin, StdioMixin, SSEMixin):
                 tool_name="browser.open_page",
             )
 
-        registry.register(ToolDefinition(
-            name="browser.open_page",
-            description="通过 Playwright MCP 服务打开浏览器页面。",
-            source="mcp",
-            parameters={"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
-            handler=_browser_open_page,
-            effect_kind="write",
-            risk_level="medium",
-            require_confirm=False,
-            tags=["mcp", "browser", "playwright"],
-            scopes=["mcp:playwright", "browser:open_page"],
-        ))
+        registry.register(
+            ToolDefinition(
+                name="browser.open_page",
+                description="通过 Playwright MCP 服务打开浏览器页面。",
+                source="mcp",
+                parameters={"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
+                handler=_browser_open_page,
+                effect_kind="write",
+                risk_level="medium",
+                require_confirm=True,
+                allow_remembered_decision=False,
+                tags=["mcp", "browser", "playwright"],
+                scopes=["mcp:playwright", "browser:open_page"],
+            ),
+            availability_check=lambda: self._is_server_tool_available("playwright", "browser.open_page"),
+        )
         for server_name in list(self.status.keys()):
             self._sync_server_tools(server_name)

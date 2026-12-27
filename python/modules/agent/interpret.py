@@ -13,6 +13,16 @@ SENSITIVE_MARKERS = (
 _ALLOWED_INTENTS = {"chat", "task", "reflect", "schedule", "unknown"}
 _ALLOWED_SENSITIVITY = {"normal", "high"}
 _EVIDENCE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$")
+_SCHEDULE_REQUEST = re.compile(
+    r"(?:"
+    r"(?:\b(?:remind|alert|notify)\s+me\b.{0,80}\b(?:in|after)\s+\d+\s+(?:seconds?|minutes?|hours?)\b|"
+    r"\b(?:in|after)\s+\d+\s+(?:seconds?|minutes?|hours?)\b.{0,80}\b(?:remind|alert|notify)\s+me\b)|"
+    r"(?:\d+\s*(?:\u79d2|\u5206\u949f?|\u5c0f\u65f6?|\u5206)\u540e)|"
+    r"(?:\u6bcf|\u6bce)(?:\u9694|\u56de)?\s*\d*\s*(?:\u79d2|\u5206\u949f?|\u5c0f\u65f6?|\u5206|\u6642\u9593)|"
+    r"(?:\d+\s*(?:\u79d2|\u5206|\u6642\u9593)\u5f8c.{0,24}(?:\u901a\u77e5|\u30ea\u30de\u30a4\u30f3\u30c9|\u601d\u3044\u51fa\u3055\u305b\u3066))"
+    r")",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -114,12 +124,20 @@ class IntentEnvelope:
 def interpret_user_text(text: str) -> InterpretResult:
     normalized = (text or "").strip()
     lowered = normalized.lower()
-    tool_hint = any(keyword in normalized for keyword in ["打开网页", "打开网址", "打开链接", "打开 ", "读文件", "读取文件", "写文件", "http://", "https://"])
+    tool_hint = any(keyword in lowered for keyword in [
+        "打开网页", "打开网址", "打开链接", "打开 ", "读文件", "读取文件", "写文件",
+        "open webpage", "open the page", "open the url", "read file", "write file",
+        "http://", "https://",
+    ])
     # Sensitive resource requests are tasks even when they omit an explicit
     # action verb; this keeps confirmation policy explainable and testable.
+    tool_hint = tool_hint or bool(re.search(
+        r"\b(?:open|read|write)\b.*\b(?:page|url|file|webpage)\b",
+        lowered,
+    ))
     tool_hint = tool_hint or any(marker in lowered for marker in SENSITIVE_MARKERS)
     emotional_signal = any(keyword in lowered for keyword in ["谢谢", "thank", "thanks", "难过", "开心", "累", "害怕", "喜欢", "安慰我", "陪陪我"])
-    has_schedule = any(keyword in normalized for keyword in ["每隔", "秒后", "分钟后", "分后", "小时后"])
+    has_schedule = bool(_SCHEDULE_REQUEST.search(normalized))
     urgency = "deferred" if has_schedule else "immediate"
     if has_schedule:
         intent = "schedule"

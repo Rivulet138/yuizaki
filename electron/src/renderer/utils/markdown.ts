@@ -31,13 +31,23 @@ export function renderMarkdown(text: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
 
+  // Protect escaped code before applying prose formatting. Pick a marker that
+  // cannot occur in the input so literal user text cannot restore a code token.
+  let marker = '\u0000'
+  while (html.includes(marker)) marker += '\u0000'
+  const codeFragments: string[] = []
+  const protectCode = (fragment: string): string => {
+    const index = codeFragments.push(fragment) - 1
+    return `${marker}${index}${marker}`
+  }
+
   // 代码块 ```
   html = html.replace(/```(?:\w*)\n([\s\S]*?)```/g, (_m, code: string) => {
-    return `<pre class="md-code"><code>${code.trim()}</code></pre>`
+    return protectCode(`<pre class="md-code"><code>${code}</code></pre>`)
   })
 
   // 行内代码 `code`
-  html = html.replace(/`([^`]+)`/g, '<code class="md-inline">$1</code>')
+  html = html.replace(/`([^`]+)`/g, (_m, code: string) => protectCode(`<code class="md-inline">${code}</code>`))
 
   // 粗体 **text**
   html = html.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
@@ -60,5 +70,5 @@ export function renderMarkdown(text: string): string {
   html = html.replace(/\n/g, '<br>')
   html = `<p class="md-p">${html}</p>`
 
-  return html
+  return html.replace(new RegExp(`${marker}(\\d+)${marker}`, 'g'), (_match, index: string) => codeFragments[Number(index)] ?? '')
 }

@@ -118,6 +118,10 @@
                     <div class="profile-rail-head">
                       <strong>{{ t('settings.llm.profileTitle') }}</strong>
                     </div>
+                    <el-select v-model="form.llm.profile_id" :aria-label="t('settings.llm.profileTitle')" @change="selectLlmProfile">
+                      <el-option v-for="(profile, id) in llmProfiles" :key="id" :label="`${id} · ${profile.model || profile.provider}`" :value="id" />
+                    </el-select>
+                    <el-button plain @click="createLlmProfile">{{ t('workspaceDrawer.capabilities.modelProfile') }}</el-button>
                     <div class="provider-stack" role="radiogroup" :aria-label="t('settings.llm.providerPreset')">
                       <button
                         v-for="option in llmProviderOptionRows"
@@ -143,6 +147,16 @@
                   </aside>
 
                   <div class="llm-main-form">
+                    <div class="form-grid">
+                      <el-form-item :label="t('workspaceDrawer.capabilities.profileModel')">
+                        <el-select v-model="form.llm.fallback_profile_ids" multiple :multiple-limit="8" @change="saveLlmRouting">
+                          <el-option v-for="(profile, id) in llmProfiles" :key="id" :label="`${id} · ${profile.model || profile.provider}`" :value="id" :disabled="id === form.llm.profile_id" />
+                        </el-select>
+                      </el-form-item>
+                      <el-form-item :label="t('shell.retry')">
+                        <el-input-number v-model="form.llm.request_max_retries" :min="0" :max="3" @change="saveLlmRouting" />
+                      </el-form-item>
+                    </div>
                     <div class="subsection-title">{{ t('settings.llm.sectionConnection') }}</div>
                     <div class="form-grid">
                       <el-form-item :label="t('settings.llm.baseUrl')">
@@ -423,19 +437,15 @@ import 'element-plus/es/components/alert/style/css'
 import 'element-plus/es/components/icon/style/css'
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
-import { ElSlider } from 'element-plus'
-import 'element-plus/es/components/slider/style/css'
 import { ElInput } from 'element-plus'
 import 'element-plus/es/components/input/style/css'
-import { ElInputNumber } from 'element-plus'
-import 'element-plus/es/components/input-number/style/css'
 import { ElTag } from 'element-plus'
 import { ElCard } from 'element-plus'
 import 'element-plus/es/components/card/style/css'
 import 'element-plus/es/components/tag/style/css'
-import { computed, onActivated, onDeactivated, onBeforeUnmount, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElCollapse, ElCollapseItem, ElForm, ElFormItem, ElMessage, ElMessageBox, ElOption, ElSelect, ElTabPane, ElTable, ElTableColumn, ElTabs } from 'element-plus'
+import { ElForm, ElFormItem, ElMessage, ElMessageBox, ElOption, ElSelect, ElTabPane, ElTabs } from 'element-plus'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/table-column/style/css'
 import 'element-plus/es/components/collapse/style/css'
@@ -448,43 +458,29 @@ import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/option/style/css'
 import { Connection, Refresh } from '@element-plus/icons-vue'
 import { currentLocale, localeLabel, normalizeLocale, setLocale, supportedLocales, t } from '@/i18n'
-import { settingsPanelTtsTokens as TTS_CONTRACT_VALUES } from '@/i18n/settingsPanelMessages'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import { useDomainRequest } from '@/shared/composables/useDomainRequest'
 import { useSettingsStore } from '@/state/settingsStore'
-import {
-  DEFAULT_LLM_CONTEXT_MAX_TOKENS,
-  DEFAULT_LLM_MAX_OUTPUT_TOKENS,
-  DEFAULT_LLM_TEMPERATURE,
-  DEFAULT_LLM_TOP_P,
-  DEFAULT_LLM_TOP_K,
-  DEFAULT_LLM_MIN_P,
-  DEFAULT_LLM_FREQUENCY_PENALTY,
-  DEFAULT_LLM_PRESENCE_PENALTY,
-  DEFAULT_LLM_REPETITION_PENALTY,
-  DEFAULT_LLM_TIMEOUT_SECONDS,
-  DEFAULT_QDRANT_DOCKER_IMAGE,
-} from '@/../shared/runtime-defaults'
-import { resolveGenerationCapabilities } from '@/../shared/llm-generation-parameters'
-import { useInputBindingsStore } from '@/state/inputBindingsStore'
-import { settingsClient, type BackendTokenMutationResponse, type BackendTokenStatusResponse, type GenieCharacterResource, type GenieCharacterResourcesResponse, type TtsRuntimeStatusResponse, type SettingsMutationResponse, type SettingsResponse } from '@/api/clients/settings-client'
-import { resourceClient } from '@/api/clients/resource-client'
-import { parseSettingInput, restoreLaterSettingsDraft, settingValueAt, snapshotSettingsDraft, unsentSettingsDraft } from '../settingsDraft'
+import { DEFAULT_QDRANT_DOCKER_IMAGE } from '@/../shared/runtime-defaults'
+import { useSettingsInputBindings } from '../composables/useSettingsInputBindings'
+import { createSettingsForm, DEFAULT_EMBEDDING_MODEL, useSettingsForm } from '../composables/useSettingsForm'
+import { settingsClient, type GenieCharacterResource, type GenieCharacterResourcesResponse, type TtsRuntimeStatusResponse, type SettingsMutationResponse } from '@/api/clients/settings-client'
+import { settingValueAt, snapshotSettingsDraft } from '../settingsDraft'
 import { memoryClient, type MemoryIndexRebuildJob, type MemoryIndexStatus } from '@/api/clients/memory-client'
-import type { ManagedModelResourceId, ModelResourceStatusPayload, ResumableResourceDownload, StorageCategoryId, StorageStatusPayload } from '@/../shared/resource-manager'
-import { DEFAULT_VAD_MIN_SILENCE_MS } from '@/../shared/runtime-defaults'
-import { findKeyboardBindingConflicts, keyboardEventToAccelerator, normalizeKeyboardAccelerator, type InputBindingSettingsPatch, type KeyboardShortcutAction, type MouseSideButton } from '@/../shared/input-bindings'
+import { useSettingsLlmConfiguration } from '../composables/useSettingsLlmConfiguration'
+import { useSettingsTtsConfiguration } from '../composables/useSettingsTtsConfiguration'
+import { useSettingsSave } from '../composables/useSettingsSave'
+import { useSettingsBackendToken } from '../composables/useSettingsBackendToken'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
-import { useSettingsRuntimeStatus } from '../composables/useSettingsRuntimeStatus'
 import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
-import { useResourceProgressPolling } from '../composables/useResourceProgressPolling'
-import { useSettingsResourceActions } from '../composables/useSettingsResourceActions'
+import { useSettingsResources } from '../composables/useSettingsResources'
 import { useMemoryIndexRebuild } from '../composables/useMemoryIndexRebuild'
 import { useSettingsKeyOperations } from '../composables/useSettingsKeyOperations'
 import { useSettingsLlmModelDiscovery } from '../composables/useSettingsLlmModelDiscovery'
 import { useSettingsLocalRuntime } from '../composables/useSettingsLocalRuntime'
-import { settingsSaveState as saveQueue, settingsPatchFields, selectSettingsFields, acknowledgeSettingsFailures, type SettingsFieldTokens } from '../settingsSaveState'
+import { useSettingsRuntimeStatus } from '../composables/useSettingsRuntimeStatus'
+import { settingsSaveState as saveQueue, acknowledgeSettingsFailures } from '../settingsSaveState'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
 import { openOnboarding } from '@/domains/onboarding/onboardingEvents'
@@ -500,30 +496,18 @@ import SettingsSvcSection, { type SvcSettings } from '../components/SettingsSvcS
 import SettingsDesktopInputSection from '../components/SettingsDesktopInputSection.vue'
 import SettingsInterfaceSection from '../components/SettingsInterfaceSection.vue'
 import SettingsResourcesSection from '../components/SettingsResourcesSection.vue'
-import { isLocalLlmEndpoint, migrateLegacyLlmDefaults, normalizeOpenAiBaseUrl } from '../llmDiscovery'
-import { LLM_PROVIDER_BASE_URLS, getLlmProviderOptions, inferLlmProviderPreset } from '../llmProviders'
+import { normalizeOpenAiBaseUrl } from '../llmDiscovery'
 import type { LlmProviderPreset } from '../llmProviders'
-import { KEYLESS_LLM_PROVIDERS, defaultLlmProfile, llmProfileNeedsApiKey, llmRuntimePatchFromProfile, normalizeLlmProviderValue, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
-import { isPlainRecord, normalizeResourceStatus, normalizeStorageStatus } from '../resourceStatus'
-import { formatStorageBytes, storageCategoryLabel } from '../resourcePresentation'
+import { defaultLlmProfile, llmProfileNeedsApiKey, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
+import { isPlainRecord } from '../resourceStatus'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { createSettingsAdminActions } from '../settings-admin-operations'
-import { buildRecommendedLlmSettings, readLlmGenerationParameter, updateLlmGenerationParameter } from '../llmGenerationSettings'
-import type { LlmGenerationForm } from '../llmGenerationSettings'
 import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
-import { buildSettingsSavePresentation } from '../settingsSavePresentation'
-import { buildLlmModelSelectOptions, buildLlmRuntimePresentation, getLlmModelStatusLabel } from '../llmRuntimePresentation'
-import { buildResourceDownloadOptions, getCancellableResourceIds, getRequiredResourceIds, type ResourceDownloadOption } from '../resourceProjections'
 
-type SaveTimeout = ReturnType<typeof window.setTimeout>
 type SettingSectionId = 'access' | 'llm' | 'voice' | 'asr' | 'memory' | 'summary' | 'svc' | 'resources' | 'system' | 'runtime-guide'
-type QualityScorerMode = 'rule' | 'llm'
 type SettingsPatch = Record<string, unknown>
 type AlertType = 'success' | 'warning' | 'info' | 'error'
-type StorageCleanupTarget = Exclude<StorageCategoryId, 'visual_frames'>
-const DEFAULT_EMBEDDING_MODEL = 'Qwen/Qwen3-Embedding-0.6B'
-type LlmProfileField = keyof LlmProfile
-type LlmProfiles = Partial<Record<LlmProviderPreset, LlmProfile>>
+type LlmProfiles = Record<string, LlmProfile>
 type LlmVisionPatch = Partial<{
   enabled: boolean
   provider: LlmProviderPreset
@@ -534,33 +518,7 @@ type LlmVisionPatch = Partial<{
   detail: 'low' | 'high' | 'auto' | 'original'
 }>
 type ProviderStatusClass = 'ready' | 'warning' | 'muted'
-const SETTINGS_SECRET_MASK = '********'
-type TtsProviderPreset = 'genie-tts' | 'openai-compatible'
-type SaveFieldOptions = {
-  flush?: boolean
-}
 type TagType = 'success' | 'warning' | 'info' | 'danger'
-type TtsProfile = {
-  genie_character: string
-  genie_model_dir: string
-  ref_audio: string
-  ref_text: string
-  lang: string
-  device: 'cpu' | 'cuda'
-  quality: string
-  split: string
-  mode: string
-  save_mode: string
-  provider: TtsProviderPreset
-  base_url: string
-  api_key: string
-  model: string
-  voice: string
-  timeout: number
-}
-type TtsProfileField = keyof TtsProfile
-
-const TTS_PROVIDER: TtsProviderPreset = 'genie-tts'
 
 const {
   settings,
@@ -599,104 +557,20 @@ const genieCharactersRequest = useDomainRequest<GenieCharacterResourcesResponse>
 
 const settingsStore = useSettingsStore()
 const route = useRoute()
-const inputBindingsStore = useInputBindingsStore()
-const inputBindingState = inputBindingsStore.state
+const {
+  inputBindingsStore,
+  inputBindingState,
+  setPushToTalkEnabled,
+  setBrowserShortcutsEnabled,
+  setPushToTalkMouseButton,
+  captureKeyboardBinding,
+  clearKeyboardBinding,
+  setKeyboardBinding,
+  retryDesktopInputBindings,
+  resetDesktopInputBindings,
+} = useSettingsInputBindings()
 
-const form = reactive({
-  llm: {
-    provider: 'custom' as LlmProviderPreset,
-    base_url: '',
-    api_key: '',
-    model: '',
-    temperature: DEFAULT_LLM_TEMPERATURE,
-    top_p: DEFAULT_LLM_TOP_P,
-    top_k: DEFAULT_LLM_TOP_K,
-    min_p: DEFAULT_LLM_MIN_P,
-    frequency_penalty: DEFAULT_LLM_FREQUENCY_PENALTY,
-    presence_penalty: DEFAULT_LLM_PRESENCE_PENALTY,
-    repetition_penalty: DEFAULT_LLM_REPETITION_PENALTY,
-    timeout: DEFAULT_LLM_TIMEOUT_SECONDS,
-    context_max_tokens: DEFAULT_LLM_CONTEXT_MAX_TOKENS,
-    default_max_output_tokens: DEFAULT_LLM_MAX_OUTPUT_TOKENS,
-    vision_enabled: false,
-    vision_provider: 'custom' as LlmProviderPreset,
-    vision_base_url: '',
-    vision_api_key: '',
-    vision_model: '',
-    vision_timeout: 30,
-    vision_detail: 'low' as 'low' | 'high' | 'auto' | 'original',
-  },
-  tts: {
-    genie_character: '',
-    genie_model_dir: '',
-    ref_audio: '',
-    ref_text: '',
-    lang: 'ja',
-    device: 'cpu' as TtsProfile['device'],
-    quality: TTS_CONTRACT_VALUES.qualityFirst,
-    split: TTS_CONTRACT_VALUES.splitSmart,
-    mode: TTS_CONTRACT_VALUES.modeSerial,
-    save_mode: TTS_CONTRACT_VALUES.saveModeDisabled,
-    provider: TTS_PROVIDER as TtsProviderPreset,
-    base_url: '',
-    api_key: '',
-    model: 'tts-1',
-    voice: 'alloy',
-    timeout: 60,
-  },
-  asr: {
-    provider: 'sherpa-onnx',
-    base_url: '',
-    api_key: '',
-    timeout: 60,
-    sensevoice_model: 'iic/SenseVoiceSmall',
-    sensevoice_device: 'cpu',
-    sherpa_model_path: '',
-    sherpa_tokens_path: '',
-    sherpa_num_threads: 2,
-    sherpa_provider: 'cpu',
-    language: 'zh',
-    vad_threshold: 0.5,
-    vad_min_silence_ms: DEFAULT_VAD_MIN_SILENCE_MS,
-    asr_partial_every: 15,
-  },
-  svc: {
-    provider: 'soulx-service' as SvcSettings['provider'],
-    base_url: '',
-    speaker_id: 0,
-    pitch: 0,
-    timeout: 120,
-  },
-  summary: {
-    trigger_messages: 24,
-    keep_recent_messages: 8,
-    item_max_chars: 140,
-    rewrite_interval_messages: 6,
-    quality_scorer_mode: 'rule' as QualityScorerMode,
-    quality_score_cooldown_seconds: 300,
-    quality_score_budget_per_hour: 20,
-  },
-  memory: {
-    backend: 'sqlite',
-    sqlite_path: '',
-    qdrant_url: '',
-    qdrant_api_key: '',
-    qdrant_collection: 'memories',
-    qdrant_timeout: 10,
-    qdrant_auto_start: false,
-    qdrant_docker_image: DEFAULT_QDRANT_DOCKER_IMAGE,
-    qdrant_docker_container: 'yuizaki-qdrant',
-    qdrant_docker_volume: 'yuizaki-qdrant-storage',
-    embedding_model: DEFAULT_EMBEDDING_MODEL,
-    reranker_enabled: false,
-    reranker_model: 'BAAI/bge-reranker-v2-m3',
-    reranker_candidate_count: 32,
-  },
-  system: {
-    language: 'zh-CN',
-    theme: 'light',
-  },
-})
+const form = createSettingsForm()
 
 const settingSectionGroups = computed(() => [
   {
@@ -746,15 +620,6 @@ const adminCollapseNames = ref<string[]>([])
 const lastSavedAt = ref('')
 const lastApplied = ref<string[]>([])
 const lastRuntimePending = ref<string[]>([])
-const SAVE_DEBOUNCE_MS = 350
-const SAVE_MAX_WAIT_MS = 1000
-const saveOwner = Symbol('settings-panel')
-let saveErrorId: symbol | null = null
-const pendingSavePatch = saveQueue.pending
-const failedSavePatch = saveQueue.failed
-const settingsReadbackFailed = saveQueue.readbackFailed
-const deletingSensitiveKeys = saveQueue.deletingKeys
-const saveInFlight = saveQueue.inFlight
 let unmounted = false
 const settingsMetadata = ref<Record<string, unknown> | null>(null)
 const settingsHistory = ref<Record<string, unknown>[]>([])
@@ -776,49 +641,99 @@ const setValueJson = ref('')
 const setValueMode = ref<'json' | 'string'>('json')
 const keyOperation = ref<'read' | 'write' | 'reset' | 'rollback' | ''>('')
 const keyError = ref('')
-const backendTokenInput = ref('')
-const backendTokenStatus = ref<BackendTokenStatusResponse | null>(null)
-const backendTokenStatusRequest = useDomainRequest<BackendTokenStatusResponse>()
-const backendTokenMutationRequest = useDomainRequest<BackendTokenMutationResponse>()
+const {
+  backendTokenInput,
+  backendTokenStatus,
+  backendTokenConfigured,
+  backendTokenRequiresRestart,
+  backendTokenBusy,
+  backendTokenPreview,
+  backendTokenSourceLabel,
+  refreshBackendTokenStatus,
+  saveBackendToken,
+  resetBackendToken
+} = useSettingsBackendToken()
+
 const svcTestResult = ref<{ ok: boolean; message?: string } | null>(null)
 const llmProviderPreset = ref<LlmProviderPreset>('custom')
-const llmGenerationCapabilities = computed(() => resolveGenerationCapabilities(llmProviderPreset.value, form.llm.model))
-const llmParameterValue = (parameter: Parameters<typeof readLlmGenerationParameter>[2]) => (
-  readLlmGenerationParameter(form.llm, llmGenerationCapabilities.value, parameter)
-)
-const updateLlmParameter = (parameter: Parameters<typeof updateLlmGenerationParameter>[1], value: unknown) => {
-  updateLlmGenerationParameter(form.llm, parameter, value)
-}
-const updateLlmLimit = (
-  field: 'context_max_tokens' | 'default_max_output_tokens' | 'timeout',
-  value: unknown,
-) => {
-  if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) return
-  const generationForm: LlmGenerationForm = form.llm
-  generationForm[field] = value as number
-}
-
 const llmProfiles = reactive<LlmProfiles>({})
 const llmApiKeyStored = ref(false)
 const visionApiKeyStored = ref(false)
 const ttsApiKeyStored = ref(false)
 const asrApiKeyStored = ref(false)
 const memoryApiKeyStored = ref(false)
-const resourceStatus = ref<ModelResourceStatusPayload | null>(null)
-const resourceLoading = ref(false)
-const resourceActionKey = ref('')
-const resourceMessage = ref('')
-const resourceMessageType = ref<AlertType>('info')
-const selectedResourceIds = ref<ManagedModelResourceId[]>([])
-const activeResourceIds = ref<ManagedModelResourceId[]>([])
-const resourceCancelLoading = ref(false)
-let resourceStatusVersion = 0
-const cancellingResourceIds = ref<ManagedModelResourceId[]>([])
-let resourceStateUncertain = false
-const RESOURCE_PROGRESS_POLL_INTERVAL_MS = 1000
-const storageStatus = ref<StorageStatusPayload | null>(null)
-const storageLoading = ref(false)
-const storageActionKey = ref('')
+const {
+  resourceStatus,
+  resourceLoading,
+  resourceActionKey,
+  resourceMessage,
+  resourceMessageType,
+  selectedResourceIds,
+  activeResourceIds,
+  resourceCancelLoading,
+  cancellingResourceIds,
+  storageStatus,
+  storageLoading,
+  storageActionKey,
+  resourceView,
+  cancellableResourceIds,
+  activeDownloadProgress,
+  pollResourceStatus,
+  stopResourceProgressPolling,
+  resourceDownloadOptions,
+  settleResourceCancellation,
+  runResourceCommand,
+  cancelActiveResourceDownloads,
+  prepareResource,
+  importSoulxReference,
+  removeModelResource,
+  prepareResourcesForSettingsPatch,
+  downloadSelectedResources,
+  refreshResourcePanel,
+  cleanupStorage,
+  cleanupAllStorage,
+} = useSettingsResources({
+  isUnmounted: () => unmounted,
+  isResourceSectionVisible: () => isSectionVisible('resources'),
+  getTtsProvider: () => form.tts.provider,
+})
+void pollResourceStatus
+void runResourceCommand
+void settleResourceCancellation
+void resourceStatus
+void activeResourceIds
+void cancellingResourceIds
+
+const {
+  saveOwner,
+  pendingSavePatch,
+  failedSavePatch,
+  settingsReadbackFailed,
+  deletingSensitiveKeys,
+  saveInFlight,
+  saveError,
+  saveSending,
+  saveBusy,
+  captureFormDraft,
+  hydratePreservingDraft,
+  debouncedSave,
+  retryFailedSave,
+  flushPendingSave,
+  beginSettingsMutation,
+  finishSettingsMutation,
+  notifySaveIdle,
+  waitForSaveIdle,
+  finishSubmission
+} = useSettingsSave({
+  form, llmProfiles, llmProviderPreset, settings, patchSettings, updateRequest,
+  localSettingsReadbackFailed,
+  isUnmounted: () => unmounted,
+  hydrateForm: (source) => hydrateForm(source),
+  stripDeletingSensitiveKeys: (patch) => stripDeletingSensitiveKeys(patch),
+  recordSettingsSaved: (result) => recordSettingsSaved(result),
+  prepareResourcesForSettingsPatch: (patch) => prepareResourcesForSettingsPatch(patch),
+  clearDeletedCredentialDraft: (key) => clearDeletedCredentialDraft(key),
+})
 
 const {
   llmModelStatus,
@@ -844,283 +759,59 @@ const {
   translate: t,
 })
 
-const llmProviderOptions = computed(() => getLlmProviderOptions(t('common.custom')))
-const llmVisionSettings = computed(() => ({
-  enabled: form.llm.vision_enabled,
-  provider: form.llm.vision_provider,
-  baseUrl: form.llm.vision_base_url,
-  apiKey: form.llm.vision_api_key,
-  model: form.llm.vision_model,
-  timeout: form.llm.vision_timeout,
-  detail: form.llm.vision_detail,
-}))
-const activeLlmProfileLabel = computed(() => (
-  llmProviderOptions.value.find((item) => item.value === llmProviderPreset.value)?.label || t('common.custom')
-))
-const llmProviderNeedsApiKey = computed(() => llmProfileNeedsApiKey({
-  provider: llmProviderPreset.value,
-  base_url: form.llm.base_url,
-}))
-const llmApiKeyTagLabel = computed(() => {
-  if (!llmProviderNeedsApiKey.value) return t('settings.llm.apiKeyNotRequired')
-  return form.llm.api_key.trim() || llmApiKeyStored.value ? t('settings.llm.apiKeySavedTag') : t('settings.llm.apiKeyMissing')
-})
-const llmApiKeyPlaceholder = computed(() => llmApiKeyStored.value ? t('settings.llm.apiKeyPlaceholder') : '')
-
-const saveAsrField = (field: keyof AsrSettings, value: string | number) => {
-  Object.assign(form.asr, { [field]: value })
-  debouncedSave({ asr: { [field]: value } })
-}
-
-const clearSettingValue = (target: unknown, key: string) => {
-  const [section, field] = key.split('.', 2)
-  if (!section || !field || !target || typeof target !== 'object') return
-  const sectionValue = (target as Record<string, unknown>)[section]
-  if (sectionValue && typeof sectionValue === 'object') {
-    ;(sectionValue as Record<string, unknown>)[field] = ''
-  }
-}
-
-const stripPatchPath = (patch: SettingsPatch | null, fieldPath: string, prefix = ''): SettingsPatch | null => {
-  if (!patch) return null
-  const next: SettingsPatch = {}
-  for (const [key, value] of Object.entries(patch)) {
-    const path = prefix ? `${prefix}.${key}` : key
-    if (path === fieldPath) continue
-    if (isPlainRecord(value)) {
-      const child = stripPatchPath(value, fieldPath, path)
-      if (child && Object.keys(child).length) next[key] = child
-      continue
-    }
-    next[key] = value
-  }
-  return Object.keys(next).length ? next : null
-}
-
-const stripDeletingSensitiveKeys = (patch: SettingsPatch | null): SettingsPatch | null => {
-  let next = patch
-  for (const key of deletingSensitiveKeys.value) {
-    next = stripPatchPath(next, key)
-  }
-  return next
-}
-
-const setSensitiveDeleting = (key: string, deleting: boolean) => {
-  const next = new Set(deletingSensitiveKeys.value)
-  if (deleting) next.add(key)
-  else next.delete(key)
-  deletingSensitiveKeys.value = next
-}
-
-const isSensitiveDeleting = (key: string) => deletingSensitiveKeys.value.has(key)
-
-const clearDeletedCredentialDraft = (key: string) => {
-  clearSettingValue(form, key)
-  if (key === 'llm.api_key') {
-    llmApiKeyStored.value = false
-    for (const profile of Object.values(llmProfiles)) profile.api_key = ''
-  }
-  if (key === 'llm.vision_api_key') visionApiKeyStored.value = false
-  if (key === 'tts.api_key') ttsApiKeyStored.value = false
-  if (key === 'asr.api_key') asrApiKeyStored.value = false
-  if (key === 'memory.qdrant_api_key') memoryApiKeyStored.value = false
-}
-
-const publishCredentialDeletion = (key: string) => {
-  const normalized = snapshotSettingsDraft(settings.value || settingsStore.state)
-  clearSettingValue(normalized, key)
-  if (key === 'llm.api_key') {
-    for (const profile of Object.values(normalized.llm.profiles || {})) profile.api_key = ''
-  }
-  const recoveredFailures = acknowledgeSettingsFailures([JSON.stringify(key.split('.'))])
-  saveQueue.completion.value = { status: 'ok', normalizedSettings: normalized, submitted: {}, owner: saveOwner, deletedKeys: [key], recoveredFailures }
-  finishSubmission(new Map(), recoveredFailures)
-}
-
-const clearSensitiveSetting = async (key: string, clearLocal: () => void) => {
-  if (deletingSensitiveKeys.value.has(key)) return
-  setSensitiveDeleting(key, true)
-  pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
-  failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
-  let acquired = false
-  try {
-    acquired = await beginSettingsMutation()
-    if (!acquired) return
-    await settingsClient.deleteSetting(key)
-    publishCredentialDeletion(key)
-    clearLocal()
-    clearSettingValue(settingsStore.state, key)
-    clearSettingValue(settings.value, key)
-    pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
-    failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
-    ElMessage.success(t('settings.apiKeyCleared'))
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('common.error.unknown')))
-  } finally {
-    if (acquired) finishSettingsMutation()
-    setSensitiveDeleting(key, false)
-  }
-}
-
-const clearVisionApiKey = () => clearSensitiveSetting('llm.vision_api_key', () => {
-  form.llm.vision_api_key = ''
-  visionApiKeyStored.value = false
+const {
+  llmGenerationCapabilities,
+  updateLlmParameter,
+  updateLlmLimit,
+  llmProviderOptions,
+  llmProviderNeedsApiKey,
+  llmApiKeyTagLabel,
+  llmApiKeyPlaceholder,
+  applyLlmProfileToForm,
+  saveActiveLlmPatch,
+  saveLlmRouting,
+  selectLlmProfile,
+  createLlmProfile,
+  applyRecommendedLlmSettings,
+  saveLlmField,
+  handleLlmApiKeyFocus,
+  applyLlmProviderPreset,
+  resetCurrentLlmProfile,
+  handleLlmEndpointChange,
+  snapshotLlmProfile
+} = useSettingsLlmConfiguration({
+  form, llmProviderPreset, llmProfiles, llmApiKeyStored, llmModels,
+  llmModelStatus, llmModelAutoSelected, scheduleLlmModelDiscovery,
+  scheduleLlmApiKeyDiscovery, debouncedSave,
 })
 
-const clearTtsApiKey = () => clearSensitiveSetting('tts.api_key', () => {
-  form.tts.api_key = ''
-  ttsApiKeyStored.value = false
+const {
+  applyTtsProfileToForm,
+  saveActiveTtsPatch,
+  selectedGenieCharacter,
+  genieCharacterOptionLabel,
+  selectGenieCharacter,
+  flushTtsSave,
+  saveTtsField,
+  hasTtsVoice,
+  resetCurrentTtsProfile,
+} = useSettingsTtsConfiguration({ form, genieCharacters, debouncedSave, flushPendingSave })
+
+const { hydrateForm } = useSettingsForm({
+  form,
+  settings,
+  llmProfiles,
+  llmProviderPreset,
+  visionApiKeyStored,
+  ttsApiKeyStored,
+  asrApiKeyStored,
+  memoryApiKeyStored,
+  llmModelAutoSelected,
+  suppressModelDiscovery,
+  applyLlmProfileToForm,
+  saveActiveLlmPatch,
+  applyTtsProfileToForm,
 })
-
-const clearAsrApiKey = () => clearSensitiveSetting('asr.api_key', () => {
-  form.asr.api_key = ''
-  asrApiKeyStored.value = false
-})
-
-const clearMemoryApiKey = () => clearSensitiveSetting('memory.qdrant_api_key', () => {
-  form.memory.qdrant_api_key = ''
-  memoryApiKeyStored.value = false
-})
-
-const saveMemoryField = (field: keyof MemorySettings, value: MemorySettings[keyof MemorySettings]) => {
-  Object.assign(form.memory, { [field]: value })
-  debouncedSave({ memory: { [field]: value } })
-}
-const saveSummaryField = (field: keyof SummarySettings, value: number | string) => {
-  Object.assign(form.summary, { [field]: value })
-  debouncedSave({ summary: { [field]: value } })
-}
-const activeTtsProviderLabel = computed(() => form.tts.provider === 'openai-compatible'
-  ? t('settings.tts.provider.openai')
-  : t('settings.tts.genieProvider'))
-const serviceApplicationHint = (section: string): string => {
-  const status = runtimeReload.value?.sections[section]
-  if (!status || status.state === 'applied') return ''
-  return t(status.state === 'failed' || status.state === 'unavailable' ? 'settings.status.serviceFailed' : 'settings.status.servicePending')
-}
-const serviceApplicationTag = (section: string): TagType | null => {
-  const status = runtimeReload.value?.sections[section]
-  if (!status || status.state === 'applied') return null
-  return status.state === 'failed' || status.state === 'unavailable' ? 'danger' : 'warning'
-}
-const ttsRuntimeError = computed(() => ttsStatusRequest.error || ttsStatus.value?.last_error || '')
-const ttsRuntimeLabel = computed(() => {
-  if (serviceApplicationHint('tts')) return serviceApplicationHint('tts')
-  const snapshot = ttsStatus.value
-  if (ttsStatusRequest.loading) return t('settings.tts.status.refreshing')
-  if (ttsStatusRequest.error) return t('settings.tts.status.unreadable')
-  if (!snapshot) return t('settings.tts.status.unread')
-  if ((snapshot.provider && snapshot.provider !== form.tts.provider)
-    || (form.tts.provider === 'genie-tts' && snapshot.character && snapshot.character !== form.tts.genie_character)) return t('settings.tts.status.configChanged')
-  if (snapshot.loading) return t('settings.tts.status.loading')
-  if (snapshot.warmup_running || snapshot.warming_up) return t('settings.tts.status.warming')
-  if (snapshot.inference_running) return t('settings.tts.status.synthesizing')
-  if (snapshot.warmup_done) return t('settings.tts.status.ready')
-  if (snapshot.available) return t('settings.tts.status.loaded')
-  return t('settings.tts.status.cold')
-})
-const ttsRuntimeTagType = computed<TagType>(() => {
-  const applicationTag = serviceApplicationTag('tts')
-  if (applicationTag) return applicationTag
-  const snapshot = ttsStatus.value
-  if (ttsStatusRequest.error || snapshot?.last_error) return 'danger'
-  if (ttsStatusRequest.loading || snapshot?.loading || snapshot?.warmup_running || snapshot?.warming_up || snapshot?.inference_running) return 'warning'
-  if ((snapshot?.provider && snapshot.provider !== form.tts.provider)
-    || (form.tts.provider === 'genie-tts' && snapshot?.character && snapshot.character !== form.tts.genie_character)) return 'warning'
-  if (snapshot?.warmup_done || snapshot?.available) return 'success'
-  return 'info'
-})
-const ttsRuntimeMetricItems = computed(() => buildTtsRuntimeMetricItems(ttsStatus.value, t))
-
-const themeOptions = computed(() => [
-  { label: t('settings.theme.light'), value: 'light' },
-  { label: t('settings.theme.dark'), value: 'dark' },
-  { label: t('settings.theme.system'), value: 'system' },
-])
-
-const languageOptions = computed(() => supportedLocales.map((value) => ({ value, label: localeLabel(value) })))
-
-const backendTokenConfigured = computed(() => Boolean(backendTokenStatus.value?.hasToken))
-const backendTokenRequiresRestart = computed(() => Boolean(backendTokenStatus.value?.requiresRestart))
-const backendTokenBusy = computed(() => backendTokenStatusRequest.loading || backendTokenMutationRequest.loading)
-const backendTokenPreview = computed(() => {
-  const status = backendTokenStatus.value
-  if (!status) return ''
-  return status.requiresRestart
-    ? status.storedTokenPreview || status.tokenPreview
-    : status.tokenPreview
-})
-const backendTokenSourceLabel = computed(() => {
-  const source = backendTokenStatus.value?.source
-  return source ? t(`settings.backendToken.source.${source}`) : t('i18n.unknown')
-})
-
-const mergePatch = (base: SettingsPatch, patch: SettingsPatch): SettingsPatch => {
-  const merged: SettingsPatch = { ...base }
-  for (const [key, value] of Object.entries(patch)) {
-    const existing = merged[key]
-    merged[key] = isPlainRecord(existing) && isPlainRecord(value)
-      ? mergePatch(existing, value)
-      : value
-  }
-  return merged
-}
-
-const clearReactiveRecord = (record: Record<string, unknown>) => {
-  Object.keys(record).forEach((key) => {
-    delete record[key]
-  })
-}
-
-const snapshotLlmProfile = (provider = llmProviderPreset.value): LlmProfile => sanitizeLlmProfile(provider, form.llm)
-
-const applyLlmProfileToForm = (profile: LlmProfile) => {
-  form.llm.provider = profile.provider
-  form.llm.base_url = profile.base_url
-  const masked = profile.api_key === SETTINGS_SECRET_MASK
-  form.llm.api_key = KEYLESS_LLM_PROVIDERS.has(profile.provider) || masked ? '' : profile.api_key
-  llmApiKeyStored.value = !KEYLESS_LLM_PROVIDERS.has(profile.provider) && (masked || Boolean(profile.api_key.trim()))
-  form.llm.model = profile.model
-  form.llm.temperature = profile.temperature
-  form.llm.top_p = profile.top_p
-  form.llm.top_k = profile.top_k
-  form.llm.min_p = profile.min_p
-  form.llm.frequency_penalty = profile.frequency_penalty
-  form.llm.presence_penalty = profile.presence_penalty
-  form.llm.repetition_penalty = profile.repetition_penalty
-  form.llm.timeout = profile.timeout
-  form.llm.context_max_tokens = profile.context_max_tokens
-  form.llm.default_max_output_tokens = profile.default_max_output_tokens
-}
-
-const saveActiveLlmPatch = (patch: SettingsPatch) => {
-  const activeProfile = snapshotLlmProfile()
-  llmProfiles[activeProfile.provider] = activeProfile
-  const profilePatch = Object.fromEntries(Object.entries(patch).filter(([field]) => field !== 'api_key'))
-  debouncedSave({ llm: {
-    ...patch,
-    ...(Object.keys(profilePatch).length ? { profiles: { [activeProfile.provider]: profilePatch } } : {}),
-  } })
-}
-
-const applyRecommendedLlmSettings = () => {
-  const recommended = buildRecommendedLlmSettings(llmGenerationCapabilities.value, form.llm.model)
-  Object.assign(form.llm, recommended)
-  saveActiveLlmPatch(recommended)
-}
-
-const saveLlmField = (field: LlmProfileField, value: unknown) => {
-  if (field === 'api_key' && !llmProviderNeedsApiKey.value) {
-    form.llm.api_key = ''
-    saveActiveLlmPatch({ api_key: '' })
-    return
-  }
-  saveActiveLlmPatch({ [field]: value })
-}
-
-const handleLlmApiKeyFocus = () => {
-  if (form.llm.api_key === SETTINGS_SECRET_MASK) form.llm.api_key = ''
-}
 
 const clearLlmApiKey = async () => {
   const key = 'llm.api_key'
@@ -1132,11 +823,12 @@ const clearLlmApiKey = async () => {
   try {
     acquired = await beginSettingsMutation()
     if (!acquired) return
+    await settingsClient.deleteSetting(`llm.profiles.${form.llm.profile_id}.api_key`)
     await settingsClient.deleteSetting(key)
     publishCredentialDeletion(key)
     form.llm.api_key = ''
     llmApiKeyStored.value = false
-    for (const profile of Object.values(llmProfiles)) profile.api_key = ''
+    if (llmProfiles[form.llm.profile_id]) llmProfiles[form.llm.profile_id].api_key = ''
     clearSettingValue(settingsStore.state, key)
     clearSettingValue(settings.value, key)
     pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
@@ -1149,7 +841,7 @@ const clearLlmApiKey = async () => {
     debouncedSave({
       llm: {
         api_key: '',
-        profiles: Object.fromEntries(Object.keys(llmProfiles).map((provider) => [provider, { api_key: '' }])),
+        profiles: { [form.llm.profile_id]: { api_key: '' } },
       },
     })
     if (!(await flushPendingSave())) {
@@ -1164,162 +856,14 @@ const clearLlmApiKey = async () => {
   }
 }
 
-const defaultTtsProfile = (): TtsProfile => {
-  return {
-    genie_character: '',
-    genie_model_dir: '',
-    ref_audio: '',
-    ref_text: '',
-    lang: 'ja',
-    device: 'cpu',
-    quality: TTS_CONTRACT_VALUES.qualityFirst,
-    split: TTS_CONTRACT_VALUES.splitSmart,
-    mode: TTS_CONTRACT_VALUES.modeSerial,
-    save_mode: TTS_CONTRACT_VALUES.saveModeDisabled,
-    provider: TTS_PROVIDER,
-    base_url: '',
-    api_key: '',
-    model: 'tts-1',
-    voice: 'alloy',
-    timeout: 60,
-  }
-}
-
-const sanitizeTtsProfile = (value?: Partial<TtsProfile> | null): TtsProfile => {
-  const defaults = defaultTtsProfile()
-  const device = stringValue(value?.device, defaults.device)
-  return {
-    genie_character: stringValue(value?.genie_character, defaults.genie_character),
-    genie_model_dir: stringValue(value?.genie_model_dir, defaults.genie_model_dir),
-    ref_audio: stringValue(value?.ref_audio, defaults.ref_audio),
-    ref_text: stringValue(value?.ref_text, defaults.ref_text),
-    lang: stringValue(value?.lang, defaults.lang),
-    device: device === 'cuda' ? 'cuda' : 'cpu',
-    quality: stringValue(value?.quality, defaults.quality),
-    split: stringValue(value?.split, defaults.split),
-    mode: stringValue(value?.mode, defaults.mode),
-    save_mode: TTS_CONTRACT_VALUES.saveModeDisabled,
-    provider: value?.provider === 'openai-compatible' ? 'openai-compatible' : TTS_PROVIDER,
-    base_url: stringValue(value?.base_url, defaults.base_url),
-    api_key: stringValue(value?.api_key, defaults.api_key),
-    model: stringValue(value?.model, defaults.model),
-    voice: stringValue(value?.voice, defaults.voice),
-    timeout: Number.isFinite(Number(value?.timeout)) ? Math.max(1, Number(value?.timeout)) : defaults.timeout,
-  }
-}
-
-const snapshotTtsProfile = (): TtsProfile => sanitizeTtsProfile({
-  ...form.tts,
-})
-
-const applyTtsProfileToForm = (profile: TtsProfile) => {
-  form.tts.genie_character = profile.genie_character
-  form.tts.genie_model_dir = profile.genie_model_dir
-  form.tts.ref_audio = profile.ref_audio
-  form.tts.ref_text = profile.ref_text
-  form.tts.lang = profile.lang
-  form.tts.device = profile.device
-  form.tts.quality = profile.quality
-  form.tts.split = profile.split
-  form.tts.mode = profile.mode
-  form.tts.save_mode = profile.save_mode
-  form.tts.provider = profile.provider
-  form.tts.base_url = profile.base_url
-  form.tts.api_key = profile.api_key
-  form.tts.model = profile.model
-  form.tts.voice = profile.voice
-  form.tts.timeout = profile.timeout
-}
-
-const ttsRuntimePatchFromProfile = (profile: TtsProfile): SettingsPatch => ({
-  genie_character: profile.genie_character,
-  genie_model_dir: profile.genie_model_dir,
-  ref_audio: profile.ref_audio,
-  ref_text: profile.ref_text,
-  lang: profile.lang,
-  device: profile.device,
-  quality: profile.quality,
-  split: profile.split,
-  mode: profile.mode,
-  save_mode: profile.save_mode,
-  provider: profile.provider,
-  base_url: profile.base_url,
-  api_key: profile.api_key,
-  model: profile.model,
-  voice: profile.voice,
-  timeout: profile.timeout,
-})
-
-const saveActiveTtsPatch = (patch: SettingsPatch) => {
-  const activeProfile = snapshotTtsProfile()
-  const runtimePatch: SettingsPatch = { ...ttsRuntimePatchFromProfile(activeProfile), ...patch, save_mode: TTS_CONTRACT_VALUES.saveModeDisabled }
-  if (!Object.prototype.hasOwnProperty.call(patch, 'api_key') || activeProfile.provider !== 'openai-compatible') delete runtimePatch.api_key
-  debouncedSave({ tts: runtimePatch })
-}
-
-const selectedGenieCharacter = computed(() => genieCharacters.value.find((item) => item.id === form.tts.genie_character) || null)
-
-const genieCharacterOptionLabel = (character: GenieCharacterResource): string => (
-  character.ready ? character.label : `${character.label} · ${t('settings.tts.resourceIncomplete')}`
-)
-
 const loadGenieCharacters = async () => {
   const result = await genieCharactersRequest.execute(() => settingsClient.ttsCharacters())
   if (result) genieCharacters.value = result.characters
 }
 
-const selectGenieCharacter = (value: unknown) => {
-  const selected = genieCharacters.value.find((item) => item.id === String(value || ''))
-  if (!selected) {
-    saveTtsField('genie_character', value)
-    return
-  }
-  form.tts.genie_character = selected.id
-  form.tts.genie_model_dir = selected.model_dir
-  form.tts.ref_audio = selected.ref_audio
-  form.tts.ref_text = selected.ref_text
-  saveActiveTtsPatch({
-    genie_character: selected.id,
-    genie_model_dir: selected.model_dir,
-    ref_audio: selected.ref_audio,
-    ref_text: selected.ref_text,
-  })
-  void flushPendingSave()
-}
-
-const setTtsFormField = (field: TtsProfileField, value: unknown) => {
-  if (field === 'provider') {
-    form.tts.provider = value === 'openai-compatible' ? 'openai-compatible' : 'genie-tts'
-    return
-  }
-  if (field === 'device') {
-    form.tts.device = value === 'cuda' ? 'cuda' : 'cpu'
-    return
-  }
-  if (field === 'save_mode') {
-    form.tts.save_mode = TTS_CONTRACT_VALUES.saveModeDisabled
-    return
-  }
-  if (field === 'timeout') {
-    form.tts.timeout = Number(value)
-    return
-  }
-  form.tts[field] = String(value ?? '')
-}
-
-const flushTtsSave = () => {
-  void flushPendingSave()
-}
-
-const saveTtsField = (field: TtsProfileField, value: unknown, options?: SaveFieldOptions) => {
-  setTtsFormField(field, value)
-  saveActiveTtsPatch({ [field]: value })
-  if (options?.flush) flushTtsSave()
-}
-
 const readLlmProfileForStatus = (provider: LlmProviderPreset): LlmProfile => {
   if (provider === llmProviderPreset.value) {
-    return sanitizeLlmProfile(provider, { ...form.llm, provider })
+    return snapshotLlmProfile()
   }
   return sanitizeLlmProfile(provider, llmProfiles[provider] || defaultLlmProfile(provider))
 }
@@ -1339,11 +883,6 @@ const getLlmProviderStatus = (provider: LlmProviderPreset): { status: string; st
   return { status: t('settings.providerStatus.ready'), statusClass: 'ready' }
 }
 
-const ttsProfileHasRunnableConfig = (profile: TtsProfile): boolean => {
-  if (profile.provider === 'openai-compatible') return Boolean(profile.base_url.trim() && profile.model.trim() && profile.voice.trim())
-  return Boolean(profile.genie_character.trim() || (profile.ref_audio.trim() && profile.ref_text.trim()))
-}
-
 const llmProviderOptionRows = computed(() => llmProviderOptions.value.map((option) => ({
   ...option,
   ...getLlmProviderStatus(option.value),
@@ -1352,227 +891,74 @@ const llmProviderOptionRows = computed(() => llmProviderOptions.value.map((optio
 const hasLlmEndpoint = computed(() => Boolean(form.llm.base_url.trim() && form.llm.model.trim()))
 const hasLlmApiKey = computed(() => !llmProviderNeedsApiKey.value || Boolean(form.llm.api_key.trim()) || llmApiKeyStored.value)
 const canRequestLlmModels = computed(() => Boolean(normalizeOpenAiBaseUrl(form.llm.base_url) && hasLlmApiKey.value))
-const hasTtsVoice = computed(() => {
-  return ttsProfileHasRunnableConfig(sanitizeTtsProfile(form.tts))
+const llmModelSelectOptions = computed(() => {
+  const current = form.llm.model.trim()
+  const options = [...llmModels.value]
+  if (current && !options.includes(current)) {
+    options.unshift(current)
+  }
+  return options
 })
-const llmModelSelectOptions = computed(() => buildLlmModelSelectOptions(form.llm.model, llmModels.value))
-const llmRuntimePresentation = computed(() => buildLlmRuntimePresentation({
-  applicationHint: serviceApplicationHint('llm'),
-  applicationTag: serviceApplicationTag('llm'),
-  loading: llmStatusRequest.loading,
-  error: llmStatusRequest.error,
-  snapshot: llmStatus.value,
-}, t))
-const llmRuntimeLabel = computed(() => llmRuntimePresentation.value.label)
-const llmRuntimeTagType = computed<TagType>(() => llmRuntimePresentation.value.tagType)
-const llmModelStatusLabel = computed(() => getLlmModelStatusLabel({
-  loading: llmModelsRequest.loading,
-  error: llmModelsRequest.error,
-  status: llmModelStatus.value,
-}, t))
 
-
-const saveError = computed(() => [...saveQueue.failureScopes.value.values()].reverse()
-  .find(failure => failure.owner === saveOwner)?.error || updateRequest.error)
-const saveSending = computed(() => updateRequest.loading || saveInFlight.value)
-const saveBusy = computed(() => saveSending.value || Boolean(pendingSavePatch.value))
-
-const savePresentation = computed(() => buildSettingsSavePresentation({
-  sending: saveSending.value,
-  pending: Boolean(pendingSavePatch.value),
-  readbackFailed: settingsReadbackFailed.value,
-  failedPatch: Boolean(failedSavePatch.value),
-  saveError: saveError.value,
-  runtimeStatusError: Boolean(runtimeStatusRequest.error),
-  runtimeFailedSections: runtimeFailedSections.value,
-  runtimePendingSections: lastRuntimePending.value,
-  appliedSections: lastApplied.value,
-  lastSavedAt: lastSavedAt.value,
-}, t))
-const saveStatusType = computed<AlertType>(() => savePresentation.value.type)
-const saveStatusLabel = computed(() => savePresentation.value.label)
-const saveStatusDetail = computed(() => savePresentation.value.detail)
-
-const resourceView = computed(() => normalizeResourceStatus(resourceStatus.value))
-const activeDownloadProgress = computed(() => resourceView.value?.activeDownloads ?? [])
-const resourceProgressPolling = useResourceProgressPolling({
-  intervalMs: RESOURCE_PROGRESS_POLL_INTERVAL_MS,
-  isVisible: () => isSectionVisible('resources'),
-  isUnmounted: () => unmounted,
-  getStatusVersion: () => resourceStatusVersion,
-  hasResourceAction: () => Boolean(resourceActionKey.value),
-  hasUncertainState: () => resourceStateUncertain,
-  hasCancellationPending: () => cancellingResourceIds.value.length > 0,
-  activeDownloads: () => activeDownloadProgress.value,
-  progress: () => resourceClient.progress(),
-  fetchStatus: () => resourceClient.status(),
-  applyStatus: (status) => {
-    resourceStatus.value = normalizeResourceStatus(status)
-    resourceStateUncertain = false
-    settleResourceCancellation()
-  },
-  updateProgress: (downloads) => {
-    if (resourceStatus.value) resourceStatus.value = { ...resourceStatus.value, activeDownloads: downloads }
-  },
-  onStopped: (message) => {
-    resourceMessage.value = message
-    resourceMessageType.value = 'warning'
-  },
-  describeFailure,
-  stoppedMessage: t('settings.resource.pollStopped'),
+const llmRuntimeLabel = computed(() => {
+  if (serviceApplicationHint('llm')) return serviceApplicationHint('llm')
+  if (llmStatusRequest.loading) return t('settings.llm.runtime.reading')
+  if (llmStatusRequest.error) return t('settings.llm.runtime.failed')
+  const snapshot = llmStatus.value
+  if (!snapshot) return t('settings.llm.runtime.unread')
+  if (snapshot.preconnect_running) return t('settings.llm.runtime.checking')
+  if (snapshot.available && snapshot.last_preconnect_ok !== false) return t('settings.llm.runtime.ready')
+  return t('settings.llm.runtime.offline')
 })
-const pollResourceStatus = resourceProgressPolling.poll
-void pollResourceStatus
-const stopResourceProgressPolling = resourceProgressPolling.stop
-const syncResourceProgressPolling = resourceProgressPolling.sync
-const cancellableResourceIds = computed<ManagedModelResourceId[]>(() => getCancellableResourceIds(activeResourceIds.value, activeDownloadProgress.value))
-const resourceDownloadOptions = computed<ResourceDownloadOption[]>(() => buildResourceDownloadOptions(resourceView.value, t))
 
-const selectRequiredResources = (status: ModelResourceStatusPayload | null): void => {
-  selectedResourceIds.value = getRequiredResourceIds(status, selectedResourceIds.value)
-}
+const llmRuntimeTagType = computed<TagType>(() => {
+  const applicationTag = serviceApplicationTag('llm')
+  if (applicationTag) return applicationTag
+  if (llmStatusRequest.error || (llmStatus.value && !llmStatus.value.available)) return 'danger'
+  if (llmStatusRequest.loading || llmStatus.value?.preconnect_running) return 'warning'
+  if (llmStatus.value?.available && llmStatus.value.last_preconnect_ok !== false) return 'success'
+  return 'info'
+})
 
+const llmModelStatusLabel = computed(() => {
+  if (llmModelsRequest.loading) return t('settings.llm.modelsReading')
+  if (llmModelsRequest.error) return llmModelsRequest.error
+  return llmModelStatus.value
+})
 
-const notifySaveIdle = () => {
-  if (saveInFlight.value || pendingSavePatch.value) return
-  const resolvers = saveQueue.idleResolvers
-  saveQueue.idleResolvers = []
-  resolvers.forEach((resolve) => resolve(true))
-}
+const saveStatusType = computed<AlertType>(() => {
+  if (saveBusy.value) return 'warning'
+  if (failedSavePatch.value) return 'error'
+  if (saveError.value) return 'error'
+  if (runtimeFailedSections.value.length || runtimeStatusRequest.error) return 'error'
+  if (lastRuntimePending.value.length) return 'warning'
+  if (lastSavedAt.value) return 'success'
+  return 'info'
+})
 
-const waitForSaveIdle = async () => {
-  if (!saveInFlight.value && !pendingSavePatch.value) return
-  await new Promise<boolean>((resolve) => saveQueue.idleResolvers.push(resolve))
-}
+const saveStatusLabel = computed(() => {
+  if (saveSending.value) return t('settings.status.saving')
+  if (pendingSavePatch.value) return t('settings.status.pending')
+  if (settingsReadbackFailed.value) return t('settings.status.readbackFailed')
+  if (failedSavePatch.value) return t('settings.status.saveFailed')
+  if (saveError.value) return t('settings.status.saveFailed')
+  if (lastSavedAt.value) return t('settings.status.saved')
+  return ''
+})
 
-const promoteFailedSavePatch = () => {
-  if (!failedSavePatch.value) return
-  pendingSavePatch.value = pendingSavePatch.value
-    ? mergePatch(failedSavePatch.value, pendingSavePatch.value)
-    : failedSavePatch.value
-  saveQueue.pendingFields = new Map([...saveQueue.failedFields, ...saveQueue.pendingFields])
-  saveQueue.failedFields.clear()
-  failedSavePatch.value = null
-}
-
-const queueSavePatch = (patch: SettingsPatch) => {
-  patch = stripDeletingSensitiveKeys(patch) || {}
-  if (!Object.keys(patch).length) return
-  promoteFailedSavePatch()
-  pendingSavePatch.value = stripDeletingSensitiveKeys(pendingSavePatch.value)
-  pendingSavePatch.value = pendingSavePatch.value
-    ? mergePatch(pendingSavePatch.value, patch)
-    : patch
-  for (const [path] of settingsPatchFields(patch)) {
-    const token = Symbol('settings-field')
-    saveQueue.pendingFields.set(path, token)
-    draftReceipts.set(path, { token, value: JSON.stringify(draftFieldValue(path)) })
-    laterDraftFields.delete(path)
-  }
-}
-
-const captureFormDraft = () => snapshotSettingsDraft({ form, profiles: llmProfiles, provider: llmProviderPreset.value })
-const initialDraft = captureFormDraft()
-let hydratedDraft: ReturnType<typeof captureFormDraft> | null = null
-let reconcilingDraft = false
-const draftReceipts = new Map<string, { token: symbol; value: string | undefined }>()
-const laterDraftFields = new Set<string>()
-const draftFieldValue = (path: string): unknown => {
-  const parts = JSON.parse(path) as string[]
-  let value: unknown = form
-  if (parts[0] === 'llm' && parts[1] === 'profiles') {
-    value = llmProfiles
-    parts.splice(0, 2)
-  }
-  for (const part of parts) value = isPlainRecord(value) ? value[part] : undefined
-  return value
-}
-
-// Invalidate receipts synchronously: editing away and back still creates a new draft.
-watch([form, llmProfiles], () => {
-  if (reconcilingDraft) return
-  for (const [path, receipt] of draftReceipts) {
-    if (JSON.stringify(draftFieldValue(path)) === receipt.value) continue
-    draftReceipts.delete(path)
-    laterDraftFields.add(path)
-  }
-}, { deep: true, flush: 'sync' })
-
-const acknowledgedSubmission = (patch: SettingsPatch, fields: SettingsFieldTokens): SettingsPatch =>
-  selectSettingsFields(patch, (path) => {
-    const receipt = draftReceipts.get(path)
-    return Boolean(receipt && receipt.token === fields.get(path))
-  })
-
-const finishSubmission = (fields: SettingsFieldTokens, recoveries: Set<symbol>) => {
-  for (const [path, token] of fields) {
-    if (draftReceipts.get(path)?.token === token) draftReceipts.delete(path)
-  }
-  if (saveErrorId && recoveries.has(saveErrorId)) {
-    updateRequest.reset()
-    saveErrorId = null
-  }
-}
-
-// A queued patch may have been superseded by local typing before it is sent.
-// Only fields still equal to that submitted value acknowledge this view's draft.
-const acknowledgedDraftFields = (draft: SettingsPatch, submitted: SettingsPatch): SettingsPatch => {
-  const acknowledged: SettingsPatch = {}
-  for (const [key, value] of Object.entries(submitted)) {
-    if (isPlainRecord(value) && isPlainRecord(draft[key])) {
-      const nested = acknowledgedDraftFields(draft[key], value)
-      if (Object.keys(nested).length) acknowledged[key] = nested
-    } else if (JSON.stringify(draft[key]) === JSON.stringify(value)) acknowledged[key] = value
-  }
-  return acknowledged
-}
-
-const hydratePreservingDraft = (before: ReturnType<typeof captureFormDraft>, source = settings.value, submitted: SettingsPatch = {}, explicitMutation = false) => {
-  if (!source || unmounted) return
-  reconcilingDraft = true
-  try {
-    const current = captureFormDraft()
-    const hydratedBefore = hydratedDraft
-    const sharedDraft = mergePatch(saveQueue.active.value || {}, mergePatch(failedSavePatch.value || {}, pendingSavePatch.value || {}))
-    if (!hydratedBefore) {
-      // Seed a new view with the shared draft, then preserve input typed during its GET.
-      // Later acknowledgements must still normalize these inherited values.
-      hydrateForm(mergePatch(source as unknown as SettingsPatch, sharedDraft) as unknown as SettingsResponse)
-      hydratedDraft = captureFormDraft()
-      for (const [path] of settingsPatchFields(sharedDraft)) {
-        const token = saveQueue.pendingFields.get(path) || saveQueue.failedFields.get(path) || saveQueue.activeFields.get(path)
-        if (token) draftReceipts.set(path, { token, value: JSON.stringify(draftFieldValue(path)) })
-      }
-      restoreLaterSettingsDraft(form, initialDraft.form, current.form)
-      restoreLaterSettingsDraft(llmProfiles, initialDraft.profiles, current.profiles)
-      if (before.provider !== current.provider) llmProviderPreset.value = current.provider
-      return
-    }
-    const submittedDraft = { ...before.form, llm: { ...before.form.llm, profiles: before.profiles } }
-    const acknowledged = explicitMutation ? submitted : acknowledgedDraftFields(submittedDraft, submitted)
-    const unsent = unsentSettingsDraft(hydratedBefore.form, before.form, acknowledged)
-    hydrateForm(source)
-    hydratedDraft = captureFormDraft()
-    if (explicitMutation) {
-      for (const [path] of settingsPatchFields(submitted)) {
-        laterDraftFields.delete(path)
-        draftReceipts.delete(path)
-      }
-    }
-    const currentFields = { ...current.form, llm: { ...current.form.llm, profiles: current.profiles } }
-    const later = selectSettingsFields(currentFields, (path) => laterDraftFields.has(path))
-    const queued = mergePatch(mergePatch(unsent, sharedDraft), later)
-    restoreLaterSettingsDraft(form, before.form, current.form, queued)
-    const unsentProfiles = hydratedBefore ? unsentSettingsDraft(hydratedBefore.profiles, before.profiles, isPlainRecord(acknowledged.llm) && isPlainRecord(acknowledged.llm.profiles) ? acknowledged.llm.profiles : {}) : {}
-    const queuedProfiles = isPlainRecord(queued.llm) && isPlainRecord(queued.llm.profiles) ? queued.llm.profiles : {}
-    restoreLaterSettingsDraft(llmProfiles, before.profiles, current.profiles, mergePatch(unsentProfiles, queuedProfiles))
-    if (before.provider !== current.provider || (hydratedBefore && hydratedBefore.provider !== before.provider && !(isPlainRecord(submitted.llm) && 'provider' in submitted.llm)) || (isPlainRecord(queued.llm) && 'provider' in queued.llm)) {
-      llmProviderPreset.value = current.provider
-    }
-  } finally {
-    reconcilingDraft = false
-  }
-}
+const saveStatusDetail = computed(() => {
+  if (saveSending.value) return t(pendingSavePatch.value ? 'settings.status.savingQueued' : 'settings.status.savingShort')
+  if (pendingSavePatch.value) return t('settings.status.pendingDetail')
+  if (settingsReadbackFailed.value) return t('settings.messages.readbackFailed')
+  if (failedSavePatch.value) return t('settings.status.retrySaveDetail')
+  if (saveError.value) return saveError.value
+  if (runtimeStatusRequest.error) return t('settings.status.runtimeUnknown')
+  if (runtimeFailedSections.value.length) return t('settings.status.runtimeFailed', { items: runtimeFailedSections.value.join(' / ') })
+  if (lastRuntimePending.value.length) return t('settings.status.runtimePending', { items: lastRuntimePending.value.join(' / ') })
+  if (lastApplied.value.length) return t('settings.status.serviceApplied', { items: lastApplied.value.join(' / ') })
+  if (lastSavedAt.value) return t('settings.status.recent', { time: lastSavedAt.value })
+  return ''
+})
 
 const recordSettingsSaved = (result: Pick<SettingsMutationResponse, 'runtime_applied' | 'runtime_changed' | 'runtime_reload'>) => {
   const applied = result.runtime_applied || []
@@ -1587,105 +973,6 @@ const recordSettingsSaved = (result: Pick<SettingsMutationResponse, 'runtime_app
   }
   scheduleRuntimeStatusPoll()
   if (!result.runtime_reload && applied.includes('tts') && isSectionVisible('voice')) void loadTtsStatus()
-}
-
-const savePatch = async (patch: SettingsPatch, fields: SettingsFieldTokens) => {
-  const before = captureFormDraft()
-  const result = await patchSettings(patch)
-  settingsReadbackFailed.value = localSettingsReadbackFailed.value
-  if (result) {
-    const normalized = result.normalizedSettings
-    for (const [section, values] of Object.entries(normalized)) {
-      const target = settingsStore.state[section as keyof typeof settingsStore.state]
-      if (target && typeof target === 'object' && values && typeof values === 'object') {
-        Object.assign(target, values)
-      }
-    }
-    const recoveries = acknowledgeSettingsFailures(settingsPatchFields(patch).map(([path]) => path))
-    saveQueue.active.value = null
-    saveQueue.completion.value = { ...result, submitted: patch, owner: saveOwner, fields, recoveredFailures: recoveries }
-    if (!unmounted) {
-      hydratePreservingDraft(before, normalized, acknowledgedSubmission(patch, fields))
-      recordSettingsSaved(result)
-      void prepareResourcesForSettingsPatch(patch)
-    }
-    finishSubmission(fields, recoveries)
-  } else {
-    saveErrorId = Symbol('settings-save-failure')
-    saveQueue.failureScopes.value = new Map([...saveQueue.failureScopes.value, [saveErrorId, { owner: saveOwner, fields: new Set(settingsPatchFields(patch).map(([path]) => path)), error: updateRequest.error || t('settings.messages.saveFailed') }]])
-    ElMessage.error(t(settingsReadbackFailed.value ? 'settings.messages.readbackFailed' : 'settings.messages.saveFailed'))
-  }
-  return result
-}
-
-const parkFailedSavePatch = (patch: SettingsPatch | null, fields: SettingsFieldTokens) => {
-  if (!patch) return
-  const queuedAfterFailure = pendingSavePatch.value
-  pendingSavePatch.value = null
-  failedSavePatch.value = queuedAfterFailure
-    ? mergePatch(patch, queuedAfterFailure)
-    : patch
-  saveQueue.failedFields = new Map([...fields, ...saveQueue.pendingFields])
-  saveQueue.pendingFields = new Map()
-}
-
-const drainSaveQueue = async () => {
-  if (saveInFlight.value || saveQueue.adminInFlight) return
-  if (saveQueue.timeout) clearTimeout(saveQueue.timeout)
-  saveQueue.timeout = null
-  saveQueue.queuedAt = null
-  if (!pendingSavePatch.value) return
-  saveInFlight.value = true
-  let activePatch: SettingsPatch | null = null
-  let activeFields: SettingsFieldTokens = new Map()
-  try {
-    while (pendingSavePatch.value) {
-      activePatch = pendingSavePatch.value
-      const paths = new Set(settingsPatchFields(activePatch).map(([path]) => path))
-      activeFields = new Map([...saveQueue.pendingFields].filter(([path]) => paths.has(path)))
-      saveQueue.pendingFields = new Map()
-      saveQueue.active.value = activePatch
-      saveQueue.activeFields = activeFields
-      pendingSavePatch.value = null
-      const result = await savePatch(activePatch, activeFields)
-      if (!result) {
-        saveQueue.failures += 1
-        parkFailedSavePatch(activePatch, activeFields)
-        break
-      }
-      activePatch = null
-    }
-  } catch (error) {
-    console.error('[Settings Save Queue]:', error)
-    saveQueue.failures += 1
-    parkFailedSavePatch(activePatch, activeFields)
-    ElMessage.error(t('settings.messages.saveFailed'))
-  } finally {
-    saveInFlight.value = false
-    saveQueue.active.value = null
-    saveQueue.activeFields = new Map()
-    notifySaveIdle()
-  }
-}
-
-const debouncedSave = (patch: SettingsPatch) => {
-  if (unmounted) return
-  if (saveQueue.timeout) clearTimeout(saveQueue.timeout)
-  saveQueue.timeout = null
-  queueSavePatch(patch)
-  if (!pendingSavePatch.value || saveInFlight.value) return
-  saveQueue.queuedAt ??= Date.now()
-  const delay = Math.min(SAVE_DEBOUNCE_MS, Math.max(0, SAVE_MAX_WAIT_MS - (Date.now() - saveQueue.queuedAt)))
-  saveQueue.timeout = setTimeout(() => {
-    saveQueue.timeout = null
-    void drainSaveQueue()
-  }, delay)
-}
-
-const retryFailedSave = () => {
-  if (!failedSavePatch.value || saveBusy.value) return
-  promoteFailedSavePatch()
-  void drainSaveQueue()
 }
 
 const applyLlmVisionPatch = (patch: LlmVisionPatch) => {
@@ -1719,37 +1006,6 @@ const applyLlmVisionPatch = (patch: LlmVisionPatch) => {
     settingsPatch.vision_detail = patch.detail
   }
   if (Object.keys(settingsPatch).length) debouncedSave({ llm: settingsPatch })
-}
-
-const flushPendingSave = async () => {
-  if (saveQueue.adminInFlight) await new Promise<void>((resolve) => saveQueue.adminResolvers.push(resolve))
-  const failureCountBeforeFlush = saveQueue.failures
-  if (saveQueue.timeout) {
-    clearTimeout(saveQueue.timeout)
-    saveQueue.timeout = null
-  }
-  promoteFailedSavePatch()
-  void drainSaveQueue()
-  await waitForSaveIdle()
-  return saveQueue.failures === failureCountBeforeFlush && !failedSavePatch.value
-}
-
-const beginSettingsMutation = async () => {
-  for (;;) {
-    if (!(await flushPendingSave()) || unmounted) return false
-    // Another waiter may have acquired the mutation slot during the flush.
-    if (saveQueue.adminInFlight || saveInFlight.value || pendingSavePatch.value) continue
-    saveQueue.adminInFlight = true
-    return true
-  }
-}
-
-const finishSettingsMutation = () => {
-  saveQueue.adminInFlight = false
-  const resolvers = saveQueue.adminResolvers
-  saveQueue.adminResolvers = []
-  resolvers.forEach((resolve) => resolve())
-  if (pendingSavePatch.value) void drainSaveQueue()
 }
 
 const setMemoryBackend = (backend: string) => {
@@ -1813,73 +1069,6 @@ const handleSystemLanguageChange = async (value: string | number | boolean) => {
   }
 }
 
-const updateDesktopInputBindings = async (patch: InputBindingSettingsPatch) => {
-  try {
-    await inputBindingsStore.update(patch)
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('settingsPanel.message.desktopShortcutSaveFailed')))
-  }
-}
-
-const setPushToTalkEnabled = (value: string | number | boolean) => {
-  void updateDesktopInputBindings({ pushToTalk: { enabled: Boolean(value) } })
-}
-
-const setBrowserShortcutsEnabled = (value: string | number | boolean) => {
-  inputBindingsStore.setBrowserShortcutsEnabled(Boolean(value))
-}
-
-const setPushToTalkMouseButton = (value: unknown) => {
-  const mouseButton: MouseSideButton = Number(value) === 4 ? 4 : 5
-  void updateDesktopInputBindings({ pushToTalk: { mouseButton } })
-}
-
-const captureKeyboardBinding = (action: KeyboardShortcutAction, event: KeyboardEvent) => {
-  if (event.key === 'Escape') return
-  const accelerator = keyboardEventToAccelerator(event, Boolean(inputBindingState.browserFallback))
-  if (!accelerator) {
-    ElMessage.warning(t('settingsPanel.message.shortcutNeedsModifier'))
-    return
-  }
-  void setKeyboardBinding(action, accelerator)
-}
-
-const clearKeyboardBinding = (action: KeyboardShortcutAction) => {
-  void updateDesktopInputBindings({ keyboard: { [action]: '' } })
-}
-
-const setKeyboardBinding = async (action: KeyboardShortcutAction, value: string) => {
-  const accelerator = normalizeKeyboardAccelerator(value)
-  if (value.trim() && !accelerator) {
-    ElMessage.warning(t('settingsPanel.message.shortcutInvalid'))
-    return
-  }
-  if (!inputBindingState.browserFallback && accelerator && !accelerator.includes('+') && !accelerator.startsWith('F')) {
-    ElMessage.warning(t('settingsPanel.message.shortcutNeedsModifierOrFunctionKey'))
-    return
-  }
-  const keyboard = { ...inputBindingState.settings.keyboard, [action]: accelerator }
-  const conflicts = findKeyboardBindingConflicts(keyboard)
-  if (conflicts.length) {
-    ElMessage.warning(t('settingsPanel.message.shortcutDuplicate', { actions: conflicts[0].actions.join('、') }))
-    return
-  }
-  await updateDesktopInputBindings({ keyboard: { [action]: accelerator } })
-}
-
-const retryDesktopInputBindings = () => {
-  void inputBindingsStore.load()
-}
-
-const resetDesktopInputBindings = async () => {
-  try {
-    await inputBindingsStore.reset()
-    ElMessage.success(t('settingsPanel.message.desktopInputReset'))
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('settingsPanel.message.desktopInputResetFailed')))
-  }
-}
-
 const {
   localDiscoveryRequest,
   applyLocalAsrDiscovery,
@@ -1919,139 +1108,6 @@ const resetSvcSettings = () => {
 const openServiceSettings = async (section: 'llm' | 'voice' | 'asr') => {
   if (!(await flushPendingSave()) || unmounted) return
   activeSection.value = section
-}
-
-const applyLlmProviderPreset = (value: string | number | boolean) => {
-  const preset = String(value) as LlmProviderPreset
-  if (!(preset in LLM_PROVIDER_BASE_URLS)) {
-    llmProviderPreset.value = 'custom'
-    return
-  }
-
-  const previousProvider = normalizeLlmProviderValue(form.llm.provider, form.llm.base_url)
-  const previousProfile = snapshotLlmProfile(previousProvider)
-  llmProfiles[previousProfile.provider] = previousProfile
-  llmProviderPreset.value = preset
-  const nextProfile = sanitizeLlmProfile(preset, llmProfiles[preset] || defaultLlmProfile(preset))
-  applyLlmProfileToForm(nextProfile)
-  llmProfiles[preset] = snapshotLlmProfile(preset)
-  llmModelAutoSelected.value = false
-  llmModels.value = []
-  llmModelStatus.value = ''
-  saveActiveLlmPatch(llmRuntimePatchFromProfile(nextProfile))
-  scheduleLlmModelDiscovery({ manual: false })
-}
-
-const resetCurrentLlmProfile = async () => {
-  try {
-    await ElMessageBox.confirm(
-      t('settings.confirm.resetProviderProfileMessage', { provider: activeLlmProfileLabel.value }),
-      t('settings.confirm.resetProviderProfileTitle'),
-      {
-        confirmButtonText: t('common.reset'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  const provider = llmProviderPreset.value
-  const nextProfile = defaultLlmProfile(provider)
-  llmProfiles[provider] = nextProfile
-  applyLlmProfileToForm(nextProfile)
-  llmModels.value = []
-  llmModelStatus.value = ''
-  llmModelAutoSelected.value = false
-  saveActiveLlmPatch(llmRuntimePatchFromProfile(nextProfile))
-  scheduleLlmModelDiscovery({ manual: false })
-  ElMessage.success(t('settings.messages.providerProfileReset'))
-}
-
-const resetCurrentTtsProfile = async () => {
-  try {
-    await ElMessageBox.confirm(
-      t('settings.confirm.resetProviderProfileMessage', { provider: activeTtsProviderLabel.value }),
-      t('settings.confirm.resetProviderProfileTitle'),
-      {
-        confirmButtonText: t('common.reset'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  const nextProfile = defaultTtsProfile()
-  applyTtsProfileToForm(nextProfile)
-  saveActiveTtsPatch(ttsRuntimePatchFromProfile(nextProfile))
-  ElMessage.success(t('settings.messages.providerProfileReset'))
-}
-
-const refreshBackendTokenStatus = async () => {
-  const result = await backendTokenStatusRequest.execute(() => settingsClient.backendTokenStatus())
-  if (result) {
-    backendTokenStatus.value = result
-  }
-  return result
-}
-
-const saveBackendToken = async () => {
-  const token = backendTokenInput.value.trim()
-  if (backendTokenMutationRequest.loading) return
-  if (!token) {
-    ElMessage.warning(t('settings.messages.backendTokenRequired'))
-    return
-  }
-
-  const result = await backendTokenMutationRequest.execute(() => settingsClient.setBackendToken(token))
-  if (!result?.ok) {
-    ElMessage.error(backendTokenMutationRequest.error || t('common.error.unknown'))
-    return
-  }
-
-  if (backendTokenInput.value.trim() === token) backendTokenInput.value = ''
-  const status = await refreshBackendTokenStatus()
-  if (!status) {
-    ElMessage.warning(t('settings.messages.readbackFailed'))
-    return
-  }
-  ElMessage.success(result.requiresRestart ? t('settings.messages.backendTokenSavedRestart') : t('settings.messages.backendTokenSaved'))
-}
-
-const resetBackendToken = async () => {
-  if (backendTokenMutationRequest.loading) return
-  const inputBefore = backendTokenInput.value
-  try {
-    await ElMessageBox.confirm(
-      t('settings.confirm.resetBackendTokenMessage'),
-      t('settings.confirm.resetBackendTokenTitle'),
-      {
-        confirmButtonText: t('settings.backendToken.reset'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  if (backendTokenMutationRequest.loading) return
-  const result = await backendTokenMutationRequest.execute(() => settingsClient.resetBackendToken())
-  if (!result?.ok) {
-    ElMessage.error(backendTokenMutationRequest.error || t('common.error.unknown'))
-    return
-  }
-
-  if (backendTokenInput.value === inputBefore) backendTokenInput.value = ''
-  const status = await refreshBackendTokenStatus()
-  if (!status) {
-    ElMessage.warning(t('settings.messages.readbackFailed'))
-    return
-  }
-  ElMessage.success(result.requiresRestart ? t('settings.messages.backendTokenResetRestart') : t('settings.messages.backendTokenReset'))
 }
 
 const handleTestLlm = async () => {
@@ -2139,15 +1195,6 @@ const handleTestSvc = async () => {
   }
 }
 
-const settleResourceCancellation = () => {
-  if (!cancellingResourceIds.value.length || resourceStateUncertain) return
-  const active = new Set([...activeResourceIds.value, ...activeDownloadProgress.value.map((item) => item.resourceId)])
-  if (cancellingResourceIds.value.some((id) => active.has(id))) return
-  resourceMessage.value = t('settings.resource.cancelFinished')
-  resourceMessageType.value = 'info'
-  cancellingResourceIds.value = []
-}
-
 const handleResourceProgressVisibility = () => {
   if (document.hidden || !settingsActive) {
     stopRuntimeStatusPoll()
@@ -2163,182 +1210,9 @@ const handleResourceProgressVisibility = () => {
   scheduleRuntimeStatusPoll()
 }
 
-const loadResourceStatus = async () => {
-  resourceLoading.value = true
-  const version = ++resourceStatusVersion
-  try {
-    const status = await resourceClient.status()
-    if (unmounted || version !== resourceStatusVersion) return
-    resourceStatus.value = normalizeResourceStatus(status)
-    resourceStateUncertain = false
-    settleResourceCancellation()
-    selectRequiredResources(resourceStatus.value)
-    syncResourceProgressPolling()
-  } catch (error) {
-    if (unmounted || version !== resourceStatusVersion) return
-    const message = describeFailure(error, t('settings.resource.statusFailed'))
-    resourceMessage.value = message
-    resourceMessageType.value = 'error'
-    ElMessage.error(message)
-  } finally {
-    resourceLoading.value = false
-  }
-}
-
-const {
-  // Exercise the shared command lifecycle in the regression suite.
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  runResourceCommand,
-  cancelActiveResourceDownloads,
-  prepareResource,
-  importSoulxReference,
-  removeModelResource,
-  prepareResourcesForSettingsPatch,
-  downloadSelectedResources,
-} = useSettingsResourceActions({
-  state: {
-    resourceActionKey,
-    resourceStatus,
-    resourceMessage,
-    resourceMessageType,
-    selectedResourceIds,
-    activeResourceIds,
-    cancellingResourceIds,
-    resourceCancelLoading,
-    resourceDownloadOptions,
-    cancellableResourceIds,
-    activeDownloadProgress,
-  },
-  getStatusVersion: () => resourceStatusVersion,
-  bumpStatusVersion: () => ++resourceStatusVersion,
-  isUnmounted: () => unmounted,
-  isStateUncertain: () => resourceStateUncertain,
-  setStateUncertain: (value) => { resourceStateUncertain = value },
-  getTtsProvider: () => form.tts.provider,
-  syncProgressPolling: syncResourceProgressPolling,
-  settleCancellation: settleResourceCancellation,
-  loadResourceStatus,
-  translate: t,
-  notify: {
-    warning: (message) => ElMessage.warning(message),
-    info: (message) => ElMessage.info(message),
-    success: (message) => ElMessage.success(message),
-    error: (message) => ElMessage.error(message),
-  },
-  confirmRemoval: (message, title, options) => ElMessageBox.confirm(message, title, options),
-  describeFailure,
-  formatBytes: formatStorageBytes,
-})
-
-
-
 const handleLlmModelChange = (value: string | number | boolean) => {
   llmModelAutoSelected.value = false
   saveLlmField('model', String(value ?? ''))
-}
-
-const loadStorageStatus = async () => {
-  storageLoading.value = true
-  try {
-    storageStatus.value = normalizeStorageStatus(await resourceClient.storageStatus())
-  } catch (error) {
-    storageStatus.value = null
-    ElMessage.error(describeFailure(error, t('settings.storage.loadFailed')))
-  } finally {
-    storageLoading.value = false
-  }
-}
-
-const refreshResourcePanel = async () => {
-  await Promise.all([loadResourceStatus(), loadStorageStatus()])
-}
-
-const cleanupStorage = async (targets: StorageCleanupTarget[]) => {
-  if (!storageStatus.value || !targets.length) return
-  const selected = storageStatus.value.categories.filter((item) => targets.includes(item.id as StorageCleanupTarget))
-  const selectedFiles = selected.reduce((sum, item) => sum + item.files, 0)
-  const selectedBytes = selected.reduce((sum, item) => sum + item.bytes, 0)
-  const selectedLabels = selected.map((item) => storageCategoryLabel(item.id, t)).join(' / ')
-  try {
-    await ElMessageBox.confirm(
-      `${selectedLabels} · ${selectedFiles} ${t('settings.storage.files')} · ${formatStorageBytes(selectedBytes)}`,
-      t('settings.storage.confirmTitle'),
-      {
-        confirmButtonText: t('settings.storage.confirm'),
-        cancelButtonText: t('common.cancel'),
-        type: 'warning',
-      },
-    )
-  } catch {
-    return
-  }
-
-  storageActionKey.value = targets.length > 1 ? 'all' : targets[0]
-  try {
-    const result = await resourceClient.cleanupStorage(targets)
-    storageStatus.value = normalizeStorageStatus(result.status)
-    if (result.failed_files > 0) {
-      ElMessage.warning(t('settings.storage.partial', { count: result.failed_files }))
-    } else {
-      ElMessage.success(t('settings.storage.cleaned', {
-        files: result.deleted_files,
-        size: formatStorageBytes(result.reclaimed_bytes),
-      }))
-    }
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('settings.storage.cleanFailed')))
-  } finally {
-    storageActionKey.value = ''
-  }
-}
-
-const cleanupAllStorage = async () => {
-  const targets = (storageStatus.value?.categories || [])
-    .filter((item) => item.action === 'delete_files' && item.files > 0)
-    .map((item) => item.id as StorageCleanupTarget)
-  await cleanupStorage(targets)
-}
-
-const handleLlmEndpointChange = (field: 'base_url' | 'api_key', value: string | number | boolean) => {
-  if (field === 'base_url') {
-    const normalizedBaseUrl = normalizeOpenAiBaseUrl(String(value ?? ''))
-    const previousProvider = normalizeLlmProviderValue(form.llm.provider, form.llm.base_url)
-    const inferredProvider = inferLlmProviderPreset(normalizedBaseUrl)
-    if (inferredProvider !== previousProvider) {
-      if (!llmProfiles[previousProvider]) {
-        llmProfiles[previousProvider] = snapshotLlmProfile(previousProvider)
-      }
-      llmProviderPreset.value = inferredProvider
-      const nextProfile = sanitizeLlmProfile(inferredProvider, {
-        ...(llmProfiles[inferredProvider] || defaultLlmProfile(inferredProvider)),
-        base_url: normalizedBaseUrl,
-      })
-      applyLlmProfileToForm(nextProfile)
-    } else {
-      form.llm.base_url = normalizedBaseUrl
-      form.llm.provider = llmProviderPreset.value
-    }
-    if (!llmProviderNeedsApiKey.value) {
-      form.llm.api_key = ''
-    }
-    llmModelAutoSelected.value = false
-    saveActiveLlmPatch({
-      provider: llmProviderPreset.value,
-      base_url: normalizedBaseUrl,
-      api_key: form.llm.api_key,
-    })
-    scheduleLlmModelDiscovery({ manual: false })
-    return
-  }
-  llmModelAutoSelected.value = false
-  form.llm.api_key = llmProviderNeedsApiKey.value ? String(value ?? '') : ''
-  if (form.llm.api_key.trim()) llmApiKeyStored.value = true
-  saveLlmField(field, form.llm.api_key)
-  if (field === 'api_key') {
-    scheduleLlmApiKeyDiscovery()
-    return
-  }
-  scheduleLlmModelDiscovery({ manual: false })
 }
 
 const refreshSettingsPreservingDraft = async (before: ReturnType<typeof captureFormDraft>, updatedKey?: string) => {
@@ -2356,10 +1230,99 @@ const refreshSettingsPreservingDraft = async (before: ReturnType<typeof captureF
   await loadSettingsAdmin()
 }
 
+const llmVisionSettings = computed(() => ({
+  enabled: form.llm.vision_enabled,
+  provider: form.llm.vision_provider,
+  baseUrl: form.llm.vision_base_url,
+  apiKey: form.llm.vision_api_key,
+  model: form.llm.vision_model,
+  timeout: form.llm.vision_timeout,
+  detail: form.llm.vision_detail,
+}))
+const saveAsrField = (field: keyof AsrSettings, value: string | number) => {
+  Object.assign(form.asr, { [field]: value })
+  debouncedSave({ asr: { [field]: value } })
+}
+
+const clearSettingValue = (target: unknown, key: string) => {
+  const [section, field] = key.split('.', 2)
+  if (!section || !field || !target || typeof target !== 'object') return
+  const sectionValue = (target as Record<string, unknown>)[section]
+  if (sectionValue && typeof sectionValue === 'object') {
+    ;(sectionValue as Record<string, unknown>)[field] = ''
+  }
+}
+
+const stripPatchPath = (patch: SettingsPatch | null, fieldPath: string, prefix = ''): SettingsPatch | null => {
+  if (!patch) return null
+  const next: SettingsPatch = {}
+  for (const [key, value] of Object.entries(patch)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (path === fieldPath) continue
+    if (isPlainRecord(value)) {
+      const child = stripPatchPath(value, fieldPath, path)
+      if (child && Object.keys(child).length) next[key] = child
+      continue
+    }
+    next[key] = value
+  }
+  return Object.keys(next).length ? next : null
+}
+
+const stripDeletingSensitiveKeys = (patch: SettingsPatch | null): SettingsPatch | null => {
+  let next = patch
+  for (const key of deletingSensitiveKeys.value) {
+    next = stripPatchPath(next, key)
+  }
+  return next
+}
+
+const setSensitiveDeleting = (key: string, deleting: boolean) => {
+  const next = new Set(deletingSensitiveKeys.value)
+  if (deleting) next.add(key)
+  else next.delete(key)
+  deletingSensitiveKeys.value = next
+}
+
+const isSensitiveDeleting = (key: string) => deletingSensitiveKeys.value.has(key)
+
+const clearDeletedCredentialDraft = (key: string) => {
+  clearSettingValue(form, key)
+  if (key === 'llm.api_key') {
+    llmApiKeyStored.value = false
+    if (llmProfiles[form.llm.profile_id]) llmProfiles[form.llm.profile_id].api_key = ''
+  }
+  if (key === 'llm.vision_api_key') visionApiKeyStored.value = false
+  if (key === 'tts.api_key') ttsApiKeyStored.value = false
+  if (key === 'asr.api_key') asrApiKeyStored.value = false
+  if (key === 'memory.qdrant_api_key') memoryApiKeyStored.value = false
+}
+
+const publishCredentialDeletion = (key: string) => {
+  const normalized = snapshotSettingsDraft(settings.value || settingsStore.state)
+  clearSettingValue(normalized, key)
+  if (key === 'llm.api_key') {
+    const activeProfile = normalized.llm.profiles?.[form.llm.profile_id]
+    if (activeProfile) activeProfile.api_key = ''
+  }
+  const recoveredFailures = acknowledgeSettingsFailures([JSON.stringify(key.split('.'))])
+  saveQueue.completion.value = { status: 'ok', normalizedSettings: normalized, submitted: {}, owner: saveOwner, deletedKeys: [key], recoveredFailures }
+  finishSubmission(new Map(), recoveredFailures)
+}
+
 const { readSettingKey, writeSettingKey, resetSettingKey } = useSettingsKeyOperations({
   state: {
-    lookupKey, lookupResult, setKey, setValueJson, setValueMode, deleteKey,
-    operation: keyOperation, error: keyError, settings, pendingSavePatch, failedSavePatch,
+    lookupKey,
+    lookupResult,
+    setKey,
+    setValueJson,
+    setValueMode,
+    deleteKey,
+    operation: keyOperation,
+    error: keyError,
+    settings,
+    pendingSavePatch,
+    failedSavePatch,
   },
   beginMutation: beginSettingsMutation,
   finishMutation: finishSettingsMutation,
@@ -2381,155 +1344,106 @@ const { readSettingKey, writeSettingKey, resetSettingKey } = useSettingsKeyOpera
   notifySuccess: (message) => ElMessage.success(message),
 })
 
-const hydrateForm = (s = settings.value) => {
-  if (!s) return
-  suppressModelDiscovery.value = true
-  const migrationVersionKey = 'yuizaki.llm.inference-defaults-version'
-  const shouldMigrateLegacyDefaults = window.localStorage.getItem(migrationVersionKey) !== 'gpt-6.1-sol-v1'
-  let migratedLegacyDefaults = false
-
-  if (s.llm) {
-    clearReactiveRecord(llmProfiles as Record<string, unknown>)
-    for (const [key, profile] of Object.entries(s.llm.profiles || {})) {
-      const provider = normalizeLlmProviderValue(key, profile?.base_url || '')
-      const normalizedProfile = sanitizeLlmProfile(provider, profile as Partial<LlmProfile>)
-      const migrationPatch = shouldMigrateLegacyDefaults
-        ? migrateLegacyLlmDefaults(normalizedProfile as unknown as Record<string, unknown>)
-        : {}
-      Object.assign(normalizedProfile, migrationPatch)
-      migratedLegacyDefaults ||= Object.keys(migrationPatch).length > 0
-      llmProfiles[provider] = normalizedProfile
-    }
-    const activeProvider = normalizeLlmProviderValue(s.llm.provider, s.llm.base_url)
-    const normalizedActiveProfile = sanitizeLlmProfile(activeProvider, {
-      ...(llmProfiles[activeProvider] || {}),
-      provider: activeProvider,
-      base_url: s.llm.base_url ?? '',
-      api_key: s.llm.api_key ?? '',
-      model: s.llm.model ?? '',
-      temperature: s.llm.temperature ?? DEFAULT_LLM_TEMPERATURE,
-      top_p: s.llm.top_p ?? DEFAULT_LLM_TOP_P,
-      top_k: s.llm.top_k ?? DEFAULT_LLM_TOP_K,
-      min_p: s.llm.min_p ?? DEFAULT_LLM_MIN_P,
-      frequency_penalty: s.llm.frequency_penalty ?? DEFAULT_LLM_FREQUENCY_PENALTY,
-      presence_penalty: s.llm.presence_penalty ?? DEFAULT_LLM_PRESENCE_PENALTY,
-      repetition_penalty: s.llm.repetition_penalty ?? DEFAULT_LLM_REPETITION_PENALTY,
-      timeout: s.llm.timeout ?? DEFAULT_LLM_TIMEOUT_SECONDS,
-      context_max_tokens: s.llm.context_max_tokens ?? DEFAULT_LLM_CONTEXT_MAX_TOKENS,
-      default_max_output_tokens: s.llm.default_max_output_tokens ?? DEFAULT_LLM_MAX_OUTPUT_TOKENS,
-    })
-    const activeMigrationPatch = shouldMigrateLegacyDefaults
-      ? migrateLegacyLlmDefaults(normalizedActiveProfile as unknown as Record<string, unknown>) as Partial<LlmProfile>
-      : {}
-    const activeProfile = { ...normalizedActiveProfile, ...activeMigrationPatch }
-    migratedLegacyDefaults ||= Object.keys(activeMigrationPatch).length > 0
-    llmProfiles[activeProvider] = activeProfile
-    llmProviderPreset.value = activeProvider
-    applyLlmProfileToForm(activeProfile)
-    form.llm.vision_enabled = s.llm.vision_enabled ?? false
-    form.llm.vision_provider = normalizeLlmProviderValue(s.llm.vision_provider, s.llm.vision_base_url)
-    form.llm.vision_base_url = s.llm.vision_base_url ?? ''
-    const visionApiKey = s.llm.vision_api_key ?? ''
-    visionApiKeyStored.value = Boolean(visionApiKey)
-    form.llm.vision_api_key = visionApiKey === SETTINGS_SECRET_MASK ? '' : visionApiKey
-    form.llm.vision_model = s.llm.vision_model ?? ''
-    form.llm.vision_timeout = s.llm.vision_timeout ?? 30
-    form.llm.vision_detail = s.llm.vision_detail ?? 'low'
-    llmModelAutoSelected.value = false
-    if (shouldMigrateLegacyDefaults) {
-      if (migratedLegacyDefaults) saveActiveLlmPatch(activeMigrationPatch)
-      window.localStorage.setItem(migrationVersionKey, 'gpt-6.1-sol-v1')
-    }
+const clearSensitiveSetting = async (key: string, clearLocal: () => void) => {
+  if (deletingSensitiveKeys.value.has(key)) return
+  setSensitiveDeleting(key, true)
+  pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
+  failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
+  let acquired = false
+  try {
+    acquired = await beginSettingsMutation()
+    if (!acquired) return
+    await settingsClient.deleteSetting(key)
+    publishCredentialDeletion(key)
+    clearLocal()
+    clearSettingValue(settingsStore.state, key)
+    clearSettingValue(settings.value, key)
+    pendingSavePatch.value = stripPatchPath(pendingSavePatch.value, key)
+    failedSavePatch.value = stripPatchPath(failedSavePatch.value, key)
+    ElMessage.success(t('settings.apiKeyCleared'))
+  } catch (error) {
+    ElMessage.error(describeFailure(error, t('common.error.unknown')))
+  } finally {
+    if (acquired) finishSettingsMutation()
+    setSensitiveDeleting(key, false)
   }
-
-  if (s.tts) {
-    const ttsApiKey = s.tts.api_key || ''
-    const ttsMasked = ttsApiKey === SETTINGS_SECRET_MASK
-    ttsApiKeyStored.value = ttsMasked || Boolean(ttsApiKey.trim())
-    const activeProfile = sanitizeTtsProfile({
-      genie_character: s.tts.genie_character ?? '',
-      genie_model_dir: s.tts.genie_model_dir || '',
-      ref_audio: s.tts.ref_audio ?? '',
-      ref_text: s.tts.ref_text ?? '',
-      lang: s.tts.lang || 'ja',
-      device: s.tts.device || 'cpu',
-      quality: s.tts.quality || TTS_CONTRACT_VALUES.qualityFirst,
-      split: s.tts.split || TTS_CONTRACT_VALUES.splitSmart,
-      mode: s.tts.mode || TTS_CONTRACT_VALUES.modeSerial,
-      save_mode: s.tts.save_mode || TTS_CONTRACT_VALUES.saveModeDisabled,
-      provider: s.tts.provider === 'openai-compatible' ? 'openai-compatible' : TTS_PROVIDER,
-      base_url: s.tts.base_url || '',
-      api_key: ttsMasked ? '' : ttsApiKey,
-      model: s.tts.model || 'tts-1',
-      voice: s.tts.voice || 'alloy',
-      timeout: s.tts.timeout ?? 60,
-    })
-    applyTtsProfileToForm(activeProfile)
-  }
-
-  if (s.asr) {
-    const asrApiKey = s.asr.api_key || ''
-    asrApiKeyStored.value = asrApiKey === SETTINGS_SECRET_MASK || Boolean(asrApiKey.trim())
-    form.asr.provider = s.asr.provider || 'sherpa-onnx'
-    form.asr.base_url = s.asr.base_url ?? ''
-    form.asr.api_key = asrApiKey === SETTINGS_SECRET_MASK ? '' : asrApiKey
-    form.asr.timeout = s.asr.timeout ?? 60
-    form.asr.sensevoice_model = s.asr.sensevoice_model || 'iic/SenseVoiceSmall'
-    form.asr.sensevoice_device = s.asr.sensevoice_device || 'cpu'
-    form.asr.sherpa_model_path = s.asr.sherpa_model_path || ''
-    form.asr.sherpa_tokens_path = s.asr.sherpa_tokens_path || ''
-    form.asr.sherpa_num_threads = s.asr.sherpa_num_threads ?? 2
-    form.asr.sherpa_provider = s.asr.sherpa_provider || 'cpu'
-  form.asr.language = s.asr.language || 'zh'
-    form.asr.vad_threshold = s.asr.vad_threshold ?? 0.5
-    form.asr.vad_min_silence_ms = s.asr.vad_min_silence_ms ?? DEFAULT_VAD_MIN_SILENCE_MS
-    form.asr.asr_partial_every = s.asr.asr_partial_every ?? 15
-  }
-
-  if (s.svc) {
-    form.svc.provider = s.svc.provider || 'soulx-service'
-    form.svc.base_url = s.svc.base_url ?? ''
-    form.svc.speaker_id = s.svc.speaker_id ?? 0
-    form.svc.pitch = s.svc.pitch ?? 0
-    form.svc.timeout = s.svc.timeout ?? 120
-  }
-
-  if (s.summary) {
-    form.summary.trigger_messages = s.summary.trigger_messages ?? 24
-    form.summary.keep_recent_messages = s.summary.keep_recent_messages ?? 8
-    form.summary.item_max_chars = s.summary.item_max_chars ?? 140
-    form.summary.rewrite_interval_messages = s.summary.rewrite_interval_messages ?? 6
-    form.summary.quality_scorer_mode = s.summary.quality_scorer_mode ?? 'rule'
-    form.summary.quality_score_cooldown_seconds = s.summary.quality_score_cooldown_seconds ?? 300
-    form.summary.quality_score_budget_per_hour = s.summary.quality_score_budget_per_hour ?? 20
-  }
-
-  if (s.memory) {
-    form.memory.backend = s.memory.backend ?? 'sqlite'
-    form.memory.sqlite_path = s.memory.sqlite_path ?? ''
-    form.memory.qdrant_url = s.memory.qdrant_url ?? ''
-    const memoryApiKey = s.memory.qdrant_api_key ?? ''
-    memoryApiKeyStored.value = memoryApiKey === SETTINGS_SECRET_MASK || Boolean(memoryApiKey.trim())
-    form.memory.qdrant_api_key = memoryApiKey === SETTINGS_SECRET_MASK ? '' : memoryApiKey
-    form.memory.qdrant_collection = s.memory.qdrant_collection ?? 'memories'
-    form.memory.qdrant_timeout = s.memory.qdrant_timeout ?? 10
-    form.memory.qdrant_auto_start = s.memory.qdrant_auto_start ?? false
-    form.memory.qdrant_docker_image = s.memory.qdrant_docker_image ?? DEFAULT_QDRANT_DOCKER_IMAGE
-    form.memory.qdrant_docker_container = s.memory.qdrant_docker_container ?? 'yuizaki-qdrant'
-    form.memory.qdrant_docker_volume = s.memory.qdrant_docker_volume ?? 'yuizaki-qdrant-storage'
-    form.memory.embedding_model = s.memory.embedding_model ?? DEFAULT_EMBEDDING_MODEL
-    form.memory.reranker_enabled = s.memory.reranker_enabled ?? false
-    form.memory.reranker_model = s.memory.reranker_model ?? 'BAAI/bge-reranker-v2-m3'
-    form.memory.reranker_candidate_count = s.memory.reranker_candidate_count ?? 32
-  }
-
-  if (s.system) {
-    form.system.language = normalizeLocale(s.system.language || currentLocale.value)
-    form.system.theme = s.system.theme || 'light'
-  }
-
-  suppressModelDiscovery.value = false
 }
+
+const clearVisionApiKey = () => clearSensitiveSetting('llm.vision_api_key', () => {
+  form.llm.vision_api_key = ''
+  visionApiKeyStored.value = false
+})
+
+const clearTtsApiKey = () => clearSensitiveSetting('tts.api_key', () => {
+  form.tts.api_key = ''
+  ttsApiKeyStored.value = false
+})
+
+const clearAsrApiKey = () => clearSensitiveSetting('asr.api_key', () => {
+  form.asr.api_key = ''
+  asrApiKeyStored.value = false
+})
+
+const clearMemoryApiKey = () => clearSensitiveSetting('memory.qdrant_api_key', () => {
+  form.memory.qdrant_api_key = ''
+  memoryApiKeyStored.value = false
+})
+
+const saveMemoryField = (field: keyof MemorySettings, value: MemorySettings[keyof MemorySettings]) => {
+  Object.assign(form.memory, { [field]: value })
+  debouncedSave({ memory: { [field]: value } })
+}
+const saveSummaryField = (field: keyof SummarySettings, value: number | string) => {
+  Object.assign(form.summary, { [field]: value })
+  debouncedSave({ summary: { [field]: value } })
+}
+const serviceApplicationHint = (section: string): string => {
+  const status = runtimeReload.value?.sections[section]
+  if (!status || status.state === 'applied') return ''
+  return t(status.state === 'failed' || status.state === 'unavailable' ? 'settings.status.serviceFailed' : 'settings.status.servicePending')
+}
+const serviceApplicationTag = (section: string): TagType | null => {
+  const status = runtimeReload.value?.sections[section]
+  if (!status || status.state === 'applied') return null
+  return status.state === 'failed' || status.state === 'unavailable' ? 'danger' : 'warning'
+}
+const ttsRuntimeError = computed(() => ttsStatusRequest.error || ttsStatus.value?.last_error || '')
+const ttsRuntimeLabel = computed(() => {
+  if (serviceApplicationHint('tts')) return serviceApplicationHint('tts')
+  const snapshot = ttsStatus.value
+  if (ttsStatusRequest.loading) return t('settings.tts.status.refreshing')
+  if (ttsStatusRequest.error) return t('settings.tts.status.unreadable')
+  if (!snapshot) return t('settings.tts.status.unread')
+  if ((snapshot.provider && snapshot.provider !== form.tts.provider)
+    || (form.tts.provider === 'genie-tts' && snapshot.character && snapshot.character !== form.tts.genie_character)) return t('settings.tts.status.configChanged')
+  if (snapshot.loading) return t('settings.tts.status.loading')
+  if (snapshot.warmup_running || snapshot.warming_up) return t('settings.tts.status.warming')
+  if (snapshot.inference_running) return t('settings.tts.status.synthesizing')
+  if (snapshot.warmup_done) return t('settings.tts.status.ready')
+  if (snapshot.available) return t('settings.tts.status.loaded')
+  return t('settings.tts.status.cold')
+})
+const ttsRuntimeTagType = computed<TagType>(() => {
+  const applicationTag = serviceApplicationTag('tts')
+  if (applicationTag) return applicationTag
+  const snapshot = ttsStatus.value
+  if (ttsStatusRequest.error || snapshot?.last_error) return 'danger'
+  if (ttsStatusRequest.loading || snapshot?.loading || snapshot?.warmup_running || snapshot?.warming_up || snapshot?.inference_running) return 'warning'
+  if ((snapshot?.provider && snapshot.provider !== form.tts.provider)
+    || (form.tts.provider === 'genie-tts' && snapshot?.character && snapshot.character !== form.tts.genie_character)) return 'warning'
+  if (snapshot?.warmup_done || snapshot?.available) return 'success'
+  return 'info'
+})
+
+const ttsRuntimeMetricItems = computed(() => buildTtsRuntimeMetricItems(ttsStatus.value, t))
+
+const themeOptions = computed(() => [
+  { label: t('settings.theme.light'), value: 'light' },
+  { label: t('settings.theme.dark'), value: 'dark' },
+  { label: t('settings.theme.system'), value: 'system' },
+])
+
+const languageOptions = computed(() => supportedLocales.map((value) => ({ value, label: localeLabel(value) })))
 
 let settingsActive = true
 let initialActivation = true
@@ -2628,16 +1542,6 @@ const refreshActiveSection = createSectionRefreshCoordinator<SettingSectionId>({
   onError: (error) => console.info('[Settings] Section refresh unavailable:', error),
 })
 
-watch(saveQueue.completion, (result) => {
-  if (!result || unmounted || result.owner === saveOwner) return
-  const before = captureFormDraft()
-  settings.value = result.normalizedSettings
-  hydratePreservingDraft(before, result.normalizedSettings, acknowledgedSubmission(result.submitted, result.fields || new Map()))
-  finishSubmission(result.fields || new Map(), result.recoveredFailures || new Set())
-  for (const key of result.deletedKeys || []) clearDeletedCredentialDraft(key)
-  recordSettingsSaved(result)
-}, { flush: 'sync' })
-
 onActivated(() => {
   settingsActive = true
   if (initialActivation) {
@@ -2667,17 +1571,6 @@ onMounted(async () => {
   hydratePreservingDraft(before, loaded)
   void refreshRuntimeApplication()
   void refreshActiveSection()
-})
-
-onBeforeUnmount(() => {
-  if (saveQueue.timeout) {
-    clearTimeout(saveQueue.timeout)
-    saveQueue.timeout = null
-  }
-  promoteFailedSavePatch()
-  if (pendingSavePatch.value) {
-    void drainSaveQueue()
-  }
 })
 
 onUnmounted(() => {

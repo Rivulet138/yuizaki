@@ -291,3 +291,32 @@ async def test_single_section_connection_switch_keeps_explicit_credential(tmp_pa
     await api.set_setting("llm", {f"{prefix}base_url": "https://new.example/v1", credential: supplied_key})
     assert store.get(f"llm.{credential}") == supplied_key
     assert getattr(config.llm, credential) == supplied_key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("response_format,sample_rate", [("wav", 8000), ("pcm", 192000)])
+async def test_rollback_restores_tts_audio_format_settings(tmp_path, legacy, response_format, sample_rate):
+    api, store, config = _live_settings_api(tmp_path)
+    original = {"response_format": response_format, "pcm_sample_rate": sample_rate}
+    await api.update_settings({"tts": original})
+    await api.update_settings({"tts": {
+        "response_format": "pcm" if response_format == "wav" else "wav",
+        "pcm_sample_rate": 48000,
+    }})
+    if legacy:
+        snapshot = api._settings_history.peek(1)
+        api._settings_history.clear()
+        api.dynamic_config.config = snapshot
+        await api.dynamic_config.update_batch({"tts": store.get("tts")})
+
+    result = await api.rollback_changes(1)
+
+    assert result.status == "rolled_back"
+    for field, expected in original.items():
+        assert store.get(f"tts.{field}") == expected
+        assert getattr(config.tts, field) == expected
+        assert api.dynamic_config.config["tts"][field] == expected
+    reloaded = SettingsStore(store.storage_path)
+    for field, expected in original.items():
+        assert reloaded.get(f"tts.{field}") == expected

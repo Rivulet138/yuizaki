@@ -11,12 +11,11 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from modules.core.paths import data_dir_from_env, database_url_from_env
 from sqlalchemy import create_engine, func
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
-
-from modules.core.paths import data_dir_from_env, database_url_from_env
 
 from .companion_repository import CompanionRepositoryMixin
 from .models import (
@@ -27,7 +26,8 @@ from .models import (
     UserStatistics,
     Workspace,
 )
-from .repository_errors import DatabaseError, NotFoundError, RepositoryError as RepositoryError
+from .repository_errors import DatabaseError, NotFoundError
+from .repository_errors import RepositoryError as RepositoryError
 
 logger = logging.getLogger(__name__)
 
@@ -1069,6 +1069,8 @@ class DatabaseRepository(CompanionRepositoryMixin):
             "color": workspace.color,
             "companion_profile_id": workspace.companion_profile_id,
             "default_model": workspace.default_model,
+            "llm_profile_id": workspace.llm_profile_id,
+            "plugin_preset": workspace.plugin_preset,
             "system_prompt": workspace.system_prompt,
             "tool_preset": workspace.tool_preset,
             "memory_scope": workspace.memory_scope,
@@ -1128,6 +1130,17 @@ class DatabaseRepository(CompanionRepositoryMixin):
             if not workspace:
                 raise NotFoundError(f"workspace_not_found: {workspace_id}")
             normalized_updates = dict(updates)
+            if "llm_profile_id" in normalized_updates:
+                profile_id = normalized_updates["llm_profile_id"]
+                if profile_id is not None and not isinstance(profile_id, str):
+                    raise DatabaseError("llm_profile_id must be a string or null")
+                normalized_updates["llm_profile_id"] = profile_id.strip() or None if profile_id else None
+            if "plugin_preset" in normalized_updates:
+                preset = normalized_updates["plugin_preset"]
+                if preset is not None:
+                    if not isinstance(preset, list) or not all(isinstance(item, str) and item.strip() for item in preset):
+                        raise DatabaseError("plugin_preset must be an array of non-empty plugin IDs or null")
+                    normalized_updates["plugin_preset"] = sorted({item.strip() for item in preset})
             if "companion_profile_id" in normalized_updates:
                 requested_companion_id = str(normalized_updates.get("companion_profile_id") or "default").strip() or "default"
                 if session.query(Companion).filter_by(id=requested_companion_id).first() is None:
@@ -1156,7 +1169,7 @@ class DatabaseRepository(CompanionRepositoryMixin):
 
             values = {
                 key: normalized_updates[key]
-                for key in ["name", "description", "icon", "color", "companion_profile_id", "default_model", "system_prompt", "tool_preset", "memory_scope", "mcp_preset_id"]
+                for key in ["name", "description", "icon", "color", "companion_profile_id", "default_model", "llm_profile_id", "plugin_preset", "system_prompt", "tool_preset", "memory_scope", "mcp_preset_id"]
                 if key in normalized_updates
             }
             if context is not _CONTEXT_UNSET:

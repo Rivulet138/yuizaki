@@ -52,6 +52,7 @@ from .settings_schema import (
 from .settings_store import SETTINGS_SECRET_MASK
 
 logger = logging.getLogger(__name__)
+activity_logger = logging.getLogger("yuizaki.activity")
 
 
 def _safe_probe_url(value: str, *, allow_loopback: bool = False) -> str:
@@ -92,10 +93,11 @@ _RUNTIME_SETTING_SECTIONS = {"llm", "tts", "asr", "svc", "summary", "memory"}
 _RUNTIME_RELOAD_FIELDS: dict[str, set[str]] = {
     "llm": {
         "provider", "base_url", "api_key", "model", "timeout",
+        "profile_id", "profiles", "fallback_profile_ids", "request_max_retries",
         "vision_enabled", "vision_provider", "vision_base_url", "vision_api_key", "vision_model", "vision_timeout",
     },
     "tts": {
-        "provider", "base_url", "api_key", "model", "voice", "timeout",
+        "provider", "base_url", "api_key", "model", "voice", "timeout", "response_format", "pcm_sample_rate",
         "genie_character", "genie_model_dir", "lang", "ref_audio", "ref_text",
         "device", "quality", "split", "mode", "save_mode",
     },
@@ -235,6 +237,12 @@ def _clear_changed_connection_secrets(
     llm_patch = patch.get("llm", {})
     if not isinstance(llm_current, dict) or not isinstance(llm_candidate, dict) or not isinstance(llm_patch, dict):
         return
+
+    if llm_candidate.get("profile_id", "") != llm_current.get("profile_id", "") and "api_key" not in llm_patch:
+        profiles = llm_candidate.get("profiles", {})
+        profile = profiles.get(llm_candidate.get("profile_id"), {}) if isinstance(profiles, dict) else {}
+        llm_candidate["api_key"] = str(profile.get("api_key") or "") if isinstance(profile, dict) else ""
+        llm_patch["api_key"] = llm_candidate["api_key"]
 
     def changed(provider_key: str, base_key: str, credential_key: str) -> bool:
         old_provider = normalize_llm_provider(llm_current.get(provider_key, "custom"), str(llm_current.get(base_key, "")))
@@ -583,6 +591,19 @@ class SettingsAPI:
             # commit lock; a later GET could already observe another writer.
             normalized_settings = self._public_settings(next_settings)
             runtime_result = await self._commit_settings_locked(next_settings, runtime_updates)
+            changed_sections = [section for section in next_settings if base.get(section) != next_settings[section]]
+            if changed_sections:
+                changes: list[str] = []
+                for section in changed_sections:
+                    before = base.get(section)
+                    after = next_settings[section]
+                    switches: list[str] = []
+                    if isinstance(before, dict) and isinstance(after, dict):
+                        for name, value in after.items():
+                            if isinstance(value, bool) and before.get(name) != value:
+                                switches.append(f"{name} 已{'启用' if value else '停用'}")
+                    changes.append(f"{section}（{'、'.join(switches)}）" if switches else section)
+                activity_logger.info("设置已保存 · %s", "、".join(changes))
             return {
                 "runtime_applied": runtime_result["runtime_applied"],
                 "runtime_changed": runtime_result["runtime_changed"],
@@ -910,7 +931,16 @@ class SettingsAPI:
                 "message": f"LLM API {exc.response.status_code}: {body_text}",
             }
         except httpx.RequestError as exc:
-            return {"ok": False, "models": [], "message": f"LLM request failed: {redact_error_text(str(exc), secrets=[api_key])}"}
+            detail = redact_error_text(str(exc), secrets=[api_key]).strip()
+            if isinstance(exc, httpx.TimeoutException):
+                message = "获取模型列表超时，请检查服务地址和网络连接"
+            elif isinstance(exc, httpx.ConnectError):
+                message = "无法连接模型服务，请检查服务地址、域名解析和网络连接"
+            else:
+                message = f"获取模型列表失败（{type(exc).__name__}）"
+            if detail:
+                message = f"{message}：{detail}"
+            return {"ok": False, "models": [], "message": message}
 
         return {
             "ok": True,

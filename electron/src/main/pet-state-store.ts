@@ -67,6 +67,7 @@ export class PetStateStore {
   }
 
   applyConfigPatch(patch: PetControlConfigPatch): PetControlState {
+    const previousState = this.state
     const nextState: PetControlState = { ...this.state }
     const previousProfileKey = this.profileKey(nextState.modelId, nextState.modelType)
 
@@ -140,6 +141,15 @@ export class PetStateStore {
 
     this.state = nextState
     this.persist()
+    const changes: string[] = []
+    if (previousState.modelId !== nextState.modelId || previousState.modelType !== nextState.modelType) {
+      changes.push(`model=${nextState.modelId ?? nextState.modelType}`)
+    }
+    if (previousState.visible !== nextState.visible) changes.push(`visible=${nextState.visible}`)
+    if (previousState.doNotDisturb !== nextState.doNotDisturb) changes.push(`do-not-disturb=${nextState.doNotDisturb}`)
+    if (previousState.clickThrough !== nextState.clickThrough) changes.push(`click-through=${nextState.clickThrough}`)
+    if (previousState.locked !== nextState.locked) changes.push(`locked=${nextState.locked}`)
+    if (changes.length > 0) logger.info(`[Pet] ${changes.join(', ')}`)
     return this.getState()
   }
 
@@ -165,19 +175,23 @@ export class PetStateStore {
   }
 
   setVisible(visible: boolean): PetControlState {
+    const changed = this.state.visible !== visible
     this.state = {
       ...this.state,
       visible,
     }
     this.persist()
+    if (changed) logger.info(`[Pet] visible=${visible}`)
     return this.getState()
   }
 
   setInteractMode(enabled: boolean): PetControlState {
+    const changed = this.state.interactMode !== enabled
     this.state = {
       ...this.state,
       interactMode: enabled,
     }
+    if (changed) logger.info(`[Pet] interaction=${enabled}`)
     return this.getState()
   }
 

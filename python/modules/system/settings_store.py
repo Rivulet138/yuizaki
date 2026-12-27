@@ -24,7 +24,10 @@ _PROVIDER_CREDENTIAL_SECTIONS = {"llm", "tts", "asr", "svc", "memory"}
 
 def _is_provider_credential_path(field_path: str) -> bool:
     parts = field_path.split(".")
-    return len(parts) == 2 and parts[0] in _PROVIDER_CREDENTIAL_SECTIONS and parts[1] in _SECRET_FIELD_NAMES
+    return (
+        len(parts) == 2 and parts[0] in _PROVIDER_CREDENTIAL_SECTIONS and parts[1] in _SECRET_FIELD_NAMES
+        or len(parts) == 4 and parts[:2] == ["llm", "profiles"] and bool(parts[2]) and parts[3] == "api_key"
+    )
 
 
 def _set_path(target: dict[str, Any], field_path: str, value: str) -> None:
@@ -221,6 +224,15 @@ class SettingsStore:
                 if current != next_value:
                     self.set(field_path, next_value or "")
                     changed += 1
+        profiles = self.get("llm.profiles", {})
+        profile_ids = set(profiles) if isinstance(profiles, dict) else set()
+        profile_ids.update(path.split(".")[2] for path in normalized if path.startswith("llm.profiles."))
+        for profile_id in profile_ids:
+            field_path = f"llm.profiles.{profile_id}.api_key"
+            next_value = normalized.get(field_path, "")
+            if self.get(field_path, "") != next_value:
+                self.set(field_path, next_value)
+                changed += 1
         return changed
 
     def set(self, key: str, value: Any) -> None:

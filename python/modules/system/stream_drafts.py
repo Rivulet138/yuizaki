@@ -30,6 +30,7 @@ _MAX_ID = 200
 _SEND_STATUSES = {"not_sent", "known_success", "unknown_effect", "failed"}
 _CONSUMER_SCHEMA_VERSION = "yuizaki.stream-draft-consumer.v1"
 LOGGER = logging.getLogger(__name__)
+ACTIVITY_LOGGER = logging.getLogger("yuizaki.activity")
 _SAFE_PROVIDER_ERROR = "stream_draft_provider_exception"
 
 
@@ -507,8 +508,11 @@ class StreamDraftConsumer:
         if not isinstance(enabled, bool):
             raise TypeError("enabled must be a boolean")
         with self._lock:
+            changed = self._enabled != enabled
             self._enabled = enabled
             self._persist_locked()
+        if changed:
+            ACTIVITY_LOGGER.info("Stream draft consumer %s", "enabled" if enabled else "disabled")
         return self.snapshot()
 
     async def consume_once(self, *, budget: int | None = None) -> dict[str, Any]:

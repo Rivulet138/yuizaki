@@ -3,7 +3,6 @@ import { useSettingsStore } from '@/state/settingsStore'
 import { settingsClient } from '@/api/clients/settings-client'
 import { jaJPOverrides } from './jaOverrides'
 import { onboardingMessages } from './onboardingMessages'
-import { productMetricsMessages } from './productMetricsMessages'
 import { proactiveMessages } from './proactiveMessages'
 import { chatMessages } from './chatMessages'
 import { deployMessages } from './deployMessages'
@@ -13,7 +12,6 @@ import { keyGapMessages } from './keyGapMessages'
 import { pluginPanelMessages } from './pluginPanelMessages'
 import { toolPanelMessages } from './toolPanelMessages'
 import { governancePanelMessages } from './governancePanelMessages'
-import { overviewPanelMessages } from './overviewPanelMessages'
 import { agentTracePanelMessages } from './agentTracePanelMessages'
 import { petControlPanelMessages } from './petControlPanelMessages'
 import { chatPanelMessages } from './chatPanelMessages'
@@ -41,7 +39,6 @@ const messages = {
     ...pluginPanelMessages['zh-CN'],
     ...toolPanelMessages['zh-CN'],
     ...governancePanelMessages['zh-CN'],
-    ...overviewPanelMessages['zh-CN'],
     ...agentTracePanelMessages['zh-CN'],
     ...petControlPanelMessages['zh-CN'],
     ...chatPanelMessages['zh-CN'],
@@ -59,7 +56,6 @@ const messages = {
     ...connectorPaneMessages['zh-CN'],
     ...chatMessages['zh-CN'],
     ...onboardingMessages['zh-CN'],
-    ...productMetricsMessages['zh-CN'],
     ...proactiveMessages['zh-CN'],
     'settings.storage.action': '操作',
     'settings.storage.category': '分类',
@@ -144,6 +140,12 @@ const messages = {
     'workspaceDrawer.runtime.standard': '标准',
     'workspaceDrawer.capabilities.title': '场景能力摘要',
     'workspaceDrawer.capabilities.model': '模型',
+    'workspaceDrawer.capabilities.modelProfile': '模型档案',
+    'workspaceDrawer.capabilities.profileModel': '使用所选档案模型',
+    'workspaceDrawer.capabilities.plugins': '工作区可选插件',
+    'workspaceDrawer.capabilities.globalPlugins': '跟随全局插件',
+    'workspaceDrawer.capabilities.customPlugins': '指定插件',
+    'workspaceDrawer.capabilities.loadFailed': '模型档案与插件列表读取失败',
     'workspaceDrawer.capabilities.memory': '记忆',
     'workspaceDrawer.capabilities.tools': '工具',
     'workspaceDrawer.capabilities.globalModel': '跟随全局模型',
@@ -442,8 +444,6 @@ const messages = {
     'navigation.infrastructure.title': '服务与资源',
     'navigation.memory.desc': '长期记忆与检索',
     'navigation.memory.title': '长期记忆',
-    'navigation.overview.desc': '运行状态与异常',
-    'navigation.overview.title': '运行状态',
     'navigation.persona-memory.desc': '人格、心跳与行为',
     'navigation.persona-memory.title': '行为记录',
     'navigation.pet.desc': '模型、动作与位置',
@@ -814,6 +814,11 @@ const messages = {
     'settings.tts.model': 'TTS Model',
     'settings.tts.voice': 'TTS Voice',
     'settings.tts.timeout': 'TTS Timeout (s)',
+    'settings.tts.responseFormat': '音频传输',
+    'settings.tts.responseFormat.wav': 'WAV 分句播放',
+    'settings.tts.responseFormat.pcm': 'PCM 边生成边播放',
+    'settings.tts.pcmSampleRate': '服务端 PCM 采样率（Hz）',
+    'settings.tts.pcmHint': '服务需支持 16 位小端单声道 PCM，采样率须与服务输出一致。OpenAI 默认为 24000 Hz。',
     'settings.tts.providerProfile': '语音提供商',
     'settings.tts.providerProfileHint': '每个提供商单独保存语音参数。',
     'settings.tts.actionHint': '保存配置后先读取运行状态。预热会加载模型并记录耗时，测试会执行一次真实的 TTS 连接检查。',
@@ -887,7 +892,6 @@ const messages = {
     ...pluginPanelMessages['en-US'],
     ...toolPanelMessages['en-US'],
     ...governancePanelMessages['en-US'],
-    ...overviewPanelMessages['en-US'],
     ...agentTracePanelMessages['en-US'],
     ...petControlPanelMessages['en-US'],
     ...chatPanelMessages['en-US'],
@@ -905,7 +909,6 @@ const messages = {
     ...connectorPaneMessages['en-US'],
     ...chatMessages['en-US'],
     ...onboardingMessages['en-US'],
-    ...productMetricsMessages['en-US'],
     ...proactiveMessages['en-US'],
     'settings.storage.action': 'Action',
     'settings.storage.category': 'Category',
@@ -987,6 +990,12 @@ const messages = {
     'workspaceDrawer.runtime.standard': 'Standard',
     'workspaceDrawer.capabilities.title': 'Workspace capability summary',
     'workspaceDrawer.capabilities.model': 'Model',
+    'workspaceDrawer.capabilities.modelProfile': 'Model profile',
+    'workspaceDrawer.capabilities.profileModel': 'Use the selected profile model',
+    'workspaceDrawer.capabilities.plugins': 'Optional workspace plugins',
+    'workspaceDrawer.capabilities.globalPlugins': 'Use global plugins',
+    'workspaceDrawer.capabilities.customPlugins': 'Choose plugins',
+    'workspaceDrawer.capabilities.loadFailed': 'Could not load model profiles and plugins',
     'workspaceDrawer.capabilities.memory': 'Memory',
     'workspaceDrawer.capabilities.tools': 'Tools',
     'workspaceDrawer.capabilities.globalModel': 'Use global model',
@@ -1285,8 +1294,6 @@ const messages = {
     'navigation.infrastructure.title': 'Services & resources',
     'navigation.memory.desc': 'Long-term memory and search',
     'navigation.memory.title': 'Memory',
-    'navigation.overview.desc': 'Runtime status and errors',
-    'navigation.overview.title': 'Status',
     'navigation.persona-memory.desc': 'Persona, heartbeat, and behavior',
     'navigation.persona-memory.title': 'Behavior',
     'navigation.pet.desc': 'Model, motion, and placement',
@@ -1654,6 +1661,11 @@ const messages = {
     'settings.tts.model': 'TTS Model',
     'settings.tts.voice': 'TTS Voice',
     'settings.tts.timeout': 'TTS Timeout (s)',
+    'settings.tts.responseFormat': 'Audio transport',
+    'settings.tts.responseFormat.wav': 'WAV sentence playback',
+    'settings.tts.responseFormat.pcm': 'PCM streaming playback',
+    'settings.tts.pcmSampleRate': 'Provider PCM sample rate (Hz)',
+    'settings.tts.pcmHint': 'Requires signed 16-bit little-endian mono PCM. Match the provider sample rate. OpenAI uses 24000 Hz.',
     'settings.tts.providerProfile': 'Voice providers',
     'settings.tts.providerProfileHint': 'Each provider keeps its own voice settings.',
     'settings.tts.actionHint': 'Save the configuration, read runtime status, then warm up or run a real TTS connection test.',
@@ -1721,7 +1733,6 @@ const messages = {
     ...pluginPanelMessages['ja-JP'],
     ...toolPanelMessages['ja-JP'],
     ...governancePanelMessages['ja-JP'],
-    ...overviewPanelMessages['ja-JP'],
     ...agentTracePanelMessages['ja-JP'],
     ...petControlPanelMessages['ja-JP'],
     ...chatPanelMessages['ja-JP'],
@@ -1739,7 +1750,6 @@ const messages = {
     ...connectorPaneMessages['ja-JP'],
     ...chatMessages['ja-JP'],
     ...onboardingMessages['ja-JP'],
-    ...productMetricsMessages['ja-JP'],
     ...proactiveMessages['ja-JP'],
     'common.apply': '適用',
     'common.auto': '自動',
@@ -1848,8 +1858,6 @@ const messages = {
     'navigation.infrastructure.title': 'サービスとリソース',
     'navigation.memory.desc': 'Profiles, relationships, RAG documents, and searchable long-term memory',
     'navigation.memory.title': '記憶',
-    'navigation.overview.desc': 'Advanced overview for system health, pet linkage, and local runtime status',
-    'navigation.overview.title': '状態',
     'navigation.persona-memory.desc': 'Inspect persona, heartbeat, and behavior runtime events',
     'navigation.persona-memory.title': '行動',
     'navigation.pet.desc': 'Live2D / VRM character models, click-through, motions, expressions, and placement controls',

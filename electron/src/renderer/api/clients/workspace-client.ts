@@ -8,6 +8,8 @@ export interface WorkspaceApiRecord {
   color?: string | null
   companion_profile_id?: string | null
   default_model?: string | null
+  llm_profile_id?: string | null
+  plugin_preset?: string[] | null
   system_prompt?: string | null
   tool_preset?: string | null
   memory_scope?: string | null
@@ -24,6 +26,8 @@ export type WorkspacePatchPayload = Partial<Pick<WorkspaceApiRecord,
   'companion_profile_id' |
   'memory_scope' |
   'default_model' |
+  'llm_profile_id' |
+  'plugin_preset' |
   'system_prompt' |
   'tool_preset' |
   'mcp_preset_id' |

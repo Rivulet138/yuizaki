@@ -158,6 +158,7 @@ class TurnService:
         "system_prompt_modifier",
         "tool_budget",
         "workspace_mcp_preset",
+        "workspace_plugin_preset",
         "workspace_tool_preset",
     })
     _PROJECTION_EXTRA_FIELDS = frozenset({
