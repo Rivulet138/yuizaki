@@ -12,18 +12,16 @@ from modules.agent.response_profile import (
     resolve_thinking_mode,
 )
 from modules.system.memory_write_pipeline import build_user_signal_event
-from modules.tts.synthesizer import StreamingSentenceBuffer
 from socket_events import (
     SOCKET_PROTOCOL_VERSION,
     AgentEvents,
-    LLMDeltaData,
     LLMEvents,
     LLMFinalData,
     LLMRequestData,
-    PetEvents,
     SystemEvents,
     protocol_version_status,
 )
+from socket_handlers.agent_stream import AgentStreamAdapter
 from socket_server_payloads import (
     _agent_result_payload,
     _as_int,
@@ -42,7 +40,6 @@ from socket_server_payloads import (
     _request_response_mode,
     _request_tts_enabled,
 )
-from socket_server_tts import run_streaming_tts
 from socket_server_voice import _translate_tts_text, _tts_language_name
 from starlette.concurrency import run_in_threadpool
 
@@ -401,110 +398,19 @@ def register_agent_chat_handler(server) -> None:
                 ctx.extra["prefetched_visual_frame_id"] = voice_prefetch.get("visual_frame_id")
                 ctx.extra["partial_asr_match"] = voice_prefetch.get("partial_match") is True
 
-            tts_queue: asyncio.Queue[str | None] | None = None
-            tts_worker: asyncio.Task[None] | None = None
             tts_client = self.tts_client if tts_enabled else None
-            sentence_buffer = StreamingSentenceBuffer() if tts_client is not None else None
-
-            async def _enqueue_tts_item(item: str | None) -> None:
-                if tts_queue is None or tts_worker is None or tts_worker.done():
-                    return
-                put_task = asyncio.create_task(tts_queue.put(item))
-                done, _ = await asyncio.wait(
-                    (put_task, tts_worker),
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                if tts_worker in done and not put_task.done():
-                    put_task.cancel()
-                    await asyncio.gather(put_task, return_exceptions=True)
-                elif put_task in done:
-                    put_task.result()
-
-            self_server = self
-            if tts_client is not None:
-                tts_queue = asyncio.Queue(maxsize=2)
-                tts_worker = asyncio.create_task(
-                    run_streaming_tts(
-                        self, tts_queue, tts_client,
-                        target_sid=sid,
-                        generation_session_id=session_id,
-                        generation=gen,
-                        model=model,
-                        translate_text=_translate_tts_text,
-                        language_name=_tts_language_name,
-                    ),
-                    name=f"tts-stream-sio-{gen.generation_id}",
-                )
-                gen.tts_task = tts_worker
-            tts_stream_closed = False
-            persisted_assistant_message_id: int | None = None
-            llm_sequence = 0
-            terminal_replayed = False
-
-            class _AgentStreamingAdapter:
-                async def send_json(self, msg: JsonDict) -> None:
-                    nonlocal terminal_replayed, tts_stream_closed, llm_sequence
-                    if not self_server._generation_is_current(gen):
-                        return
-                    msg_type = msg.get("type")
-                    if msg_type == "token":
-                        token = _as_text(msg.get("content"))
-                        if token:
-                            await self_server.sio.emit(LLMEvents.DELTA, _event_payload(LLMDeltaData(
-                                token=token,
-                                index=llm_sequence,
-                                session_id=session_id,
-                                generation_id=gen.generation_id,
-                                turn_id=gen.turn_id,
-                                request_id=gen.request_id,
-                                interruption_epoch=gen.interruption_epoch,
-                                version=gen.envelope_version,
-                                sequence=llm_sequence,
-                            )), to=sid)
-                            llm_sequence += 1
-                            if sentence_buffer is not None and tts_queue is not None:
-                                for segment in sentence_buffer.feed(token):
-                                    await _enqueue_tts_item(segment)
-                    elif msg_type == "done":
-                        terminal_replayed = bool(msg.get("replayed"))
-                        if tts_queue is not None:
-                            if gen.full_text.strip():
-                                if sentence_buffer is not None:
-                                    for segment in sentence_buffer.flush():
-                                        await _enqueue_tts_item(segment)
-                                await _enqueue_tts_item(None)
-                                tts_stream_closed = True
-                            else:
-                                if tts_worker is not None and not tts_worker.done():
-                                    tts_worker.cancel()
-                                tts_stream_closed = True
-                                await self_server._emit_empty_llm_response(sid, session_id, gen)
-                    elif msg_type == "pet_control":
-                        avatar_command = self_server._build_avatar_command(
-                            msg.get("pet_control", {}),
-                            session_id=session_id,
-                            request_id=request_id,
-                            capability_revision=_as_text((pet_control_context or {}).get("capabilityRevision")) or None,
-                        )
-                        await self_server.sio.emit(PetEvents.CONTROL, {
-                            "session_id": session_id,
-                            "generation_id": gen.generation_id,
-                            "turn_id": gen.turn_id,
-                            "request_id": gen.request_id,
-                            "interruption_epoch": gen.interruption_epoch,
-                            "version": gen.envelope_version,
-                            "pet_control": msg.get("pet_control", {}),
-                            **({"avatar_command": avatar_command} if avatar_command else {}),
-                        }, to=sid)
-                    elif msg_type == "error":
-                        if tts_worker is not None and not tts_worker.done():
-                            tts_worker.cancel()
-                        await self_server.sio.emit(SystemEvents.ERROR, {
-                            "code": "LLM_ERROR",
-                            "message": msg.get("error", "LLM error"),
-                            "session_id": session_id,
-                            **_generation_identity(gen),
-                        }, to=sid)
+            stream = AgentStreamAdapter(
+                self,
+                sid=sid,
+                session_id=session_id,
+                generation=gen,
+                request_id=request_id,
+                pet_control_context=pet_control_context,
+                tts_client=tts_client,
+                model=model,
+                translate_text=_translate_tts_text,
+                language_name=_tts_language_name,
+            )
 
             try:
                 turn_service = self._semantic_turn_service()
@@ -524,26 +430,21 @@ def register_agent_chat_handler(server) -> None:
                         )
                         if event:
                             relationship_writer(event)
-                    pipeline_result = await self.agent_pipeline.run_streaming(ctx, _AgentStreamingAdapter(), gen)
+                    pipeline_result = await self.agent_pipeline.run_streaming(ctx, stream, gen)
                 else:
                     commit = await turn_service.execute_streaming_context(
-                        "voice", ctx, _AgentStreamingAdapter(), gen,
+                        "voice", ctx, stream, gen,
                     )
                     pipeline_result = commit.result
             except Exception:
-                if tts_worker is not None and not tts_worker.done():
-                    tts_worker.cancel()
-                    try:
-                        await tts_worker
-                    except asyncio.CancelledError:
-                        pass
+                await stream.cancel_tts_and_wait()
                 raise
             if not self._generation_is_current(gen):
                 return
             try:
                 if turn_service is not None:
                     message_ids = await run_in_threadpool(self._resolve_turn_message_ids, ctx)
-                elif terminal_replayed:
+                elif stream.terminal_replayed:
                     message_ids = {"user_message_id": None, "assistant_message_id": None}
                 else:
                     message_ids = await run_in_threadpool(
@@ -556,19 +457,13 @@ def register_agent_chat_handler(server) -> None:
                         turn_id=ctx.turn_id,
                     )
             except Exception:
-                if tts_worker is not None and not tts_worker.done():
-                    tts_worker.cancel()
-                    try:
-                        await tts_worker
-                    except asyncio.CancelledError:
-                        pass
+                await stream.cancel_tts_and_wait()
                 raise
             persisted_assistant_message_id = message_ids["assistant_message_id"]
-            if tts_queue is not None and not tts_stream_closed:
-                await _enqueue_tts_item(None)
+            await stream.close_tts_input()
             if pipeline_result.action_envelope:
                 await run_in_threadpool(
-                    self_server._persist_message_metadata,
+                    self._persist_message_metadata,
                     persisted_assistant_message_id,
                     pipeline_result.action_envelope,
                 )
@@ -595,18 +490,14 @@ def register_agent_chat_handler(server) -> None:
                 request_id=gen.request_id,
                 interruption_epoch=gen.interruption_epoch,
                 version=gen.envelope_version,
-                sequence=llm_sequence,
+                sequence=stream.sequence,
                 tts_expected=tts_client is not None,
             ))
             final_payload.update(self._turn_commit_fields(commit, pipeline_result))
             await self.sio.emit(LLMEvents.FINAL, final_payload, to=sid)
             if hasattr(gen, "latency_snapshot"):
                 await self._emit_latency(sid, gen.latency_snapshot())
-            if tts_worker is not None:
-                try:
-                    await tts_worker
-                except asyncio.CancelledError:
-                    pass
+            await stream.wait_for_tts()
 
         gen.llm_task = asyncio.create_task(
             _run_agent_loop_and_tts(),
