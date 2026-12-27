@@ -61,12 +61,7 @@ import {
 	PetEmbodimentCoordinator,
 	type PetEmbodimentBehavior,
 } from "./pet-embodiment-coordinator";
-import {
-	resolveCursor,
-	resolveMouseCapture,
-	resolvePassthroughStrategy,
-} from "./pet-interaction-execution";
-import { resolveInteractionMode } from "./pet-interaction-mode";
+import { PetMouseCaptureController } from "./pet-mouse-capture-controller";
 import {
 	clamp,
 	extractClientPoint,
@@ -143,9 +138,8 @@ const DEFAULT_SCALE = PET_SCALE_DEFAULT;
 const MIN_SCALE = PET_SCALE_MIN;
 const MAX_SCALE = PET_SCALE_MAX;
 const BROWSER_MAX_SCALE = 0.8;
-const PASSTHROUGH_MIN_SWITCH_MS = 140;
-const HOVER_HYSTERESIS_PX = 14;
 const DRAG_FAILSAFE_MS = 15000;
+const HOVER_HYSTERESIS_PX = 14;
 const ACTIVE_FPS = 60;
 const IDLE_FPS = 30;
 const IDLE_THRESHOLD_MS = 30000;
@@ -196,9 +190,21 @@ class PetRenderer {
 	private readonly quickMenu: PetQuickMenuController;
 	private readonly placementPersistence: PetPlacementPersistence;
 	private adjustmentController: PetAdjustmentController | null = null;
-	private mousePassthrough = true;
-	private lastPassthroughSwitchAt = 0;
-	private passthroughTimer: number | null = null;
+	private readonly mouseCapture = new PetMouseCaptureController({
+		getContext: () => ({
+			clickThrough: this.config.clickThrough,
+			locked: this.config.locked,
+			isDraggingWindow: this.isDraggingWindow,
+			interactMode: this.interactMode,
+			modelHovering: this.modelHovering,
+			dragCooldownUntil: this.dragCooldownUntil,
+			lastMouseClientPoint: this.lastMouseClientPoint,
+			canvas: this.canvas,
+		}),
+		setModelHovering: (hovering) => { this.modelHovering = hovering; },
+		getCanvasPointFromClient: (x, y) => this.getCanvasPointFromClient(x, y),
+		isPointInsideInteractionArea: (x, y, buffer) => this.isPointInsideInteractionArea(x, y, buffer),
+	});
 	private dragFailsafeTimer: number | null = null;
 	private dragLastMoveAt = 0;
 
@@ -1428,65 +1434,11 @@ class PetRenderer {
 
 	private requestMousePassthrough(
 		ignore: boolean,
-		_reason: string,
+		reason: string,
 		immediate = false,
 		force = false,
 	): void {
-		if (this.config.clickThrough) {
-			ignore = true;
-		}
-
-		if (force) {
-			// Recovery path: a lost pointerup or an aborted gesture can leave the
-			// main process and this renderer disagreeing about the passthrough
-			// state, and the throttle below would then keep the window swallowing
-			// desktop mouse input. Re-assert the state on both sides instead of
-			// trusting the cached values.
-			this.clearPassthroughTimer();
-			this.mousePassthrough = ignore;
-			this.lastPassthroughSwitchAt = Date.now();
-			window.live2dApi?.pet.setMouseIgnore(ignore, ignore, true);
-			return;
-		}
-
-		const strategy = resolvePassthroughStrategy({
-			now: Date.now(),
-			dragCooldownUntil: this.dragCooldownUntil,
-			mousePassthrough: this.mousePassthrough,
-			lastPassthroughSwitchAt: this.lastPassthroughSwitchAt,
-			minSwitchMs: PASSTHROUGH_MIN_SWITCH_MS,
-			immediate,
-			ignore,
-		});
-
-		if (strategy.shouldSkip) {
-			return;
-		}
-
-		const apply = () => {
-			this.mousePassthrough = ignore;
-			this.lastPassthroughSwitchAt = Date.now();
-			window.live2dApi?.pet.setMouseIgnore(ignore, ignore);
-		};
-
-		this.clearPassthroughTimer();
-
-		if (strategy.shouldApplyImmediately) {
-			apply();
-			return;
-		}
-
-		this.passthroughTimer = window.setTimeout(() => {
-			this.passthroughTimer = null;
-			apply();
-		}, strategy.delayMs);
-	}
-
-	private clearPassthroughTimer(): void {
-		if (this.passthroughTimer !== null) {
-			window.clearTimeout(this.passthroughTimer);
-			this.passthroughTimer = null;
-		}
+		this.mouseCapture.requestMousePassthrough(ignore, reason, immediate, force);
 	}
 
 	/**
@@ -1527,95 +1479,16 @@ class PetRenderer {
 		}
 	}
 
-	private syncMouseCaptureFromPoint(
-		clientX: number,
-		clientY: number,
-		reason: string,
-	): void {
-		if (this.config.clickThrough) {
-			this.modelHovering = false;
-			this.requestMousePassthrough(true, reason, true);
-			this.updateCursor(false);
-			return;
-		}
-
-		const point = this.getCanvasPointFromClient(clientX, clientY);
-		if (!point) {
-			return;
-		}
-
-		const buffer = this.mousePassthrough
-			? 0
-			: Math.round(HOVER_HYSTERESIS_PX * 0.5);
-		const hovering = this.isPointInsideInteractionArea(
-			point.x,
-			point.y,
-			buffer,
-		);
-		this.applyMouseCaptureDecision(hovering, reason);
+	private syncMouseCaptureFromPoint(clientX: number, clientY: number, reason: string): void {
+		this.mouseCapture.syncMouseCaptureFromPoint(clientX, clientY, reason);
 	}
 
-	private applyMouseCaptureDecision(
-		hovering: boolean,
-		reason: string,
-		immediate = false,
-	): void {
-		const capture = resolveMouseCapture({
-			hasPoint: true,
-			isDraggingWindow: this.isDraggingWindow,
-			mousePassthrough: this.mousePassthrough,
-			hoverHysteresisPx: HOVER_HYSTERESIS_PX,
-			hoveringInteractionArea: hovering,
-		});
-
-		const interaction = resolveInteractionMode({
-			locked: this.config.locked,
-			isDraggingWindow: this.isDraggingWindow,
-			hoveringInteractionArea: hovering,
-			interactMode: this.interactMode,
-		});
-
-		this.modelHovering = hovering;
-		this.requestMousePassthrough(
-			interaction.shouldIgnoreMouse,
-			reason,
-			immediate || capture.forceCapture,
-		);
-		this.updateCursor(interaction.cursor !== "default");
-	}
-
-	private syncMouseCaptureFromLastPoint(
-		reason: string,
-		immediate = false,
-	): void {
-		if (!this.lastMouseClientPoint) {
-			if (!this.isDraggingWindow) {
-				this.requestMousePassthrough(!this.interactMode, reason, immediate);
-			}
-			this.updateCursor(false);
-			return;
-		}
-
-		this.syncMouseCaptureFromPoint(
-			this.lastMouseClientPoint.x,
-			this.lastMouseClientPoint.y,
-			reason,
-		);
+	private syncMouseCaptureFromLastPoint(reason: string, immediate = false): void {
+		this.mouseCapture.syncMouseCaptureFromLastPoint(reason, immediate);
 	}
 
 	private updateCursor(hoveringModel: boolean): void {
-		if (!this.canvas) {
-			return;
-		}
-
-		this.canvas.style.cursor = resolveCursor({
-			hasCanvas: Boolean(this.canvas),
-			isDraggingWindow: this.isDraggingWindow,
-			hoveringModel,
-			modelHovering: this.modelHovering,
-			interactMode: this.interactMode,
-			locked: this.config.locked,
-		});
+		this.mouseCapture.updateCursor(hoveringModel);
 	}
 
 	private startPerformanceController(): void {
@@ -2157,7 +2030,7 @@ class PetRenderer {
 		this.gestureController.destroy();
 		this.adjustmentController?.destroy();
 
-		this.clearPassthroughTimer();
+		this.mouseCapture.destroy();
 		this.clearDragFailsafe();
 
 		this.placementPersistence.destroy();
