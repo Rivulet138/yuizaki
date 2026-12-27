@@ -32,7 +32,7 @@ torchaudio==2.11.1+cpu
 sherpa-onnx>=2.0.3,<3
 rapidocr-onnxruntime>=1.2.3,<2
 genie-tts==2.0.2
-huggingface-hub>=2.5.0,<3
+huggingface-hub>=2.8.0,<3
 
 # Vector database and embeddings
 qdrant-client>=1.20.0,<2
