@@ -337,7 +337,7 @@ import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import 'element-plus/es/components/dropdown/style/css'
 import 'element-plus/es/components/dropdown-item/style/css'
 import 'element-plus/es/components/dropdown-menu/style/css'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
 import { ElDialog, ElMessage, ElInput } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
@@ -348,7 +348,6 @@ import {
   Bottom,
   CircleClose,
   Close,
-  Delete,
   Expand,
   FolderOpened,
   FullScreen,
@@ -358,7 +357,6 @@ import {
   Microphone,
   MoreFilled,
   Moon,
-  Plus,
   Promotion,
   RefreshRight,
   Search,
@@ -370,7 +368,11 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { useChatDomain } from '../composables/useChatDomain'
+import { useChatVoiceInput } from '../composables/useChatVoiceInput'
+import { useChatComposer } from '../composables/useChatComposer'
+import { useChatQuickPanel } from '../composables/useChatQuickPanel'
 import { useComposerAttachments } from '../composables/useComposerAttachments'
+import { useChatModelDiscovery } from '../composables/useChatModelDiscovery'
 import { useChatTranslation } from '../composables/useChatTranslation'
 import { useMessageSearch } from '../composables/useMessageSearch'
 import { useMessageActions } from '../composables/useMessageActions'
@@ -382,7 +384,6 @@ import SessionRail from '../components/SessionRail.vue'
 import ChatPlaybackBar from '../components/ChatPlaybackBar.vue'
 import ChatRuntimeSettings, { type ChatRuntimeSettingsModel } from '../components/ChatRuntimeSettings.vue'
 import ChatVoiceStatus from '../components/ChatVoiceStatus.vue'
-import { enumerateAudioInputDevices, type AudioInputDevice } from '@/audio/audio-capture'
 import { shouldOfferRealtimeInterrupt, shouldOfferRealtimeRecovery } from '@/app/runtime/realtimeRecoveryPolicy'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -392,18 +393,9 @@ import { DEFAULT_LLM_MAX_OUTPUT_TOKENS } from '@/../shared/runtime-defaults'
 import { normalizeGenerationValue, resolveGenerationCapabilities, type GenerationParameter } from '@/../shared/llm-generation-parameters'
 import { useInputBindingsStore } from '@/state/inputBindingsStore'
 import { useI18n } from '@/i18n'
-import { settingsClient } from '@/api/client'
 import type { ChatMessage, ChatOptions } from '@/../shared/types'
 import type { WorkspacePromptMode } from '@/../shared/workspace'
 
-interface QuickPhrase {
-  id: string
-  label: string
-  text: string
-  iconKey?: QuickPhraseIconKey
-}
-
-type QuickPhraseIconKey = 'camera' | 'refresh' | 'voice' | 'magic'
 type ReasoningOption = NonNullable<ChatOptions['reasoning_effort']>
 type ResponseModeOption = NonNullable<ChatOptions['response_mode']>
 type PromptModeOption = WorkspacePromptMode
@@ -415,7 +407,6 @@ type ComposerToolId =
   | 'webSearch'
   | 'translate'
   | 'voiceStatus'
-type QuickPanelMode = 'slash' | 'mention'
 
 interface ComposerToolDefinition {
   id: ComposerToolId
@@ -424,16 +415,6 @@ interface ComposerToolDefinition {
   title?: string
   active?: boolean
   disabled?: boolean
-  run: () => void | Promise<void>
-}
-
-interface QuickPanelItem {
-  id: string
-  label: string
-  description?: string
-  icon: Component
-  disabled?: boolean
-  current?: boolean
   run: () => void | Promise<void>
 }
 
@@ -469,6 +450,18 @@ const {
   toggleMic,
   handleInterrupt,
 } = useChatDomain()
+const {
+  voiceMode,
+  voiceModeOptions,
+  isHoldActive,
+  beginHoldToTalk,
+  endHoldToTalk,
+  handleHoldPointerDown,
+  handleHoldPointerUp,
+  audioInputDevices,
+  audioDevicesLoading,
+  refreshAudioInputDevices,
+} = useChatVoiceInput({ startMic, stopMic })
 const chatStore = useChatStore()
 const sessionViewState = useSessionViewState()
 const sessionStore = useSessionStore()
@@ -484,6 +477,7 @@ const inputText = computed({
   set: (value: string) => sessionDrafts.setDraft(sessionStore.activeSessionId, value),
 })
 const chatOptions = chatStore.chatOptions as RequiredChatOptions
+const { modelOptions, modelsLoading, refreshModelOptions } = useChatModelDiscovery({ llm: settingsStore.state.llm, chatOptions })
 const route = useRoute()
 const router = useRouter()
 
@@ -491,27 +485,6 @@ const messagesContainer = ref<HTMLElement | null>(null)
 const isComposing = ref(false)
 const showScrollBtn = ref(false)
 const dragOver = ref(false)
-const expandedComposerVisible = ref(false)
-const expandedComposerText = ref('')
-const quickPhraseDialogVisible = ref(false)
-const modelOptions = ref<string[]>([])
-const modelsLoading = ref(false)
-const audioInputDevices = ref<AudioInputDevice[]>([])
-const audioDevicesLoading = ref(false)
-const modelOptionsProviderKey = ref('')
-let modelOptionsRequestRevision = 0
-const modelDiscoveryKey = computed(() => [
-  settingsStore.state.llm.provider,
-  settingsStore.state.llm.base_url,
-  settingsStore.state.llm.api_key,
-  settingsStore.state.llm.timeout,
-].join('\u0000'))
-
-let warmupTimer: number | null = null
-const voiceMode = ref<'tap' | 'hold'>('tap')
-const isHoldActive = ref(false)
-const holdStartPending = ref(false)
-const quickPhraseDraft = reactive({ label: '', text: '' })
 const toolsExpanded = ref(false)
 const CHAT_SESSION_RAIL_STORAGE_KEY = 'yuizaki.chat.sessionRailVisible'
 const primaryComposerToolOrder: ComposerToolId[] = [
@@ -523,13 +496,6 @@ const primaryComposerToolOrder: ComposerToolId[] = [
   'translate',
   'voiceStatus',
 ]
-
-const quickPanel = reactive({
-  visible: false,
-  mode: 'slash' as QuickPanelMode,
-  query: '',
-  selectedIndex: 0,
-})
 
 const loadSessionRailVisibility = () => {
   if (typeof window === 'undefined') return true
@@ -544,41 +510,6 @@ const loadSessionRailVisibility = () => {
 
 const showSessionRail = ref(loadSessionRailVisibility())
 
-const voiceModeOptions = computed(() => [
-  { label: t('chat.voiceMode.tap'), value: 'tap' as const },
-  { label: t('chat.voiceMode.hold'), value: 'hold' as const },
-])
-
-const quickPhraseIconKeys = new Set<QuickPhraseIconKey>(['camera', 'refresh', 'voice', 'magic'])
-
-const defaultQuickPhrases = computed<QuickPhrase[]>(() => [
-  {
-    id: 'summarize-material',
-    label: t('chatPanel.panel.quickSummarizeLabel'),
-    text: t('chatPanel.panel.quickSummarizeText'),
-    iconKey: 'magic',
-  },
-  {
-    id: 'continue-context',
-    label: t('chatPanel.panel.quickContinueLabel'),
-    text: t('chatPanel.panel.quickContinueText'),
-    iconKey: 'refresh',
-  },
-  {
-    id: 'voice-brief',
-    label: t('chatPanel.panel.quickVoiceLabel'),
-    text: t('chatPanel.panel.quickVoiceText'),
-    iconKey: 'voice',
-  },
-  {
-    id: 'break-down',
-    label: t('chatPanel.panel.quickBreakdownLabel'),
-    text: t('chatPanel.panel.quickBreakdownText'),
-    iconKey: 'magic',
-  },
-])
-
-const QUICK_PHRASES_STORAGE_KEY = 'yuizaki.chat.quickPhrases'
 let panelDisposed = false
 let sessionSelectionEpoch = 0
 const {
@@ -600,6 +531,27 @@ const {
   isDisposed: () => panelDisposed,
 })
 const {
+  expandedComposerVisible,
+  expandedComposerText,
+  resetExpandedComposer,
+  canSendComposer,
+  openExpandedComposer,
+  applyExpandedComposer,
+  sendExpandedComposer,
+  handleSendComposer,
+} = useChatComposer({
+  chatState,
+  chatOptions,
+  inputText,
+  attachments,
+  attachmentReads,
+  buildComposerMessage,
+  sessionDrafts,
+  sessionViewState,
+  isDisposed: () => panelDisposed,
+  scrollToBottom: () => scrollToBottom(),
+})
+const {
   translationDialogVisible,
   translationResult,
   translationDialogTitle,
@@ -618,34 +570,6 @@ const {
   isDisposed: () => panelDisposed,
   translateText: (text, target) => chatStore.translateText(text, target),
 })
-
-const loadQuickPhrases = (): QuickPhrase[] => {
-  if (typeof window === 'undefined') return defaultQuickPhrases.value.map((item) => ({ ...item }))
-  try {
-    const raw = window.localStorage.getItem(QUICK_PHRASES_STORAGE_KEY)
-    if (!raw) return defaultQuickPhrases.value.map((item) => ({ ...item }))
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return defaultQuickPhrases.value.map((item) => ({ ...item }))
-    const phrases = parsed
-      .filter((item): item is QuickPhrase => Boolean(item && typeof item.label === 'string' && typeof item.text === 'string'))
-      .map((item) => {
-        const iconKey = typeof item.iconKey === 'string' && quickPhraseIconKeys.has(item.iconKey as QuickPhraseIconKey)
-          ? item.iconKey as QuickPhraseIconKey
-          : 'magic'
-        return {
-          id: item.id || `phrase_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          label: item.label,
-          text: item.text,
-          iconKey,
-        }
-      })
-    return phrases.length ? phrases : defaultQuickPhrases.value.map((item) => ({ ...item }))
-  } catch {
-    return defaultQuickPhrases.value.map((item) => ({ ...item }))
-  }
-}
-
-const quickPhrases = ref<QuickPhrase[]>(loadQuickPhrases())
 
 const generationCapabilities = computed(() => resolveGenerationCapabilities(
   settingsStore.state.llm.provider,
@@ -668,13 +592,6 @@ const runtimeChatOptions = computed(() => {
   }
   if (!reasoningOptions.value.some((option) => option.value === options.reasoning_effort)) options.reasoning_effort = 'default'
   return options
-})
-watch(modelDiscoveryKey, (_, previous) => {
-  if (!previous) return
-  modelOptionsRequestRevision += 1
-  modelsLoading.value = false
-  modelOptions.value = []
-  modelOptionsProviderKey.value = ''
 })
 watch(() => [settingsStore.state.llm.provider, settingsStore.state.llm.base_url], () => {
   chatStore.setChatOptions({ model: '', reasoning_effort: 'default' })
@@ -748,21 +665,9 @@ const maxChatOutputTokens = computed(() => {
 const updateRuntimeChatOption = (field: keyof ChatRuntimeSettingsModel, value: string | number | boolean) => {
   chatStore.setChatOptions({ [field]: value } as Partial<ChatOptions>)
 }
-const refreshAudioInputDevices = async () => {
-  if (audioDevicesLoading.value) return
-  audioDevicesLoading.value = true
-  try {
-    audioInputDevices.value = await enumerateAudioInputDevices()
-  } catch {
-    audioInputDevices.value = []
-  } finally {
-    audioDevicesLoading.value = false
-  }
-}
 const togglePetLink = (enabled: boolean) => {
   chatStore.setChatOptions({ pet_link_enabled: enabled })
 }
-const canSendComposer = computed(() => attachmentReads.value === 0 && Boolean(inputText.value.trim() || attachments.value.length))
 const resolvedTheme = computed(() => {
   const preferred = settingsStore.state.system.theme || 'light'
   if (preferred !== 'system') return preferred
@@ -827,76 +732,6 @@ const composerToolRegistry = computed<Record<ComposerToolId, ComposerToolDefinit
 const visibleComposerTools = computed(() => primaryComposerToolOrder
   .map((id) => composerToolRegistry.value[id])
   .filter((tool): tool is ComposerToolDefinition => Boolean(tool)))
-const quickPanelTitle = computed(() => quickPanel.mode === 'mention' ? t('chat.quickPanel.selectModel') : t('chat.quickPanel.title'))
-const quickPanelEmptyText = computed(() => quickPanel.mode === 'mention' ? t('chat.quickPanel.noModels') : t('chat.quickPanel.noItems'))
-const slashPanelItems = computed<QuickPanelItem[]>(() => [
-  ...quickPhrases.value.map((phrase) => ({
-    id: `phrase:${phrase.id}`,
-    label: phrase.label,
-    description: phrase.text,
-    icon: quickPhraseIcon(phrase.iconKey),
-    run: () => applyQuickPanelPhrase(phrase.text),
-  })),
-  {
-    id: 'command:newTopic',
-    label: t('chat.quickPanel.newTopic'),
-    description: isCreatingSession.value ? t('chat.quickPanel.creatingSession') : t('chat.quickPanel.cleanSession'),
-    icon: Plus,
-    disabled: isCreatingSession.value,
-    run: () => { void handleCreateSession() },
-  },
-  {
-    id: 'command:attach',
-    label: t('chat.tool.attach'),
-    description: t('chat.quickPanel.addContext'),
-    icon: FolderOpened,
-    run: triggerFilePicker,
-  },
-  {
-    id: 'command:managePhrases',
-    label: t('chat.quickPanel.managePhrases'),
-    description: t('chat.quickPanel.managePhrasesHint'),
-    icon: MagicStick,
-    run: () => { quickPhraseDialogVisible.value = true },
-  },
-  {
-    id: 'command:clear',
-    label: t('chat.quickPanel.clearMessages'),
-    description: t('chat.quickPanel.clearMessagesHint'),
-    icon: Delete,
-    disabled: !hasConversationContent.value,
-    run: () => { void handleClearConversation() },
-  },
-  {
-    id: 'command:voice',
-    label: t('chat.tool.voiceInput'),
-    description: socketDomain.isConnected.value ? t('chat.quickPanel.voiceHint') : t('chat.quickPanel.voiceUnavailable'),
-    icon: Microphone,
-    disabled: !socketDomain.isConnected.value,
-    run: toggleMic,
-  },
-])
-const modelPanelItems = computed<QuickPanelItem[]>(() => {
-  const models = Array.from(new Set(['', settingsStore.state.llm.model, chatOptions.model, ...modelOptions.value].filter((model): model is string => typeof model === 'string')))
-  return models.map((model) => ({
-    id: `model:${model || 'default'}`,
-    label: model || t('chat.model.default'),
-    description: model ? t('chat.model.useSelected') : t('chat.model.followDefault'),
-    icon: MagicStick,
-    current: model === chatOptions.model || (!model && !chatOptions.model),
-    run: () => selectQuickPanelModel(model),
-  }))
-})
-const quickPanelItems = computed(() => {
-  const source = quickPanel.mode === 'mention' ? modelPanelItems.value : slashPanelItems.value
-  const query = quickPanel.query.trim().toLowerCase()
-  if (!query) return source
-  return source.filter((item) => {
-    const label = item.label.toLowerCase()
-    const description = item.description?.toLowerCase() || ''
-    return label.includes(query) || description.includes(query)
-  })
-})
 const showRealtimeRecovery = computed(() => shouldOfferRealtimeRecovery({
   responseMode: chatOptions.response_mode,
   recording: isRecording.value,
@@ -930,83 +765,6 @@ const {
   roleLabel: messageRoleLabel,
   onMatchSelected: (index) => scrollToMessage(index),
 })
-const quickPhraseIcon = (iconKey?: QuickPhraseIconKey) => {
-  if (iconKey === 'camera') return FolderOpened
-  if (iconKey === 'refresh') return RefreshRight
-  if (iconKey === 'voice') return Microphone
-  return MagicStick
-}
-
-const closeQuickPanel = () => {
-  quickPanel.visible = false
-  quickPanel.query = ''
-  quickPanel.selectedIndex = 0
-}
-
-const stripQuickPanelTrigger = () => {
-  inputText.value = inputText.value.replace(/(?:^|\s)[/@][^\s/@]*$/, (match) => match.startsWith(' ') ? ' ' : '')
-}
-
-const openQuickPanel = (mode: QuickPanelMode, query = '') => {
-  quickPanel.mode = mode
-  quickPanel.query = query
-  quickPanel.selectedIndex = 0
-  quickPanel.visible = true
-  if (mode === 'mention') void refreshModelOptions()
-}
-
-const syncQuickPanelFromInput = () => {
-  const match = inputText.value.match(/(?:^|\s)([/@])([^\s/@]*)$/)
-  if (!match) {
-    if (quickPanel.visible) closeQuickPanel()
-    return
-  }
-  const mode: QuickPanelMode = match[1] === '@' ? 'mention' : 'slash'
-  openQuickPanel(mode, match[2] || '')
-}
-
-const applyQuickPanelPhrase = (text: string) => {
-  stripQuickPanelTrigger()
-  applyQuickPhrase(text)
-  closeQuickPanel()
-}
-
-const selectQuickPanelModel = (model: string) => {
-  stripQuickPanelTrigger()
-  chatOptions.model = model
-  closeQuickPanel()
-  ElMessage.success(model ? t('chat.model.selected', { model }) : t('chat.model.reset'))
-}
-
-const runQuickPanelItem = (item: QuickPanelItem) => {
-  if (item.disabled) return
-  stripQuickPanelTrigger()
-  closeQuickPanel()
-  void item.run()
-}
-
-const runSelectedQuickPanelItem = () => {
-  const selected = quickPanelItems.value[quickPanel.selectedIndex]
-  const item = selected && !selected.disabled
-    ? selected
-    : quickPanelItems.value.find((entry) => !entry.disabled)
-  if (!item) return
-  runQuickPanelItem(item)
-}
-
-const moveQuickPanelSelection = (delta: number) => {
-  const items = quickPanelItems.value
-  if (!items.length) return
-  let next = quickPanel.selectedIndex
-  for (let step = 0; step < items.length; step += 1) {
-    next = (next + delta + items.length) % items.length
-    if (!items[next]?.disabled) {
-      quickPanel.selectedIndex = next
-      return
-    }
-  }
-}
-
 const runComposerTool = (tool: ComposerToolDefinition) => {
   if (tool.disabled) return
   closeQuickPanel()
@@ -1015,28 +773,7 @@ const runComposerTool = (tool: ComposerToolDefinition) => {
 
 const handleComposerKeydown = (event: Event | KeyboardEvent) => {
   if (!(event instanceof KeyboardEvent)) return
-  if (quickPanel.visible) {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      moveQuickPanelSelection(1)
-      return
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      moveQuickPanelSelection(-1)
-      return
-    }
-    if (event.key === 'Enter' || event.key === 'Tab') {
-      event.preventDefault()
-      runSelectedQuickPanelItem()
-      return
-    }
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      closeQuickPanel()
-      return
-    }
-  }
+  if (handleQuickPanelKeydown(event)) return
   if (event.key !== 'Enter' || event.shiftKey || isComposing.value) return
   event.preventDefault()
   handleSendComposer()
@@ -1171,18 +908,43 @@ const {
   getSelectionEpoch: () => sessionSelectionEpoch,
   advanceSelectionEpoch: () => ++sessionSelectionEpoch,
   isDisposed: () => panelDisposed,
-  closeQuickPanel,
+  closeQuickPanel: () => closeQuickPanel(),
   showSessionRail,
   toggleSessionRail: () => toggleSessionRail(),
   restoreSessionScroll: (sessionId) => restoreSessionScroll(sessionId),
 })
-
-const applyQuickPhrase = (text: string) => {
-  inputText.value = inputText.value.trim()
-    ? `${inputText.value.trim()}\n${text}`
-    : text
-  nextTick(() => scrollToBottom())
-}
+const {
+  quickPhraseDialogVisible,
+  quickPhraseDraft,
+  quickPhrases,
+  insertQuickPhrase,
+  addQuickPhrase,
+  removeQuickPhrase,
+  resetQuickPhrases,
+  quickPanel,
+  quickPanelTitle,
+  quickPanelEmptyText,
+  quickPanelItems,
+  openQuickPanel,
+  closeQuickPanel,
+  runQuickPanelItem,
+  handleQuickPanelKeydown,
+} = useChatQuickPanel({
+  inputText,
+  isComposing,
+  chatOptions,
+  getDefaultModel: () => settingsStore.state.llm.model,
+  modelOptions,
+  connected: socketDomain.isConnected,
+  isCreatingSession,
+  hasConversationContent,
+  refreshModelOptions,
+  createSession: handleCreateSession,
+  clearConversation: handleClearConversation,
+  triggerFilePicker,
+  toggleMic,
+  scrollToBottom: () => scrollToBottom(),
+})
 
 const toggleSessionRail = () => {
   showSessionRail.value = !showSessionRail.value
@@ -1214,163 +976,6 @@ const toggleWebSearch = () => {
 
 const toggleTtsOutput = (value: string | number | boolean) => {
   chatStore.setTtsEnabled(value === true)
-}
-
-const insertQuickPhrase = (text: string) => {
-  applyQuickPhrase(text)
-  quickPhraseDialogVisible.value = false
-}
-
-const persistQuickPhrases = () => {
-  if (typeof window === 'undefined') return
-  window.localStorage.setItem(QUICK_PHRASES_STORAGE_KEY, JSON.stringify(quickPhrases.value))
-}
-
-const addQuickPhrase = () => {
-  const label = quickPhraseDraft.label.trim()
-  const text = quickPhraseDraft.text.trim()
-  if (!label || !text) return
-  quickPhrases.value.push({
-    id: `phrase_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    label,
-    text,
-    iconKey: 'magic',
-  })
-  quickPhraseDraft.label = ''
-  quickPhraseDraft.text = ''
-}
-
-const removeQuickPhrase = (id: string) => {
-  quickPhrases.value = quickPhrases.value.filter((phrase) => phrase.id !== id)
-}
-
-const resetQuickPhrases = () => {
-  quickPhrases.value = defaultQuickPhrases.value.map((item) => ({ ...item }))
-}
-
-const openExpandedComposer = () => {
-  expandedComposerText.value = inputText.value
-  expandedComposerVisible.value = true
-}
-
-const applyExpandedComposer = () => {
-  inputText.value = expandedComposerText.value
-  expandedComposerVisible.value = false
-}
-
-const sendExpandedComposer = () => {
-  inputText.value = expandedComposerText.value
-  expandedComposerVisible.value = false
-  handleSendComposer()
-}
-
-const handleSendComposer = () => {
-  if (chatState.isGenerating || attachmentReads.value > 0) return
-  if (attachments.value.some((attachment) => attachment.kind !== 'text')) {
-    ElMessage.warning(t('chat.attachment.supported'))
-    return
-  }
-  const text = buildComposerMessage().trim()
-  if (!text) return
-  const sessionId = sessionStore.activeSessionId
-  const workspaceId = chatState.currentWorkspaceId
-  const sentDraft = inputText.value
-  const sentAttachments = attachments.value.map((attachment) => ({ ...attachment }))
-  const restoreFailedDraft = () => {
-    const active = !panelDisposed && sessionStore.activeSessionId === sessionId && chatState.currentWorkspaceId === workspaceId
-    const currentDraft = active ? inputText.value : sessionDrafts.getDraft(sessionId, workspaceId)
-    const restoredDraft = currentDraft === sentDraft ? currentDraft : [sentDraft, currentDraft].filter(Boolean).join('\n\n')
-    const currentAttachments = active ? attachments.value : sessionViewState.getAttachments(sessionId)
-    const restoredAttachments = [...new Map([...sentAttachments, ...currentAttachments].map((attachment) => [attachment.id, attachment])).values()]
-    sessionDrafts.setDraft(sessionId, restoredDraft, workspaceId)
-    sessionViewState.setAttachments(sessionId, restoredAttachments)
-    if (active) {
-      inputText.value = restoredDraft
-      attachments.value = restoredAttachments
-    }
-    sessionDrafts.flushDrafts()
-  }
-  if (chatStore.sendChat(text, { chatOptions, onFailure: restoreFailedDraft })) {
-    sessionDrafts.clearDraft(sessionId, workspaceId)
-    sessionViewState.setAttachments(sessionStore.activeSessionId, [])
-    inputText.value = ''
-    attachments.value = []
-    void scrollToBottom()
-  }
-}
-
-
-const refreshModelOptions = async (force = false) => {
-  if (modelsLoading.value) return
-  const providerKey = modelDiscoveryKey.value
-  if (!force && modelOptionsProviderKey.value === providerKey && modelOptions.value.length) {
-    modelOptions.value = Array.from(new Set([
-      ...modelOptions.value,
-      settingsStore.state.llm.model,
-      chatOptions.model,
-    ].filter(Boolean)))
-    return
-  }
-  const requestRevision = ++modelOptionsRequestRevision
-  modelsLoading.value = true
-  let loaded = false
-  try {
-    const baseUrl = settingsStore.state.llm.base_url.trim()
-    const isLocalProvider = /^https?:\/\/(localhost|127\.0\.0\.1)(?::\d+)?(?:\/|$)/i.test(baseUrl)
-    // Do not probe a remote provider until credentials exist. This keeps first-run
-    // startup local and avoids a needless upstream timeout in the chat surface.
-    if (!baseUrl || (!settingsStore.state.llm.api_key.trim() && !isLocalProvider)) {
-      modelOptions.value = [settingsStore.state.llm.model, chatOptions.model].filter((item): item is string => Boolean(item))
-      loaded = true
-      return
-    }
-    const result = await settingsClient.listLlmModels({
-      base_url: settingsStore.state.llm.base_url,
-      api_key: settingsStore.state.llm.api_key,
-      timeout: settingsStore.state.llm.timeout,
-    })
-    if (requestRevision !== modelOptionsRequestRevision || providerKey !== modelDiscoveryKey.value) return
-    const merged = new Set([settingsStore.state.llm.model, chatOptions.model, ...(result.models || [])].filter(Boolean) as string[])
-    modelOptions.value = Array.from(merged)
-    loaded = true
-  } catch (error) {
-    if (requestRevision !== modelOptionsRequestRevision || providerKey !== modelDiscoveryKey.value) return
-    console.warn('[ChatPanel] failed to load LLM models:', error)
-    modelOptions.value = [settingsStore.state.llm.model, chatOptions.model].filter((item): item is string => Boolean(item))
-  } finally {
-    if (requestRevision === modelOptionsRequestRevision) {
-      if (loaded) modelOptionsProviderKey.value = providerKey
-      modelsLoading.value = false
-    }
-  }
-}
-
-const beginHoldToTalk = async () => {
-  if (voiceMode.value !== 'hold' || isHoldActive.value || holdStartPending.value) return
-  isHoldActive.value = true
-  holdStartPending.value = true
-  try {
-    await startMic()
-  } finally {
-    holdStartPending.value = false
-  }
-}
-
-const endHoldToTalk = () => {
-  if (!isHoldActive.value) return
-  isHoldActive.value = false
-  stopMic()
-}
-
-const handleHoldPointerDown = (event: PointerEvent) => {
-  if (event.pointerType === 'mouse' && event.button !== 0) return
-  ;(event.currentTarget as HTMLElement | null)?.setPointerCapture?.(event.pointerId)
-  void beginHoldToTalk()
-}
-
-const handleHoldPointerUp = (event: PointerEvent) => {
-  ;(event.currentTarget as HTMLElement | null)?.releasePointerCapture?.(event.pointerId)
-  endHoldToTalk()
 }
 
 const checkScrollPosition = () => {
@@ -1410,13 +1015,11 @@ watch(
     if (!showScrollBtn.value) void scrollToBottom()
   },
 )
-watch(quickPhrases, persistQuickPhrases, { deep: true })
 watch(() => [sessionStore.activeSessionId, workspaceStore.activeWorkspaceId] as const, ([sessionId], previous) => {
   const previousSessionId = previous?.[0]
   sessionSelectionEpoch += 1
   cancelAttachmentReads()
-  expandedComposerVisible.value = false
-  expandedComposerText.value = ''
+  resetExpandedComposer()
   cancelMessageEdit()
   if (previousSessionId) {
     sessionViewState.setAttachments(previousSessionId, attachments.value)
@@ -1427,42 +1030,12 @@ watch(() => [sessionStore.activeSessionId, workspaceStore.activeWorkspaceId] as 
   attachments.value = sessionViewState.getAttachments(sessionId)
   restoreSessionScroll(sessionId)
 }, { immediate: true, flush: 'sync' })
-watch(inputText, () => {
-  if (isComposing.value) return
-  syncQuickPanelFromInput()
-})
-watch(quickPanelItems, (items) => {
-  if (!items.length) {
-    quickPanel.selectedIndex = 0
-    return
-  }
-  if (quickPanel.selectedIndex >= items.length) {
-    quickPanel.selectedIndex = Math.max(0, items.length - 1)
-  }
-})
-watch(voiceMode, (mode) => {
-  if (mode === 'tap' && isHoldActive.value) {
-    endHoldToTalk()
-  }
-})
-
-const handleBrowserInputAction = (event: Event): void => {
-  const action = (event as CustomEvent<{ action?: string }>).detail?.action
-  if (action === 'startVoice') void startMic()
-  if (action === 'stopVoice') stopMic()
-}
-
 onMounted(() => {
   window.addEventListener('click', closeContextMenu)
   window.addEventListener('click', closeQuickPanel)
   window.addEventListener('keydown', handleGlobalKeydown)
-  window.addEventListener('yuizaki:input-action', handleBrowserInputAction)
   scrollToBottom()
   void settingsStore.fetchSettings().then(() => refreshModelOptions())
-  const warmupTts = () => {
-    void settingsClient.warmupTts().catch(() => undefined)
-  }
-  warmupTimer = window.setTimeout(warmupTts, 4000)
 })
 onUnmounted(() => {
   panelDisposed = true
@@ -1472,13 +1045,8 @@ onUnmounted(() => {
   window.removeEventListener('click', closeContextMenu)
   window.removeEventListener('click', closeQuickPanel)
   window.removeEventListener('keydown', handleGlobalKeydown)
-  window.removeEventListener('yuizaki:input-action', handleBrowserInputAction)
   endHoldToTalk()
   sessionDrafts.flushDrafts()
-  if (warmupTimer !== null) {
-    window.clearTimeout(warmupTimer)
-    warmupTimer = null
-  }
 })
 </script>
 
