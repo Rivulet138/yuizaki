@@ -1,0 +1,490 @@
+import { SETTINGS_SECRET_MASK } from '../../provider-credential-store'
+import type { HttpRouteHandler } from '../types'
+import { parseRequestBody, sendJson } from '../utils'
+import { resolvePythonApiOrigin } from '../python-origin'
+import { resolvePythonProxyRequestTimeout } from '../python-proxy-timeout'
+
+const PYTHON_PING_MAX_ATTEMPTS = 3
+
+export const proxyPythonJsonRequest = async (
+  target: string,
+  init: RequestInit,
+  pathname: string,
+  timeoutMs: number = resolvePythonProxyRequestTimeout(pathname),
+): Promise<{ ok: boolean; status: number; text: string }> => {
+  const attempts = pathname === '/api/ping' ? PYTHON_PING_MAX_ATTEMPTS : 1
+  const attemptTimeout = timeoutMs
+  let lastError: unknown
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), attemptTimeout)
+    try {
+      const response = await fetch(target, { ...init, signal: controller.signal })
+      return { ok: response.ok, status: response.status, text: await response.text() }
+    } catch (error) {
+      lastError = error
+      if (attempt + 1 < attempts) await new Promise((resolve) => setTimeout(resolve, 150))
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError))
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+
+export const restoreVaultedLlmCredential = (
+  body: unknown,
+  credentials: Record<string, string>,
+): unknown => {
+  if (!isRecord(body) || !isRecord(body['llm'])) return body
+  const llm = body['llm']
+  const apiKey = llm['api_key']
+  if (typeof apiKey !== 'string' || (apiKey.trim() && apiKey !== SETTINGS_SECRET_MASK)) return body
+  const provider = typeof llm['provider'] === 'string' ? llm['provider'].trim().toLowerCase() : ''
+  const baseUrl = typeof llm['base_url'] === 'string' ? llm['base_url'].trim() : ''
+  if (provider === 'ollama' || provider === 'lmstudio') return body
+  try {
+    const endpoint = new URL(baseUrl)
+    if (endpoint.protocol !== 'http:' && endpoint.protocol !== 'https:') return body
+    if (['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) return body
+  } catch {
+    return body
+  }
+  const profileId = typeof llm['profile_id'] === 'string' ? llm['profile_id'] : ''
+  const vaultedKey = profileId ? credentials[`llm.profiles.${profileId}.api_key`] : credentials['llm.api_key']
+  if (!vaultedKey) return body
+  return { ...body, llm: { ...llm, api_key: vaultedKey } }
+}
+
+export const buildProxyHeaders = (ctx: Parameters<HttpRouteHandler>[4], bodyIncluded: boolean, traceId: string | null) => {
+  const headers: { Connection: string; 'Content-Type'?: string; 'x-trace-id'?: string; 'x-yuizaki-backend-token'?: string } = {
+    Connection: 'close',
+  }
+  if (ctx.backendApiToken) {
+    headers['x-yuizaki-backend-token'] = ctx.backendApiToken
+  }
+  if (bodyIncluded) {
+    headers['Content-Type'] = 'application/json'
+  }
+  if (traceId) {
+    headers['x-trace-id'] = traceId
+  }
+  return headers
+}
+
+const proxyPythonJson = async (
+  req: Parameters<HttpRouteHandler>[0],
+  res: Parameters<HttpRouteHandler>[1],
+  method: string,
+  url: URL,
+  ctx: Parameters<HttpRouteHandler>[4],
+  bodyOverride?: unknown,
+  onSuccess?: (body: unknown) => void | Promise<void>,
+) => {
+  let body = bodyOverride !== undefined
+    ? bodyOverride
+    : method === 'GET' || method === 'DELETE'
+      ? undefined
+      : await parseRequestBody<unknown>(req)
+  if (method === 'PATCH' && url.pathname === '/api/settings/') {
+    body = restoreVaultedLlmCredential(body, ctx.providerCredentialStore.getAll())
+  }
+  const init: RequestInit = {
+    method,
+    headers: buildProxyHeaders(ctx, body !== undefined, String(req.headers['x-trace-id'] || '').trim() || null),
+  }
+  if (body !== undefined) {
+    init.body = JSON.stringify(body)
+  }
+  let response: { ok: boolean; status: number; text: string }
+  try {
+    response = await proxyPythonJsonRequest(
+      `${resolvePythonApiOrigin()}${url.pathname}${url.search}`,
+      init,
+      url.pathname,
+      resolvePythonProxyRequestTimeout(url.pathname, body),
+    )
+  } catch (error) {
+    const aborted = error instanceof Error && error.name === 'AbortError'
+    sendJson(res, aborted ? 504 : 502, {
+      error: aborted ? 'Python backend request timed out' : 'Python backend request failed',
+      path: url.pathname,
+      detail: error instanceof Error ? error.message : String(error),
+    })
+    return
+  }
+
+  const text = response.text
+  let payload: unknown = {}
+  if (text) {
+    try {
+      payload = JSON.parse(text)
+    } catch {
+      payload = { raw: text }
+    }
+  }
+  if (response.ok) {
+    try {
+      await onSuccess?.(body)
+      if (method === 'PATCH' && url.pathname === '/api/settings/' && body !== undefined) {
+        const changed = await ctx.providerCredentialStore.captureSettingsPayload(body)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      } else if (method === 'POST' && url.pathname.startsWith('/api/settings/') && body !== undefined) {
+        const fieldPath = decodeURIComponent(url.pathname.slice('/api/settings/'.length))
+        const changed = await ctx.providerCredentialStore.captureSettingValue(fieldPath, body)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      } else if (method === 'DELETE' && url.pathname.startsWith('/api/settings/')) {
+        const fieldPath = decodeURIComponent(url.pathname.slice('/api/settings/'.length))
+        const changed = await ctx.providerCredentialStore.delete(fieldPath)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      }
+    } catch {
+      sendJson(res, 500, { error: 'Credential persistence failed after backend accepted the request' })
+      return
+    }
+  }
+  sendJson(res, response.status, payload)
+}
+
+const sendProxyBlob = async (
+  req: Parameters<HttpRouteHandler>[0],
+  res: Parameters<HttpRouteHandler>[1],
+  method: string,
+  url: URL,
+  ctx: Parameters<HttpRouteHandler>[4],
+) => {
+  const body = method === 'GET' || method === 'DELETE' ? undefined : await parseRequestBody<unknown>(req)
+  const abortController = new AbortController()
+  const timeout = setTimeout(() => abortController.abort(), resolvePythonProxyRequestTimeout(url.pathname, body))
+  const init: RequestInit = {
+    method,
+    headers: buildProxyHeaders(ctx, body !== undefined, String(req.headers['x-trace-id'] || '').trim() || null),
+    signal: abortController.signal,
+  }
+  if (body !== undefined) {
+    init.body = JSON.stringify(body)
+  }
+
+  let response: Response
+  try {
+    response = await fetch(`${resolvePythonApiOrigin()}${url.pathname}${url.search}`, init)
+  } catch (error) {
+    const aborted = abortController.signal.aborted
+    sendJson(res, aborted ? 504 : 502, {
+      error: aborted ? 'Python backend request timed out' : 'Python backend request failed',
+      path: url.pathname,
+      detail: error instanceof Error ? error.message : String(error),
+    })
+    return
+  } finally {
+    clearTimeout(timeout)
+  }
+
+  const allowHeaders = res.getHeader('Access-Control-Allow-Headers')
+  const allowMethods = res.getHeader('Access-Control-Allow-Methods')
+  const allowOrigin = res.getHeader('Access-Control-Allow-Origin')
+  const vary = res.getHeader('Vary')
+  const contentType = response.headers.get('Content-Type') || 'application/octet-stream'
+  const contentDisposition = response.headers.get('Content-Disposition')
+  const cacheControl = response.headers.get('Cache-Control')
+  const headers: Record<string, string> = {
+    ...(allowHeaders ? { 'Access-Control-Allow-Headers': String(allowHeaders) } : {}),
+    ...(allowMethods ? { 'Access-Control-Allow-Methods': String(allowMethods) } : {}),
+    ...(allowOrigin ? { 'Access-Control-Allow-Origin': String(allowOrigin) } : {}),
+    ...(vary ? { Vary: String(vary) } : {}),
+    'Content-Type': contentType,
+    ...(contentDisposition ? { 'Content-Disposition': contentDisposition } : {}),
+    ...(cacheControl ? { 'Cache-Control': cacheControl } : {}),
+  }
+  res.writeHead(response.status, headers)
+  res.end(Buffer.from(await response.arrayBuffer()))
+}
+
+const PYTHON_JSON_PROXY_PATHS = new Set([
+  '/api/ping',
+  '/api/system/ui-capabilities',
+  '/api/system/route-manifest',
+  '/api/perception/active-application',
+  '/api/readiness',
+  '/health',
+  '/memory/docs',
+  '/memory/overview',
+  '/memory/query',
+  '/memory/candidates',
+  '/memory/index/status',
+  '/memory/index/rebuild',
+  '/memory/operations',
+  '/memory/export',
+  '/memory/import',
+  '/memory/memory/add',
+  '/memory/rag/query',
+  '/memory/maintenance/preview',
+  '/memory/maintenance/apply',
+  '/api/memory/pipeline/query',
+  '/api/agent/recovery/resume',
+  '/api/companions',
+  '/api/chat/translate',
+  '/api/i18n/locales',
+  '/api/i18n/messages',
+  '/api/summary',
+  '/api/summary/audit',
+  '/api/summary/report/json',
+  '/system/status',
+  '/api/database/stats',
+  '/api/statistics',
+  '/api/statistics/update',
+  '/v1/models',
+  '/api/settings',
+  '/api/settings/',
+  '/api/summary/alerts/ack',
+  '/api/summary/alerts/snooze',
+  '/api/summary/alerts/clear',
+  '/api/system/permissions',
+  '/api/system/capabilities',
+  '/api/system/providers',
+  '/api/system/voice-diagnostics',
+  '/api/system/voice-diagnostics/run',
+  '/api/system/voice-diagnostics/comfort',
+  '/api/system/voice-diagnostics/comfort-signal',
+  '/api/system/voice-diagnostics/sample',
+  '/api/system/connectors',
+  '/api/system/stream',
+  '/api/system/platforms',
+  '/api/system/orchestration',
+  '/api/system/schedules',
+  '/api/system/mcp',
+  '/api/system/agent-trace',
+  '/api/system/experience-metrics',
+  '/api/system/product-metrics/consent',
+  '/api/system/agent-plugins',
+  '/api/system/heartbeat',
+  '/api/system/companion-runtime',
+  '/api/system/storage',
+  '/api/system/storage/cleanup',
+  '/api/system/active-workspace',
+  '/api/workspaces',
+  '/api/sessions',
+  '/api/session-branches',
+])
+
+/** Validate the backend route contract without widening the control-server proxy surface. */
+export const validatePythonRouteManifest = (payload: unknown): { ok: boolean; missing: string[] } => {
+  if (!isRecord(payload) || payload['schema_version'] !== 1 || !Array.isArray(payload['routes'])) {
+    return { ok: false, missing: ['<invalid-manifest>'] }
+  }
+  const advertised = new Set<string>()
+  for (const route of payload['routes']) {
+    if (!isRecord(route) || typeof route['path'] !== 'string' || !Array.isArray(route['methods'])) continue
+    for (const method of route['methods']) {
+      if (typeof method === 'string') advertised.add(`${method.toUpperCase()} ${route['path']}`)
+    }
+  }
+  const required = [
+    'GET /api/ping',
+    'GET /api/system/route-manifest',
+    'GET /memory/candidates',
+  ]
+  return { ok: required.every((entry) => advertised.has(entry)), missing: required.filter((entry) => !advertised.has(entry)) }
+}
+
+/**
+ * Keep this allowlist aligned with python/route_manifest.py. Dynamic routes
+ * are deliberately narrow so a malformed path cannot widen the proxy.
+ */
+export const isPythonJsonProxyPath = (pathname: string): boolean =>
+  PYTHON_JSON_PROXY_PATHS.has(pathname) ||
+  pathname.startsWith('/memory/docs/') ||
+  pathname.startsWith('/api/companions/') ||
+  pathname.startsWith('/api/history/') ||
+  pathname.startsWith('/api/i18n/') ||
+  pathname.startsWith('/api/summary/') ||
+  pathname.startsWith('/api/settings/') ||
+  pathname.startsWith('/api/memory/') ||
+  pathname.startsWith('/api/system/permissions/') ||
+  pathname.startsWith('/api/system/schedules/') ||
+  pathname.startsWith('/api/system/mcp/') ||
+  pathname.startsWith('/api/system/agent-plugins/') ||
+  pathname.startsWith('/api/system/connectors/') ||
+  pathname.startsWith('/api/system/stream/') ||
+  /^\/memory\/index\/rebuild\/[^/]+$/.test(pathname) ||
+  /^\/memory\/index\/rebuild\/[^/]+\/(cancel|retry)$/.test(pathname) ||
+  /^\/api\/messages\/[^/]+$/.test(pathname) ||
+  /^\/api\/sessions\/[^/]+$/.test(pathname) ||
+  /^\/api\/sessions\/[^/]+\/messages$/.test(pathname) ||
+  /^\/api\/workspaces\/[^/]+$/.test(pathname) ||
+  /^\/api\/workspaces\/[^/]+\/sessions$/.test(pathname) ||
+  /^\/api\/workspaces\/[^/]+\/effective-preset$/.test(pathname)
+
+export const isPythonBlobProxyPath = (pathname: string): boolean =>
+  pathname === '/api/summary/report/csv' ||
+  pathname === '/api/export/json' ||
+  pathname === '/api/export/csv'
+
+export const isProactivePythonProxyRoute = (method: string, pathname: string): boolean =>
+  (method === 'GET' && pathname === '/api/system/proactive/settings')
+  || (method === 'PATCH' && pathname === '/api/system/proactive/settings')
+  || (method === 'POST' && pathname === '/api/system/proactive/feedback')
+  || (method === 'GET' && pathname === '/api/system/proactive/feedback-summary')
+  || (method === 'POST' && /^\/api\/system\/companion-runtime\/opportunities\/outcome\/[^/]+$/.test(pathname))
+  || (method === 'POST' && /^\/api\/system\/heartbeat\/goals\/[^/]+\/cancel$/.test(pathname))
+  || (method === 'GET' && pathname === '/api/system/activity-frames')
+  || (method === 'POST' && pathname === '/api/system/activity-frames/rebuild')
+  || (method === 'DELETE' && /^\/api\/system\/activity-frames\/(?!rebuild$)[^/]+$/.test(pathname))
+
+export const handleSystemTwitchConfigRoutes: HttpRouteHandler = async (_req, res, method, url, ctx) => {
+  if (method === 'GET' && url.pathname === '/api/system/stream/twitch/config') {
+    sendJson(res, 200, {
+      ok: true,
+      schemaVersion: 'yuizaki.twitch-credentials.v1',
+      ...await ctx.providerCredentialStore.getTwitchCredentialStatus(),
+    })
+    return true
+  }
+
+  if (method === 'PUT' && url.pathname === '/api/system/stream/twitch/config') {
+    const body = await parseRequestBody<Record<string, unknown>>(_req)
+    if (!isRecord(body)) {
+      sendJson(res, 400, { ok: false, error: 'payload_must_be_object' })
+      return true
+    }
+    const credentialFields = [
+      'clientId', 'eventsubSecret', 'eventsubToken', 'chatToken',
+      'broadcasterId', 'senderId', 'moderatorId', 'channel', 'username',
+      'eventsubCallbackUrl', 'subscriptionProvider',
+    ]
+    const touchesCredential = credentialFields.some((field) =>
+      typeof body[field] === 'string'
+      || body[`clear${field.charAt(0).toUpperCase()}${field.slice(1)}`] === true,
+    )
+    if (touchesCredential && !(await ctx.providerCredentialStore.isSecureStorageAvailable())) {
+      sendJson(res, 503, { ok: false, error: 'secure_credential_storage_unavailable' })
+      return true
+    }
+    await proxyPythonJson(
+      _req,
+      res,
+      method,
+      url,
+      ctx,
+      body,
+      async () => {
+        const changed = await ctx.providerCredentialStore.captureTwitchCredentials(body)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      },
+    )
+    return true
+  }
+
+  return false
+}
+
+export const handleSystemBackendTokenRoutes: HttpRouteHandler = async (_req, res, method, url, ctx) => {
+  if (method === 'GET' && url.pathname === '/api/system/backend-token') {
+    sendJson(res, 200, ctx.backendApiTokenStore.getBackendApiTokenStatus())
+    return true
+  }
+
+  if (method === 'POST' && url.pathname === '/api/system/backend-token') {
+    const body = await parseRequestBody<{ token?: string }>(_req)
+    try {
+      sendJson(res, 200, ctx.backendApiTokenStore.setBackendApiToken(String(body.token || '')))
+    } catch (error) {
+      sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : 'Invalid backend API token' })
+    }
+    return true
+  }
+
+  if (method === 'DELETE' && url.pathname === '/api/system/backend-token') {
+    sendJson(res, 200, ctx.backendApiTokenStore.resetBackendApiToken())
+    return true
+  }
+
+  return false
+}
+
+export const handleSystemConnectorConfigRoute: HttpRouteHandler = async (_req, res, method, url, ctx) => {
+  const connectorConfigMatch = /^\/api\/system\/connectors\/(telegram|discord|qq|wechat)\/config$/.exec(url.pathname)
+  if (method === 'PUT' && connectorConfigMatch) {
+    const connectorId = connectorConfigMatch[1] ?? ''
+    const body = await parseRequestBody<Record<string, unknown>>(_req)
+    if (!isRecord(body)) {
+      sendJson(res, 400, { ok: false, error: 'payload_must_be_object' })
+      return true
+    }
+    const secretFields = ['botToken', 'webhookSecret', 'publicKey', 'bridgeToken']
+    const touchesSecret = secretFields.some((field) =>
+      typeof body[field] === 'string'
+      || body[`clear${field.charAt(0).toUpperCase()}${field.slice(1)}`] === true,
+    )
+    if (touchesSecret && !(await ctx.providerCredentialStore.isSecureStorageAvailable())) {
+      sendJson(res, 503, { ok: false, error: 'secure_credential_storage_unavailable' })
+      return true
+    }
+    await proxyPythonJson(
+      _req,
+      res,
+      method,
+      url,
+      ctx,
+      body,
+      async (payload) => {
+        const changed = await ctx.providerCredentialStore.captureConnectorCredentials(connectorId, payload)
+        if (changed) {
+          ctx.updatePythonProviderEnvironment?.(ctx.providerCredentialStore.getPythonEnvironment())
+        }
+      },
+    )
+    return true
+  }
+
+  return false
+}
+
+export const handleSystemPythonProxyRoutes: HttpRouteHandler = async (_req, res, method, url, ctx) => {
+  if (method === 'POST' && /^\/api\/summary\/[^/]+\/rewrite$/.test(url.pathname)) {
+    await proxyPythonJson(_req, res, method, url, ctx)
+    return true
+  }
+
+  // Dispatch blobs before JSON: export/report routes must preserve the
+  // backend's content type and disposition instead of JSON parsing bytes.
+  if (isPythonBlobProxyPath(url.pathname)) {
+    await sendProxyBlob(_req, res, method, url, ctx)
+    return true
+  }
+
+  // Proactive routes are method-aware because they share path prefixes with
+  // ordinary JSON routes. The path allowlist remains explicit to prevent a
+  // malformed dynamic URL from turning the control server into an open proxy.
+  if (isProactivePythonProxyRoute(method, url.pathname) || isPythonJsonProxyPath(url.pathname)) {
+    await proxyPythonJson(
+      _req,
+      res,
+      method,
+      url,
+      ctx,
+      undefined,
+      url.pathname === '/api/system/route-manifest'
+        ? (payload) => {
+            const validation = validatePythonRouteManifest(payload)
+            if (!validation.ok) {
+              console.warn('[proxy-contract] Python route manifest is missing required routes', validation.missing)
+            }
+          }
+        : undefined,
+    )
+    return true
+  }
+
+  return false
+}
