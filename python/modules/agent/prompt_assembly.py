@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
 from dataclasses import dataclass
@@ -11,6 +10,14 @@ from ..llm.context_window import message_content_to_text
 from ..pet_control import build_pet_control_prompt
 from ..system.relationship_policy import summarize_relationship_events
 from .interpret import InterpretResult
+from .world_book_prompt import (
+    build_world_book_prompt,
+    bounded_keys as _world_book_bounded_keys,
+    entry_key_matches as _world_book_entry_key_matches,
+    entry_matches as _world_book_entry_matches,
+    entry_probability_allows as _world_book_entry_probability_allows,
+    safe_world_book_regex as _world_book_safe_regex,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -265,79 +272,26 @@ _UNSAFE_NESTED_QUANTIFIER = re.compile(
 
 
 def _safe_world_book_regex(pattern: str) -> bool:
-    """Bound user-supplied regexes so one world-book entry cannot stall a turn.
-
-    Groups and alternation are legitimate world-book syntax. They are only
-    allowed while the bounded ``regex`` engine is available, because that
-    engine enforces a hard match timeout. Without it, the stdlib ``re`` module
-    cannot bound a pathological pattern, so the conservative form is kept.
-    """
-    if len(pattern) > _MAX_WORLD_BOOK_REGEX_LENGTH:
-        return False
-    if re.search(r"\\[1-9]", pattern):
-        return False
-    if _UNSAFE_NESTED_QUANTIFIER.search(pattern) is not None:
-        return False
-    if _safe_regex_engine is None:
-        # Without a bounded engine the stdlib backtracker cannot be given a
-        # deadline, so regex keys are refused outright instead of risking a
-        # multi-minute hang. Literal keys keep working.
-        return False
-    return True
+    return _world_book_safe_regex(pattern, safe_regex_engine=_safe_regex_engine)
 
 
 def _entry_key_matches(haystack: str, key: str, *, case_sensitive: bool, whole_words: bool) -> bool:
-    needle = key.strip()
-    if not needle:
-        return False
-    regex_match = re.fullmatch(r"/(.*)/([A-Za-z]*)", needle, re.DOTALL)
-    if regex_match:
-        pattern, flag_text = regex_match.groups()
-        if not _safe_world_book_regex(pattern):
-            return False
-        flags = 0
-        if "i" in flag_text or not case_sensitive:
-            flags |= re.IGNORECASE
-        if "m" in flag_text:
-            flags |= re.MULTILINE
-        if "s" in flag_text:
-            flags |= re.DOTALL
-        bounded_haystack = haystack[:_MAX_WORLD_BOOK_REGEX_HAYSTACK]
-        if _safe_regex_engine is None:
-            return False
-        try:
-            return _safe_regex_engine.search(
-                pattern,
-                bounded_haystack,
-                flags,
-                timeout=_WORLD_BOOK_REGEX_TIMEOUT_SECONDS,
-            ) is not None
-        except TimeoutError:
-            return False
-        except _safe_regex_engine.error:
-            return False
-        except (TypeError, ValueError):
-            # Fail closed: never fall back to the unbounded stdlib engine.
-            logger.warning("World-book regex engine rejected a bounded search; entry skipped")
-            return False
-    text = haystack if case_sensitive else haystack.lower()
-    needle = needle if case_sensitive else needle.lower()
-    if not whole_words:
-        return needle in text
-    pattern = rf"(?<![A-Za-z0-9_]){re.escape(needle)}(?![A-Za-z0-9_])"
-    return re.search(pattern, text) is not None
+    return _world_book_entry_key_matches(
+        haystack,
+        key,
+        case_sensitive=case_sensitive,
+        whole_words=whole_words,
+        safe_regex_engine=_safe_regex_engine,
+        logger=logger,
+    )
 
 
 def _entry_probability_allows(entry: dict[str, Any], haystack: str) -> bool:
-    probability = _as_float(entry.get("probability"), 100.0, 0.0, 100.0)
-    if probability >= 100:
-        return True
-    if probability <= 0:
-        return False
-    seed = f"{entry.get('title') or ''}\n{entry.get('content') or ''}\n{haystack}".encode("utf-8", "ignore")
-    digest = hashlib.sha256(seed).digest()
-    roll = int.from_bytes(digest[:4], "big") / 0xFFFFFFFF * 100
-    return roll <= probability
+    return _world_book_entry_probability_allows(
+        entry,
+        haystack,
+        as_float=_as_float,
+    )
 
 
 _MAX_WORLD_BOOK_ENTRIES = 200
@@ -345,100 +299,39 @@ _MAX_WORLD_BOOK_KEYS_PER_ENTRY = 32
 
 
 def _bounded_world_book_keys(entry: dict[str, Any], field: str) -> list[str]:
-    keys = [str(item).strip() for item in _as_list(entry.get(field)) if str(item).strip()]
-    if len(keys) > _MAX_WORLD_BOOK_KEYS_PER_ENTRY:
-        logger.warning(
-            "World-book entry '%s' declares %d %s keys; only the first %d are scanned",
-            entry.get("title") or entry.get("id") or "?",
-            len(keys),
-            field,
-            _MAX_WORLD_BOOK_KEYS_PER_ENTRY,
-        )
-        return keys[:_MAX_WORLD_BOOK_KEYS_PER_ENTRY]
-    return keys
+    return _world_book_bounded_keys(
+        entry,
+        field,
+        as_list=_as_list,
+        max_keys=_MAX_WORLD_BOOK_KEYS_PER_ENTRY,
+        logger=logger,
+    )
 
 
 def _world_entry_matches(entry: dict[str, Any], haystack: str) -> bool:
-    if entry.get("constant") is True:
-        return _entry_probability_allows(entry, haystack)
-    case_sensitive = entry.get("caseSensitive") is True
-    whole_words = entry.get("matchWholeWords") is True
-    keys = _bounded_world_book_keys(entry, "keys")
-    if not keys:
-        return _entry_probability_allows(entry, haystack)
-    primary_match = any(_entry_key_matches(haystack, key, case_sensitive=case_sensitive, whole_words=whole_words) for key in keys)
-    if not primary_match:
-        return False
-    secondary_keys = _bounded_world_book_keys(entry, "secondaryKeys")
-    if entry.get("selective") is True and secondary_keys:
-        secondary_match = any(_entry_key_matches(haystack, key, case_sensitive=case_sensitive, whole_words=whole_words) for key in secondary_keys)
-        if not secondary_match:
-            return False
-    return _entry_probability_allows(entry, haystack)
+    return _world_book_entry_matches(
+        entry,
+        haystack,
+        entry_key_matches=_entry_key_matches,
+        entry_probability_allows=_entry_probability_allows,
+        bounded_keys=_bounded_world_book_keys,
+    )
 
 
 def _world_book_prompt(profile: PromptProfile | None, messages: list[dict[str, Any]]) -> str:
-    world_book = _as_dict(_as_dict(profile).get("worldBook"))
-    if world_book.get("enabled") is not True:
-        return ""
-
-    scan_depth = _as_int(world_book.get("scanDepth"), 8, 1, 32)
-    max_entries = _as_int(world_book.get("maxEntries"), 8, 1, 64)
-    budget_tokens = _as_int(world_book.get("budgetTokens"), 1200, 128, 32000)
-    recent_text = "\n".join(message_content_to_text(message.get("content")) for message in messages[-scan_depth:])
-    entries: list[dict[str, Any]] = []
-    scanned_entries = 0
-    for raw_entry in _as_list(world_book.get("entries")):
-        if scanned_entries >= _MAX_WORLD_BOOK_ENTRIES:
-            logger.warning(
-                "World book declares more than %d entries; the remainder is ignored",
-                _MAX_WORLD_BOOK_ENTRIES,
-            )
-            break
-        entry = _as_dict(raw_entry)
-        content = _clean_text(entry.get("content"))
-        if entry.get("enabled") is False or not content:
-            continue
-        scanned_entries += 1
-        if _world_entry_matches(entry, recent_text):
-            entries.append(entry)
-
-    if not entries:
-        return ""
-
-    def _priority(entry: dict[str, Any]) -> tuple[int, int, str]:
-        try:
-            priority = int(entry.get("priority") or 0)
-        except (TypeError, ValueError):
-            priority = 0
-        try:
-            insertion_order = int(entry.get("insertionOrder") or 0)
-        except (TypeError, ValueError):
-            insertion_order = 0
-        return (insertion_order, -priority, str(entry.get("title") or ""))
-
-    lines: list[str] = []
-    budget_chars = max(512, budget_tokens * 4)
-    used_chars = 0
-    for entry in sorted(entries, key=_priority)[:max_entries]:
-        title = _clean_text(entry.get("title"), 160) or "未命名条目"
-        content = _clean_text(entry.get("content"))
-        block = f"[{title}]\n{content}"
-        next_size = len(block) + (2 if lines else 0)
-        if lines and used_chars + next_size > budget_chars:
-            continue
-        if not lines and next_size > budget_chars:
-            block = block[:budget_chars].rstrip()
-            next_size = len(block)
-        lines.append(block)
-        used_chars += next_size
-
-    return _context_data_block(
-        "world_book",
-        "\n\n".join(lines),
-        guidance="把条目视为可能过期的背景设定；与本轮事实冲突时以当前用户和工具证据为准。",
+    return build_world_book_prompt(
+        profile,
+        messages,
+        as_dict=_as_dict,
+        as_list=_as_list,
+        as_int=_as_int,
+        clean_text=_clean_text,
+        message_to_text=message_content_to_text,
+        entry_matches=_world_entry_matches,
+        context_data_block=_context_data_block,
+        max_entries=_MAX_WORLD_BOOK_ENTRIES,
+        logger=logger,
     )
-
 
 def build_prompt_assembly(
     *,
