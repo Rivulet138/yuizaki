@@ -173,5 +173,3 @@ class ToolExecutor(ToolExecutionFlowMixin):
             is_cancelled=self._cancelled,
             logger=logger,
         )
-
-
