@@ -12,7 +12,7 @@ from modules.agent.response_profile import (
     resolve_thinking_mode,
 )
 from modules.system.memory_write_pipeline import build_user_signal_event
-from modules.tts.synthesizer import StreamingSentenceBuffer, TTSClient
+from modules.tts.synthesizer import StreamingSentenceBuffer
 from socket_events import (
     SOCKET_PROTOCOL_VERSION,
     AgentEvents,
@@ -42,6 +42,7 @@ from socket_server_payloads import (
     _request_response_mode,
     _request_tts_enabled,
 )
+from socket_server_tts import run_streaming_tts
 from socket_server_voice import _translate_tts_text, _tts_language_name
 from starlette.concurrency import run_in_threadpool
 
@@ -405,62 +406,6 @@ def register_agent_chat_handler(server) -> None:
             tts_client = self.tts_client if tts_enabled else None
             sentence_buffer = StreamingSentenceBuffer() if tts_client is not None else None
 
-            class _StreamingTTSAdapter:
-                async def send_json(self, msg: JsonDict) -> None:
-                    if not self_server._generation_is_current(gen):
-                        return
-                    msg.setdefault("version", gen.envelope_version)
-                    msg.setdefault("generation_id", gen.generation_id)
-                    msg.setdefault("turn_id", gen.turn_id)
-                    msg.setdefault("request_id", gen.request_id)
-                    msg.setdefault("interruption_epoch", gen.interruption_epoch)
-                    await self_server._forward_tts_message(sid, session_id, msg)
-
-            async def _run_streaming_tts(queue: asyncio.Queue[str | None], client: TTSClient) -> None:
-                adapter = _StreamingTTSAdapter()
-                sequence = 0
-                while True:
-                    source_text = await queue.get()
-                    if source_text is None:
-                        if sequence > 0 and self_server._generation_is_current(gen):
-                            await client.complete_stream(adapter, gen, sequence)
-                        return
-                    target_language = "目标语言"
-                    try:
-                        target_language = _tts_language_name(client)
-                        translated_text = await _translate_tts_text(
-                            self_server.llm_client,
-                            source_text,
-                            target_language=target_language,
-                            model=model,
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - provider translation boundary
-                        logger.warning(
-                            "[%s/%s] TTS translation failed: %s",
-                            session_id,
-                            gen.generation_id,
-                            exc,
-                        )
-                        await self_server.sio.emit(SystemEvents.ERROR, {
-                            "code": "TTS_TRANSLATION_ERROR",
-                            "message": f"{target_language} TTS 翻译失败，本轮语音已停止。",
-                            "session_id": session_id,
-                            **_generation_identity(gen),
-                        }, to=sid)
-                        return
-                    if not self_server._generation_is_current(gen):
-                        return
-                    if hasattr(gen, "mark"):
-                        gen.mark("llm_first_sentence")
-                    generated = await client.synthesize_stream_segment(
-                        adapter, gen, translated_text, sequence,
-                    )
-                    if not generated:
-                        return
-                    sequence += 1
-
             async def _enqueue_tts_item(item: str | None) -> None:
                 if tts_queue is None or tts_worker is None or tts_worker.done():
                     return
@@ -479,7 +424,15 @@ def register_agent_chat_handler(server) -> None:
             if tts_client is not None:
                 tts_queue = asyncio.Queue(maxsize=2)
                 tts_worker = asyncio.create_task(
-                    _run_streaming_tts(tts_queue, tts_client),
+                    run_streaming_tts(
+                        self, tts_queue, tts_client,
+                        target_sid=sid,
+                        generation_session_id=session_id,
+                        generation=gen,
+                        model=model,
+                        translate_text=_translate_tts_text,
+                        language_name=_tts_language_name,
+                    ),
                     name=f"tts-stream-sio-{gen.generation_id}",
                 )
                 gen.tts_task = tts_worker
