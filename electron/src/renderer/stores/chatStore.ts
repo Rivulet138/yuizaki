@@ -1,12 +1,11 @@
 import { ElMessage } from 'element-plus'
 import { defineStore } from 'pinia'
-import { computed, onScopeDispose, reactive, ref, watch } from 'vue'
+import { onScopeDispose, reactive, ref, watch } from 'vue'
 import { petControl } from '@/utils/petControl'
 import { chatClient } from '@/api/client'
-import { API_ORIGIN, CONTROL_ORIGIN, requestJson } from '@/api/clients/http-client'
-import type { ActionEnvelope, ActionEnvelopeWithTrace, GenerationEnvelope } from '../../shared/agent'
-import { isPetLipSyncViseme, type PetSentenceEmotionCue, type PetVisemeCue } from '../../shared/pet-control'
-import { isCompanionEventEnvelope, type CompanionEventEnvelope } from '../../shared/companion-event'
+import { CONTROL_ORIGIN, requestJson } from '@/api/clients/http-client'
+import { t } from '@/i18n'
+import type { ActionEnvelope, ActionEnvelopeWithTrace } from '../../shared/agent'
 import type {
   ChatMessage,
   ChatOptions,
@@ -14,25 +13,14 @@ import type {
   PetControlContextPayload,
 } from '../../shared/types'
 import { SocketEvents } from '../net/socketClient'
-import { describeFailure } from '@/shared/errors/describe-error'
-import { t } from '@/i18n'
-import { normalizeSentenceEmotionCues } from '../pet-sentence-emotion-scheduler'
 import { useWorkspaceStore } from './workspaceStore'
 import { DEFAULT_CHAT_OPTIONS, loadChatOptions, normalizeChatOptions, normalizePromptProfile, persistChatOptions } from './chatOptions'
-import {
-  getCompanionInterruptionEpoch,
-  publishCompanionInterrupt,
-  publishCompanionRuntimeEvent,
-} from '@/app/runtime/companionRuntime'
-import { companionJobToAgentStep } from '@/app/runtime/companionJobProjection'
-import {
-  mergeAgentStep,
-  normalizeActionEnvelope,
-  projectHistoryMessages,
-  readTraceMetadata,
-  type ChatHistoryRecord,
-  type TraceMetadata,
-} from './chatStoreProjection'
+import { createChatPlayback, createTtsStopEvent } from './chatStorePlayback'
+import { createChatRealtime } from './chatStoreRealtime'
+import { createChatSessionRuntime, withWorkspaceQuery } from './chatStoreSession'
+import { createChatStream } from './chatStoreStream'
+import { createChatToolProjection } from './chatStoreToolProjection'
+import type { ChatHistoryRecord } from './chatStoreProjection'
 
 export interface ChatStoreState {
   messages: ChatMessage[]
@@ -88,193 +76,7 @@ export interface ChatSessionRuntime {
   stepIndex: number | null
 }
 
-type UnknownRecord = Record<string, unknown>
-type RuntimeGenerationEnvelope = GenerationEnvelope & Required<Pick<
-  GenerationEnvelope, 'requestId' | 'generationId' | 'turnId' | 'interruptionEpoch'
->>
-type SendChatOptions = {
-  appendUser?: boolean
-  onFailure?: () => void
-  chatOptions?: Partial<ChatOptions>
-  envelope?: GenerationEnvelope
-}
-type RuntimeRequest = {
-  requestId: string
-  generationId: string
-  turnId: string
-  interruptionEpoch: number
-  sessionId: string
-  workspaceId: string
-  ttsEnabled: boolean
-  lastLlmSequence: number
-  llmFinalReceived: boolean
-  conversationId: string
-  operationId: string
-  runId: string | null
-  stepIndex: number
-}
-type RealtimeTurnRecord = {
-  turnId: string
-  userText: string
-  assistantText: string
-  model: string
-  workspaceId: string
-  sessionId: string
-  interruptionEpoch: number
-  generationId: string
-  requestId: string
-  actionEnvelope?: unknown
-}
-type RealtimeTranscriptResponse = {
-  status: string
-  user_message?: ChatHistoryRecord
-  assistant_message?: ChatHistoryRecord
-}
-
-const withWorkspaceQuery = (url: string, workspaceId?: string | null) => {
-  const cleanWorkspaceId = workspaceId?.trim()
-  return cleanWorkspaceId ? `${url}${url.includes('?') ? '&' : '?'}workspace_id=${encodeURIComponent(cleanWorkspaceId)}` : url
-}
-
-const createRequestId = () => `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-const createGenerationId = () => `gen_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-const createTurnId = () => `turn_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-const createOperationId = () => `op_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
 const createAdviceId = () => `advice_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-const createTtsStopEvent = (detail?: { interrupted?: boolean; petLipSyncHandled?: boolean }) =>
-  new CustomEvent('pet:tts-stop', { detail })
-
-const isRecord = (value: unknown): value is UnknownRecord => typeof value === 'object' && value !== null && !Array.isArray(value)
-
-const readString = (value: unknown, key: string): string => {
-  if (!isRecord(value)) return ''
-  const field = value[key]
-  return typeof field === 'string' ? field : ''
-}
-
-const readNumber = (value: unknown, key: string): number | undefined => {
-  if (!isRecord(value)) return undefined
-  const field = value[key]
-  if (typeof field === 'number' && Number.isFinite(field)) return field
-  if (typeof field === 'string' && field.trim()) {
-    const parsed = Number(field)
-    return Number.isFinite(parsed) ? parsed : undefined
-  }
-  return undefined
-}
-
-const readGenerationEnvelope = (value: unknown): RuntimeGenerationEnvelope | null => {
-  const requestId = readString(value, 'request_id').trim()
-  const generationId = readString(value, 'generation_id').trim()
-  const turnId = readString(value, 'turn_id').trim()
-  const interruptionEpoch = readNumber(value, 'interruption_epoch')
-  const version = readNumber(value, 'envelope_version') ?? readNumber(value, 'version')
-  if (!requestId || !generationId || !turnId || interruptionEpoch === undefined || version !== 1) return null
-  const conversationId = readString(value, 'conversation_id') || readString(value, 'conversationId')
-  const operationId = readString(value, 'operation_id') || readString(value, 'operationId')
-  const stepIndex = readNumber(value, 'step_index') ?? readNumber(value, 'stepIndex')
-  return {
-    version: 1, requestId, generationId, turnId, interruptionEpoch,
-    ...(conversationId ? { conversationId } : {}),
-    ...(operationId ? { operationId } : {}),
-    ...(stepIndex !== undefined ? { stepIndex } : {}),
-  }
-}
-
-type PcmAudioPayload = {
-  audio: Uint8Array
-  audioFormat: 'pcm_s16le'
-  sampleRate: number
-  channels: number
-  sampleWidthBytes: 2
-}
-
-const normalizeVisemeCues = (value: unknown): PetVisemeCue[] => {
-  if (!Array.isArray(value)) return []
-  return value
-    .slice(0, 256)
-    .flatMap((item): PetVisemeCue[] => {
-      const viseme = readString(item, 'viseme')
-      const offsetMs = readNumber(item, 'offset_ms')
-      if (!isPetLipSyncViseme(viseme) || offsetMs === undefined || offsetMs < 0) return []
-      const durationMs = readNumber(item, 'duration_ms')
-      const weight = readNumber(item, 'weight')
-      return [{
-        viseme,
-        offsetMs: Math.min(10 * 60 * 1_000, offsetMs),
-        ...(durationMs !== undefined && durationMs > 0
-          ? { durationMs: Math.min(60_000, durationMs) }
-          : {}),
-        ...(weight !== undefined ? { weight: Math.max(0, Math.min(1, weight)) } : {}),
-      }]
-    })
-    .sort((left, right) => left.offsetMs - right.offsetMs)
-}
-
-const readBinaryBytes = (value: unknown): Uint8Array | null => {
-  if (value instanceof Uint8Array) return value
-  if (value instanceof ArrayBuffer) return new Uint8Array(value)
-  if (ArrayBuffer.isView(value)) {
-    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
-  }
-  if (isRecord(value) && value.type === 'Buffer' && Array.isArray(value.data)) {
-    const bytes = value.data.filter((item): item is number => (
-      typeof item === 'number' && Number.isInteger(item) && item >= 0 && item <= 255
-    ))
-    return bytes.length === value.data.length ? Uint8Array.from(bytes) : null
-  }
-  return null
-}
-
-const readPcmAudio = (value: unknown): PcmAudioPayload | null => {
-  if (!isRecord(value) || readString(value, 'audio_format') !== 'pcm_s16le') return null
-  const audio = readBinaryBytes(value.audio)
-  const sampleRate = readNumber(value, 'sample_rate')
-  const channels = readNumber(value, 'channels')
-  const sampleWidthBytes = readNumber(value, 'sample_width_bytes')
-  if (
-    !audio?.byteLength
-    || !sampleRate
-    || sampleRate < 8_000
-    || sampleRate > 192_000
-    || !channels
-    || channels < 1
-    || channels > 2
-    || sampleWidthBytes !== 2
-  ) return null
-  return {
-    audio,
-    audioFormat: 'pcm_s16le',
-    sampleRate,
-    channels,
-    sampleWidthBytes: 2,
-  }
-}
-
-const normalizeLatencySnapshot = (value: unknown): VoiceLatencySnapshot | null => {
-  if (!isRecord(value)) return null
-  const kind = readString(value, 'kind')
-  if (!kind || !isRecord(value.stages)) return null
-  const stages: Record<string, number> = {}
-  for (const [key, stageValue] of Object.entries(value.stages)) {
-    const parsed = typeof stageValue === 'number' ? stageValue : Number(stageValue)
-    if (Number.isFinite(parsed)) stages[key] = parsed
-  }
-  return {
-    kind,
-    stages,
-    totalMs: readNumber(value, 'total_ms') ?? Math.max(0, ...Object.values(stages)),
-    updatedAt: new Date().toISOString(),
-  }
-}
-
-const readMessageId = (value: unknown, key: string): number | string | undefined => {
-  if (!isRecord(value)) return undefined
-  const field = value[key]
-  if (typeof field === 'number' && Number.isFinite(field)) return field
-  if (typeof field === 'string' && field.trim()) return field
-  return undefined
-}
 
 export const useChatStore = defineStore('chat', () => {
   const workspaceStore = useWorkspaceStore()
@@ -303,683 +105,95 @@ export const useChatStore = defineStore('chat', () => {
       generation: null,
     },
   })
-  let activePlaybackGenerationId: string | null = null
-  let activePlaybackUtteranceId: string | null = null
-  const pendingMessageTraces = new Map<string, TraceMetadata>()
-
-  const attachCompanionJobEvent = (event: CompanionEventEnvelope) => {
-    const request = runtimeRequests.get(event.requestId) ?? completedRuntimeRequests.get(event.requestId)
-    if (!request) return
-    if (event.workspaceId !== request.workspaceId || event.sessionId !== request.sessionId || event.turnId !== request.turnId) return
-    if (event.interruptionEpoch !== request.interruptionEpoch) return
-    if (event.conversationId !== undefined && event.conversationId !== request.conversationId) return
-    if (event.operationId !== undefined && event.operationId !== request.operationId) return
-    if (event.stepIndex !== undefined && event.stepIndex !== request.stepIndex) return
-    const step = companionJobToAgentStep(event)
-    const existing = pendingMessageTraces.get(event.requestId) || {}
-    const assistant = state.messages.find((message) => message.role === 'assistant' && message.request_id === event.requestId)
-    if (assistant) {
-      assistant.agentSteps = mergeAgentStep(assistant.agentSteps, step)
-      if (event.sessionId !== state.currentSessionId) ensureSessionRuntime(event.sessionId, event.workspaceId).unread = true
-      return
-    }
-    pendingMessageTraces.set(event.requestId, {
-      ...existing,
-      agentSteps: mergeAgentStep(existing.agentSteps, step),
-    })
-  }
-
   const petControlContext = ref<PetControlContextPayload | null>(null)
   const companionPersonaPrompt = ref<string | null>(null)
   const promptProfile = ref<ChatPromptProfile | null>(null)
   const chatOptions = reactive<ChatOptions>(loadChatOptions())
   const sessionRuntime = reactive<Record<string, ChatSessionRuntime>>({})
   watch(chatOptions, () => persistChatOptions(chatOptions), { deep: true })
-  let pendingSentenceEmotionCues: PetSentenceEmotionCue[] = []
+
+  const isPetLinkEnabled = () => chatOptions.pet_link_enabled !== false
+  const isTtsEnabled = () => chatOptions.tts_enabled !== false
+  const getPetControlContext = () => isPetLinkEnabled() ? petControlContext.value : null
+  const requestChatOptions = (override?: Partial<ChatOptions>): ChatOptions => {
+    const workspaceModel = workspaceStore.activeWorkspace.default_model?.trim()
+    return normalizeChatOptions({
+      ...chatOptions,
+      ...(workspaceModel && !chatOptions.model ? { model: workspaceModel } : {}),
+      ...(override || {}),
+      prompt_profile: promptProfile.value || undefined,
+      prompt_mode: promptProfile.value?.mode || override?.prompt_mode || chatOptions.prompt_mode,
+    })
+  }
+
+  const activeContextMessages = () => state.messages.slice(Math.max(0, Math.min(state.contextStartIndex, state.messages.length)))
+
+  const session = createChatSessionRuntime(state, sessionRuntime, (previousRequest) => {
+    if (previousRequest) playback.rememberBlockedTtsGeneration(previousRequest.generationId)
+    playback.blockActivePlayback()
+    playback.stopTtsPlaybackState()
+    playback.clearSentenceEmotionCues()
+    realtime.resetRealtimeRecording()
+    window.dispatchEvent(new CustomEvent('pet:realtime-interrupt', { detail: { source: 'manual' } }))
+    window.dispatchEvent(createTtsStopEvent({ interrupted: true }))
+  })
+  const toolProjection = createChatToolProjection(state, session)
+  const realtime = createChatRealtime(state, session, isPetLinkEnabled)
+  const playback = createChatPlayback(state, session, { isPetLinkEnabled, isTtsEnabled })
+  const stream = createChatStream(state, sessionRuntime, session, playback, toolProjection, {
+    requestChatOptions,
+    getPetControlContext,
+    isPetLinkEnabled,
+    activeContextMessages,
+  })
+
   let initialized = false
-  const pendingUserMessages = new Map<string, { content: string; message: ChatMessage; onFailure?: () => void }>()
-  const failedUserMessages = new WeakSet<ChatMessage>()
-  const pendingInterrupts = new Map<string, { startedAt: number; sessionId: string; timeoutId: number }>()
-  const runtimeRequests = new Map<string, RuntimeRequest>()
-  const completedRuntimeRequests = new Map<string, RuntimeRequest>()
-  let currentRuntimeRequest: RuntimeRequest | null = null
-  let currentRealtimeRuntimeRequest: { requestId: string; interruptionEpoch: number; generationId: string; turnId: string } | null = null
-  let historyLoadEpoch = 0
-  const blockedTtsGenerations = new Set<string>()
-  const reportedPlaybackGenerations = new Set<string>()
-
-  const ensureSessionRuntime = (sessionId: string, workspaceId = state.currentWorkspaceId): ChatSessionRuntime => {
-    const id = sessionId.trim() || 'default'
-    const existing = sessionRuntime[id]
-    if (existing) {
-      if (workspaceId) existing.workspaceId = workspaceId
-      return existing
-    }
-    const created: ChatSessionRuntime = {
-      sessionId: id,
-      workspaceId: workspaceId.trim() || 'default',
-      requestId: null,
-      currentText: '',
-      isGenerating: false,
-      unread: false,
-      conversationId: id,
-      operationId: null,
-      turnId: null,
-      runId: null,
-      stepIndex: null,
-    }
-    sessionRuntime[id] = created
-    return created
-  }
-
-  const resolveEventRuntime = (data: unknown): ChatSessionRuntime | null => {
-    const sessionId = readString(data, 'session_id').trim()
-    if (sessionId) return ensureSessionRuntime(sessionId)
-    const requestId = readString(data, 'request_id').trim()
-    const request = requestId
-      ? runtimeRequests.get(requestId) ?? completedRuntimeRequests.get(requestId)
-      : undefined
-    if (request) return ensureSessionRuntime(request.sessionId, request.workspaceId)
-    const running = Object.values(sessionRuntime).filter((runtime) => runtime.isGenerating)
-    if (running.length > 1) return null
-    if (running.length === 1 && running[0].sessionId !== state.currentSessionId) return null
-    return ensureSessionRuntime(state.currentSessionId, state.currentWorkspaceId)
-  }
-
-  const eventMatchesRuntime = (
-    data: unknown,
-    runtime: ChatSessionRuntime,
-    options: { checkSequence?: boolean; allowCompleted?: boolean } = {},
-  ) => {
-    const envelope = readGenerationEnvelope(data)
-    if (!envelope) return false
-    const { requestId, generationId, turnId, interruptionEpoch } = envelope
-    const activeRequest = runtime.requestId ? runtimeRequests.get(runtime.requestId) : undefined
-    const request = activeRequest?.requestId === requestId
-      ? activeRequest
-      : options.allowCompleted
-        ? completedRuntimeRequests.get(requestId)
-        : undefined
-    if (!request || request.sessionId !== runtime.sessionId) return false
-    if (generationId !== request.generationId || turnId !== request.turnId) return false
-    if (interruptionEpoch !== request.interruptionEpoch) return false
-    if (envelope.conversationId !== undefined && envelope.conversationId !== request.conversationId) return false
-    if (envelope.operationId !== undefined && envelope.operationId !== request.operationId) return false
-    if (envelope.stepIndex !== undefined && envelope.stepIndex !== request.stepIndex) return false
-    if (options.checkSequence) {
-      const sequence = readNumber(data, 'sequence')
-      if (sequence === undefined || !Number.isInteger(sequence) || sequence < 0 || sequence <= request.lastLlmSequence) return false
-      request.lastLlmSequence = sequence
-    }
-    return true
-  }
-
-  const requestForRuntime = (runtime: ChatSessionRuntime) =>
-    runtime.requestId ? runtimeRequests.get(runtime.requestId) : undefined
-
-  const completeRuntimeRequest = (runtime: ChatSessionRuntime, requestId = runtime.requestId) => {
-    if (!requestId || runtime.requestId !== requestId) return
-    const request = runtimeRequests.get(requestId)
-    runtimeRequests.delete(requestId)
-    if (request) {
-      completedRuntimeRequests.set(requestId, request)
-      if (completedRuntimeRequests.size > 64) {
-        const oldest = completedRuntimeRequests.keys().next().value
-        if (oldest) completedRuntimeRequests.delete(oldest)
-      }
-    }
-    runtime.requestId = null
-    if (currentRuntimeRequest?.requestId === requestId) currentRuntimeRequest = null
-  }
-
-  const runningSessionIds = computed(() => Object.values(sessionRuntime)
-    .filter((runtime) => runtime.isGenerating)
-    .map((runtime) => runtime.sessionId))
-  const unreadSessionIds = computed(() => Object.values(sessionRuntime)
-    .filter((runtime) => runtime.unread)
-    .map((runtime) => runtime.sessionId))
-  const isSessionGenerating = (sessionId: string) => Boolean(sessionRuntime[sessionId]?.isGenerating)
-  const markSessionRead = (sessionId: string) => {
-    const runtime = sessionRuntime[sessionId]
-    if (runtime) runtime.unread = false
-  }
-
-  const rememberBlockedTtsGeneration = (generationId: string) => {
-    if (!generationId) return
-    blockedTtsGenerations.add(generationId)
-    if (blockedTtsGenerations.size > 64) {
-      const oldest = blockedTtsGenerations.values().next().value
-      if (oldest) blockedTtsGenerations.delete(oldest)
-    }
-  }
-
-  const hasPendingInterruptForSession = (sessionId: string) =>
-    [...pendingInterrupts.values()].some((pending) => pending.sessionId === sessionId)
-
-  const stopTtsPlaybackState = () => {
-    state.isSpeaking = false
-    state.isTTSPlaying = false
-    state.ttsPlaybackText = ''
-    state.ttsPlaybackSegmentId = null
-    state.ttsPlaybackPositionMs = 0
-    state.ttsPlaybackDurationMs = null
-    activePlaybackGenerationId = null
-    activePlaybackUtteranceId = null
-    if (isPetLinkEnabled()) {
-      void publishCompanionRuntimeEvent({
-        source: 'chat',
-        activity: 'idle',
-        requestId: currentRuntimeRequest?.requestId,
-        interruptionEpoch: currentRuntimeRequest?.interruptionEpoch,
-      })
-    }
-  }
-
-  const handleAudioStarted = (event: Event) => {
-    if (!isTtsEnabled()) {
-      stopTtsPlaybackState()
-      window.dispatchEvent(createTtsStopEvent())
-      return
-    }
-    const detail = (event as CustomEvent<UnknownRecord>).detail
-    const eventGenerationId = readString(detail, 'generationId')
-    const eventSessionId = readString(detail, 'sessionId')
-    if ((eventSessionId && eventSessionId !== state.currentSessionId) || blockedTtsGenerations.has(eventGenerationId)) return
-    state.isSpeaking = true
-    state.isTTSPlaying = true
-    const segmentId = readNumber(detail, 'segmentId')
-    const previousSegmentId = state.ttsPlaybackSegmentId
-    state.ttsPlaybackSegmentId = segmentId ?? null
-    const generationId = readString(detail, 'generationId')
-    const utteranceId = readString(detail, 'utteranceId')
-    const isNewGeneration = Boolean(generationId && generationId !== activePlaybackGenerationId)
-    const isNewUtterance = isNewGeneration || (utteranceId
-      ? utteranceId !== activePlaybackUtteranceId
-      : segmentId !== undefined && segmentId !== previousSegmentId)
-
-    if (isNewGeneration) {
-      activePlaybackGenerationId = generationId
-      state.ttsPlaybackText = ''
-    }
-    if (isNewUtterance) {
-      activePlaybackUtteranceId = utteranceId || null
-      state.ttsPlaybackPositionMs = 0
-      const startedDurationMs = readNumber(detail, 'durationMs')
-      state.ttsPlaybackDurationMs = startedDurationMs !== undefined && startedDurationMs > 0
-        ? Math.round(startedDurationMs)
-        : null
-    }
-    const startedText = readString(detail, 'text')
-    if (startedText) state.ttsPlaybackText = startedText
-    const sequence = readNumber(detail, 'sequence')
-    if (generationId && (sequence === undefined || sequence === 0) && !reportedPlaybackGenerations.has(generationId)) {
-      reportedPlaybackGenerations.add(generationId)
-      if (reportedPlaybackGenerations.size > 64) {
-        const oldest = reportedPlaybackGenerations.values().next().value
-        if (oldest) reportedPlaybackGenerations.delete(oldest)
-      }
-      chatClient.getSocketClient().sendClientTiming('playback_start', {
-        sessionId: state.currentSessionId,
-        generationId,
-      })
-    }
-  }
-
-  const handleAudioProgress = (event: Event) => {
-    const detail = (event as CustomEvent<UnknownRecord>).detail
-    const segmentId = readNumber(detail, 'segmentId')
-    const generationId = readString(detail, 'generationId')
-    if (generationId && generationId !== activePlaybackGenerationId) return
-    const utteranceId = readString(detail, 'utteranceId')
-    if (utteranceId
-      ? utteranceId !== activePlaybackUtteranceId
-      : segmentId === undefined || state.ttsPlaybackSegmentId !== segmentId) return
-    if (segmentId !== undefined) state.ttsPlaybackSegmentId = segmentId
-    const positionMs = readNumber(detail, 'currentTimeMs')
-    if (positionMs !== undefined) state.ttsPlaybackPositionMs = Math.max(0, Math.round(positionMs))
-    const durationMs = readNumber(detail, 'durationMs')
-    if (durationMs !== undefined && durationMs > 0) state.ttsPlaybackDurationMs = Math.round(durationMs)
-  }
-
-  const handleAudioEnded = (event: Event) => {
-    const generationId = readString((event as CustomEvent<UnknownRecord>).detail, 'generationId')
-    if (generationId && generationId !== activePlaybackGenerationId) return
-    stopTtsPlaybackState()
-  }
-
-  const restorePendingDraft = (sessionId: string) => {
-    const pending = pendingUserMessages.get(sessionId)
-    pendingUserMessages.delete(sessionId)
-    if (pending) failedUserMessages.add(pending.message)
-    pending?.onFailure?.()
-  }
-
-  const clearPendingUserMessage = (sessionId = state.currentSessionId) => {
-    pendingUserMessages.delete(sessionId)
-  }
-
   const initChatStore = () => {
     if (initialized) return
     initialized = true
     const socketClient = chatClient.getSocketClient()
-    const handleCompanionJob = (event: Event) => {
-      const detail = (event as CustomEvent<CompanionEventEnvelope>).detail
-      if (!isCompanionEventEnvelope(detail)) return
-      attachCompanionJobEvent(detail)
-    }
-    window.addEventListener('companion:job', handleCompanionJob as EventListener)
-    onScopeDispose(() => window.removeEventListener('companion:job', handleCompanionJob as EventListener))
 
-    socketClient.on(SocketEvents.ASR_SPEECH_START, () => {
-      if (!state.isGenerating && !state.isTTSPlaying && !state.isSpeaking) return
-      interrupt('voice')
-    })
+    window.addEventListener('companion:job', toolProjection.handleCompanionJob)
+    onScopeDispose(() => window.removeEventListener('companion:job', toolProjection.handleCompanionJob))
 
-    socketClient.on(SocketEvents.ASR_PARTIAL, (data: unknown) => {
-      if (!readGenerationEnvelope(data) || readString(data, 'session_id') !== state.currentSessionId) return
-      state.asrPartialText = readString(data, 'text')
-      state.lastError = null
-    })
+    socketClient.on(SocketEvents.ASR_SPEECH_START, stream.handleAsrSpeechStart)
+    socketClient.on(SocketEvents.ASR_PARTIAL, realtime.handleAsrPartial)
 
     socketClient.on(SocketEvents.CONNECT, () => {
       state.lastError = null
     })
 
-    socketClient.on(SocketEvents.LATENCY, (data: unknown) => {
-      const snapshot = normalizeLatencySnapshot(data)
-      if (!snapshot) return
-      if (snapshot.kind === 'asr') state.voiceLatency.asr = snapshot
-      if (snapshot.kind === 'generation') state.voiceLatency.generation = snapshot
+    socketClient.on(SocketEvents.LATENCY, realtime.handleLatency)
+    socketClient.on(SocketEvents.INTERRUPT_ACK, (data: unknown) => stream.handleInterruptAck(socketClient, data))
+    socketClient.on(SocketEvents.DISCONNECT, stream.handleDisconnect)
+    socketClient.on(SocketEvents.ASR_FINAL, stream.handleAsrFinal)
+    socketClient.on(SocketEvents.LLM_DELTA, stream.handleLlmDelta)
+    socketClient.on(SocketEvents.LLM_FINAL, stream.handleLlmFinal)
+    socketClient.on(SocketEvents.AGENT_RESULT, toolProjection.handleAgentResult)
+    socketClient.on(SocketEvents.PET_CONTROL, playback.handlePetControl)
+    socketClient.on(SocketEvents.TTS_CHUNK, (data: unknown) => {
+      playback.handleTtsAudio(data, false, stream.hasPendingInterruptForSession)
     })
-
-    socketClient.on(SocketEvents.INTERRUPT_ACK, (data: unknown) => {
-      const requestId = readString(data, 'request_id')
-      const pending = pendingInterrupts.get(requestId)
-      if (pending === undefined || readString(data, 'session_id') !== pending.sessionId) return
-      window.clearTimeout(pending.timeoutId)
-      pendingInterrupts.delete(requestId)
-      const generationId = readString(data, 'generation_id')
-      rememberBlockedTtsGeneration(generationId)
-      socketClient.sendClientTiming('interrupt_ack', {
-        sessionId: readString(data, 'session_id') || state.currentSessionId,
-        generationId: generationId || undefined,
-        elapsedMs: Math.max(0, performance.now() - pending.startedAt),
-      })
+    socketClient.on(SocketEvents.TTS_DONE, (data: unknown) => {
+      playback.handleTtsAudio(data, true, stream.hasPendingInterruptForSession)
     })
-
-    socketClient.on(SocketEvents.DISCONNECT, () => {
-      for (const pending of pendingInterrupts.values()) window.clearTimeout(pending.timeoutId)
-      pendingInterrupts.clear()
-      blockedTtsGenerations.clear()
-      runtimeRequests.clear()
-      completedRuntimeRequests.clear()
-      for (const runtime of Object.values(sessionRuntime)) {
-        runtime.isGenerating = false
-        runtime.currentText = ''
-        runtime.requestId = null
-      }
-      state.isGenerating = false
-      state.currentText = ''
-      for (const sessionId of [...pendingUserMessages.keys()]) restorePendingDraft(sessionId)
-      stopTtsPlaybackState()
-      pendingSentenceEmotionCues = []
-      window.dispatchEvent(createTtsStopEvent({ interrupted: true }))
-      state.lastError = t('chatStore.channelDisconnected')
-    })
-
-    socketClient.on(SocketEvents.ASR_FINAL, (data: unknown) => {
-      if (readString(data, 'session_id') !== state.currentSessionId) return
-      const text = readString(data, 'text').trim()
-      const envelope = readGenerationEnvelope(data)
-      state.asrPartialText = ''
-      if (!text || !envelope) return
-      if (
-        (state.isGenerating || state.isTTSPlaying || state.isSpeaking) &&
-        !hasPendingInterruptForSession(state.currentSessionId)
-      ) {
-        interrupt('voice')
-      }
-      state.messages.push({ role: 'user', content: text, timestamp: new Date().toISOString() })
-      sendChat(text, { appendUser: false, envelope })
-    })
-
-    socketClient.on(SocketEvents.LLM_DELTA, (data: unknown) => {
-      const token = readString(data, 'token')
-      if (!token) return
-      const runtime = resolveEventRuntime(data)
-      if (!runtime || !eventMatchesRuntime(data, runtime, { checkSequence: true })) return
-      if (requestForRuntime(runtime)?.llmFinalReceived) return
-      runtime.currentText += token
-      runtime.isGenerating = true
-      if (runtime.sessionId === state.currentSessionId) {
-        state.currentText = runtime.currentText
-        state.isGenerating = true
-        state.lastError = null
-      }
-    })
-
-    socketClient.on(SocketEvents.LLM_FINAL, (data: unknown) => {
-      const runtime = resolveEventRuntime(data)
-      if (!runtime || !eventMatchesRuntime(data, runtime, { checkSequence: true })) return
-      const runtimeRequest = requestForRuntime(runtime)
-      if (runtimeRequest?.llmFinalReceived) return
-      if (runtimeRequest) runtimeRequest.llmFinalReceived = true
-      const text = readString(data, 'text')
-      const userMessageId = readMessageId(data, 'user_message_id')
-      const assistantMessageId = readMessageId(data, 'assistant_message_id')
-      const pending = pendingUserMessages.get(runtime.sessionId)
-      const isActiveSession = runtime.sessionId === state.currentSessionId
-      if (userMessageId !== undefined && pending && isActiveSession) {
-        const message = pending.message
-        if (
-          message?.role === 'user' &&
-          message.id === undefined &&
-          message.content === pending.content
-        ) {
-          message.id = userMessageId
-        }
-      }
-      pendingUserMessages.delete(runtime.sessionId)
-      const assistantTimestamp = readString(data, 'assistant_timestamp') || readString(data, 'timestamp') || new Date().toISOString()
-      const responseRequestId = readString(data, 'request_id') || runtime.requestId || ''
-      const traces = responseRequestId ? pendingMessageTraces.get(responseRequestId) : undefined
-      if (responseRequestId) pendingMessageTraces.delete(responseRequestId)
-      const messageMetadata = traces
-        ? { request_id: responseRequestId, ...traces }
-        : responseRequestId ? { request_id: responseRequestId } : {}
-      const assistantAlreadyVisible = assistantMessageId !== undefined && state.messages.some((message) => message.id === assistantMessageId)
-      if (isActiveSession && text && !assistantAlreadyVisible) {
-        state.messages.push({ id: assistantMessageId, role: 'assistant', content: text, timestamp: assistantTimestamp, ...messageMetadata })
-      } else if (isActiveSession && runtime.currentText && !assistantAlreadyVisible) {
-        state.messages.push({ id: assistantMessageId, role: 'assistant', content: runtime.currentText, timestamp: assistantTimestamp, ...messageMetadata })
-      }
-      runtime.currentText = ''
-      runtime.isGenerating = false
-      runtime.unread = !isActiveSession
-      const ttsExpected = isRecord(data) && data.tts_expected === false
-        ? false
-        : runtimeRequest?.ttsEnabled
-      if (!ttsExpected) completeRuntimeRequest(runtime, responseRequestId || runtime.requestId)
-      if (isActiveSession) {
-        state.currentText = ''
-        state.isGenerating = false
-        state.lastError = null
-      }
-      if (isActiveSession && isPetLinkEnabled()) {
-        void publishCompanionRuntimeEvent({
-          source: 'chat',
-          activity: 'idle',
-          durationMs: 800,
-          requestId: responseRequestId || runtimeRequest?.requestId,
-          interruptionEpoch: runtimeRequest?.interruptionEpoch,
-        })
-      }
-    })
-
-    socketClient.on(SocketEvents.AGENT_RESULT, (data: unknown) => {
-      const runtime = resolveEventRuntime(data)
-      if (!runtime || !eventMatchesRuntime(data, runtime, { allowCompleted: true })) return
-      if (runtime.sessionId !== state.currentSessionId) return
-      const envelope = normalizeActionEnvelope(data)
-      const requestId = readString(data, 'request_id').trim()
-      const traces = readTraceMetadata(data)
-      if (traces) {
-        const assistant = requestId
-          ? state.messages.find((message) => message.role === 'assistant' && message.request_id === requestId)
-          : state.messages.length && state.messages[state.messages.length - 1].role === 'assistant'
-            ? state.messages[state.messages.length - 1]
-            : undefined
-        if (assistant) {
-          const existingSteps = assistant.agentSteps || []
-          const { agentSteps, ...otherTraces } = traces
-          Object.assign(assistant, otherTraces)
-          if (agentSteps?.length) {
-            assistant.agentSteps = agentSteps.reduce(
-              (steps, step) => mergeAgentStep(steps, step),
-              existingSteps,
-            )
-          }
-        }
-        else if (requestId) pendingMessageTraces.set(requestId, { ...(pendingMessageTraces.get(requestId) || {}), ...traces })
-      }
-      state.lastAgentEnvelope = envelope
-      if (envelope) {
-        state.agentEnvelopeTimeline.unshift({
-          received_at: new Date().toISOString(),
-          ...envelope,
-        })
-        state.agentEnvelopeTimeline = state.agentEnvelopeTimeline.slice(0, 10)
-      }
-      window.dispatchEvent(
-        new CustomEvent('pet:agent-result', {
-          detail: envelope,
-        }),
-      )
-    })
-
-    socketClient.on(SocketEvents.PET_CONTROL, (data: unknown) => {
-      const runtime = resolveEventRuntime(data)
-      if (!runtime || runtime.sessionId !== state.currentSessionId || !eventMatchesRuntime(data, runtime, { allowCompleted: true })) return
-      if (!isPetLinkEnabled()) {
-        pendingSentenceEmotionCues = []
-        return
-      }
-      const payload = isRecord(data) && isRecord(data.pet_control)
-        ? {
-            ...data.pet_control,
-            ...(isRecord(data.avatar_command) ? { avatar_command: data.avatar_command } : {}),
-          }
-        : isRecord(data)
-          ? data
-          : null
-      if (!payload) return
-      const runtimeRequest = runtime.requestId
-        ? runtimeRequests.get(runtime.requestId)
-        : completedRuntimeRequests.get(readString(data, 'request_id').trim())
-      const controlEnvelope = {
-        version: 1 as const,
-        sessionId: runtime.sessionId,
-        generationId: runtimeRequest?.generationId,
-        turnId: runtimeRequest?.turnId,
-        requestId: runtimeRequest?.requestId,
-        interruptionEpoch: runtimeRequest?.interruptionEpoch,
-      }
-      pendingSentenceEmotionCues = normalizeSentenceEmotionCues(payload.sentence_emotions)
-      void publishCompanionRuntimeEvent({
-        source: 'chat',
-        activity: 'executing',
-        durationMs: 2200,
-        requestId: currentRuntimeRequest?.requestId,
-        interruptionEpoch: currentRuntimeRequest?.interruptionEpoch,
-      })
-      window.dispatchEvent(
-        new CustomEvent('pet:llm-control', {
-          detail: {
-            ...payload,
-            ...controlEnvelope,
-            petLinkEnabled: isPetLinkEnabled(),
-          },
-        }),
-      )
-    })
-
-    const handleTtsAudio = (data: unknown, finalEvent: boolean) => {
-      const sessionId = readString(data, 'session_id') || state.currentSessionId
-      const generationId = readString(data, 'generation_id')
-      const requestIdFromEvent = readString(data, 'request_id').trim()
-      const request = requestIdFromEvent ? runtimeRequests.get(requestIdFromEvent) : undefined
-      const runtime = ensureSessionRuntime(sessionId, request?.workspaceId || state.currentWorkspaceId)
-      if (!eventMatchesRuntime(data, runtime)) return
-      const isActiveSession = sessionId === state.currentSessionId
-      if (
-        hasPendingInterruptForSession(sessionId) ||
-        (generationId && blockedTtsGenerations.has(generationId))
-      ) {
-        if (finalEvent && isRecord(data) && data.complete === true) completeRuntimeRequest(runtime)
-        return
-      }
-      const requestId = runtime.requestId
-      const audioUrl = readString(data, 'audio_url')
-      const pcmAudio = readPcmAudio(data)
-      const streamComplete = finalEvent && (isRecord(data) ? data.complete === true : true)
-      if (!audioUrl && !pcmAudio) {
-        if (streamComplete) {
-          pendingSentenceEmotionCues = []
-          if (isActiveSession) {
-            window.dispatchEvent(new CustomEvent('pet:tts-stream-complete', {
-              detail: { generationId: generationId || undefined },
-            }))
-          }
-          completeRuntimeRequest(runtime, requestId)
-        }
-        return
-      }
-      if (!isActiveSession) {
-        if (finalEvent) completeRuntimeRequest(runtime, requestId)
-        return
-      }
-      if (!isTtsEnabled()) {
-        stopTtsPlaybackState()
-        pendingSentenceEmotionCues = []
-        window.dispatchEvent(createTtsStopEvent())
-        if (finalEvent) completeRuntimeRequest(runtime, requestId)
-        return
-      }
-      const petLinkEnabled = isPetLinkEnabled()
-      // TTS events are generation-scoped. Never label a segment with the last
-      // assistant reply when a provider omitted its text field; that hides
-      // stale/misrouted audio instead of exposing the protocol defect.
-      const segmentText = readString(data, 'text')
-      const sequence = readNumber(data, 'sequence')
-      const chunkIndex = readNumber(data, 'chunk_index') ?? 0
-      const hasFinalField = isRecord(data) && typeof data.is_final === 'boolean'
-      const isFinal = hasFinalField ? data.is_final as boolean : finalEvent
-      state.isTTSPlaying = true
-      state.isSpeaking = true
-      if (petLinkEnabled) {
-        void publishCompanionRuntimeEvent({
-          source: 'chat',
-          activity: 'speaking',
-          requestId: currentRuntimeRequest?.requestId,
-          interruptionEpoch: currentRuntimeRequest?.interruptionEpoch,
-        })
-      }
-      const eventDetail: { text?: string; sentenceEmotionCues?: PetSentenceEmotionCue[]; visemeCues?: PetVisemeCue[]; petLinkEnabled?: boolean; sessionId?: string; generationId?: string; turnId?: string; requestId?: string; conversationId?: string; operationId?: string; runId?: string; stepIndex?: number; interruptionEpoch?: number; version?: 1; sequence?: number; isFinal?: boolean; durationMs?: number } = {
-        sessionId,
-        turnId: readString(data, 'turn_id'),
-        requestId: requestIdFromEvent,
-        interruptionEpoch: readNumber(data, 'interruption_epoch'),
-        version: 1,
-      }
-      const conversationId = readString(data, 'conversation_id') || readString(data, 'conversationId')
-      const operationId = readString(data, 'operation_id') || readString(data, 'operationId')
-      const runId = readString(data, 'run_id') || readString(data, 'runId')
-      const stepIndex = readNumber(data, 'step_index') ?? readNumber(data, 'stepIndex')
-      if (conversationId) eventDetail.conversationId = conversationId
-      if (operationId) eventDetail.operationId = operationId
-      if (runId) eventDetail.runId = runId
-      if (stepIndex !== undefined) eventDetail.stepIndex = stepIndex
-      if (hasFinalField) eventDetail.isFinal = isFinal
-      if (generationId) eventDetail.generationId = generationId
-      if (sequence !== undefined) eventDetail.sequence = sequence
-      const durationMs = readNumber(data, 'duration_ms') ?? readNumber(data, 'durationMs')
-      if (durationMs !== undefined && durationMs > 0) {
-        eventDetail.durationMs = Math.round(durationMs)
-      }
-      if (!petLinkEnabled) {
-        eventDetail.petLinkEnabled = false
-      }
-      if (segmentText) {
-        eventDetail.text = segmentText
-      }
-      const visemeCues = normalizeVisemeCues(isRecord(data) ? data.visemes : undefined)
-      if (petLinkEnabled && visemeCues.length > 0) {
-        eventDetail.visemeCues = visemeCues
-      }
-      if (petLinkEnabled && chunkIndex === 0 && pendingSentenceEmotionCues.length > 0) {
-        const matchingCues = sequence === undefined
-          ? pendingSentenceEmotionCues
-          : pendingSentenceEmotionCues
-              .filter((cue) => cue.sentenceIndex === sequence)
-              .map((cue) => ({ ...cue, sentenceIndex: 0 }))
-        if (matchingCues.length > 0) eventDetail.sentenceEmotionCues = [...matchingCues]
-      }
-      if (pcmAudio) {
-        window.dispatchEvent(new CustomEvent('pet:tts-play-pcm', {
-          detail: { ...eventDetail, ...pcmAudio },
-        }))
-      } else if (audioUrl) {
-        window.dispatchEvent(new CustomEvent('pet:tts-play-url', {
-          detail: { ...eventDetail, audio_url: audioUrl },
-        }))
-      }
-      if (isFinal) pendingSentenceEmotionCues = []
-      if (streamComplete) {
-        window.dispatchEvent(new CustomEvent('pet:tts-stream-complete', {
-          detail: { generationId: generationId || undefined },
-        }))
-        completeRuntimeRequest(runtime, requestId)
-      }
-    }
-
-    socketClient.on(SocketEvents.TTS_CHUNK, (data: unknown) => handleTtsAudio(data, false))
-    socketClient.on(SocketEvents.TTS_DONE, (data: unknown) => handleTtsAudio(data, true))
-
-    socketClient.on(SocketEvents.ERROR, (data: unknown) => {
-      const message = readString(data, 'message') || readString(data, 'error') || t('chatStore.serviceErrorFallback')
-      const code = readString(data, 'code')
-      if (code.startsWith('ASR_')) {
-        if (readString(data, 'session_id') !== state.currentSessionId) return
-        state.asrPartialText = ''
-        state.lastError = message
-        return
-      }
-      const runtime = resolveEventRuntime(data)
-      const isActiveSession = !runtime || runtime.sessionId === state.currentSessionId
-      const ownedRuntimeError = code.startsWith('LLM') || code.startsWith('GEN') || code.startsWith('AGENT') || code.startsWith('TTS') || code === 'chat_error'
-      if (ownedRuntimeError && (!runtime || !eventMatchesRuntime(data, runtime))) return
-      // Explain the failure the same way the REST panels do; a bare code or raw
-      // upstream text is not something a user can act on.
-      const explained = describeFailure(data, message)
-      if (isActiveSession) state.lastError = explained
-      if (code.startsWith('LLM') || code.startsWith('GEN') || code.startsWith('AGENT') || code === 'chat_error') {
-        if (runtime) {
-          runtime.isGenerating = false
-          runtime.currentText = ''
-          completeRuntimeRequest(runtime)
-          restorePendingDraft(runtime.sessionId)
-        }
-        if (isActiveSession) {
-          state.isGenerating = false
-          state.currentText = ''
-        }
-      }
-      if (code.startsWith('TTS')) {
-        if (isActiveSession) {
-          stopTtsPlaybackState()
-          window.dispatchEvent(createTtsStopEvent())
-        }
-        if (runtime) completeRuntimeRequest(runtime)
-      }
-      if (isActiveSession) ElMessage.error(explained)
-    })
+    socketClient.on(SocketEvents.ERROR, stream.handleError)
 
     if (typeof window !== 'undefined') {
-      window.addEventListener('pet:audio-started', handleAudioStarted)
-      window.addEventListener('pet:audio-progress', handleAudioProgress)
-      window.addEventListener('pet:audio-ended', handleAudioEnded)
-      window.addEventListener('pet:tts-stop', stopTtsPlaybackState)
+      window.addEventListener('pet:audio-started', playback.handleAudioStarted)
+      window.addEventListener('pet:audio-progress', playback.handleAudioProgress)
+      window.addEventListener('pet:audio-ended', playback.handleAudioEnded)
+      window.addEventListener('pet:tts-stop', playback.stopTtsPlaybackState)
     }
   }
 
   onScopeDispose(() => {
-    for (const pending of pendingInterrupts.values()) window.clearTimeout(pending.timeoutId)
-    pendingInterrupts.clear()
+    stream.clearPendingInterrupts()
     if (typeof window === 'undefined') return
-    window.removeEventListener('pet:audio-started', handleAudioStarted)
-    window.removeEventListener('pet:audio-progress', handleAudioProgress)
-    window.removeEventListener('pet:audio-ended', handleAudioEnded)
-    window.removeEventListener('pet:tts-stop', stopTtsPlaybackState)
+    window.removeEventListener('pet:audio-started', playback.handleAudioStarted)
+    window.removeEventListener('pet:audio-progress', playback.handleAudioProgress)
+    window.removeEventListener('pet:audio-ended', playback.handleAudioEnded)
+    window.removeEventListener('pet:tts-stop', playback.stopTtsPlaybackState)
   })
 
   const setChatOptions = (patch: Partial<ChatOptions>) => {
@@ -1002,30 +216,14 @@ export const useChatStore = defineStore('chat', () => {
   const setTtsEnabled = (enabled: boolean) => {
     setChatOptions({ tts_enabled: enabled })
     if (!enabled) {
-      stopTtsPlaybackState()
-      pendingSentenceEmotionCues = []
+      playback.stopTtsPlaybackState()
+      playback.clearSentenceEmotionCues()
       void petControl.stopLipSync().catch((error) => {
         console.debug('[ChatStore] failed to stop pet lip sync:', error)
       })
       window.dispatchEvent(createTtsStopEvent({ petLipSyncHandled: true }))
     }
   }
-
-  const requestChatOptions = (override?: Partial<ChatOptions>): ChatOptions => {
-    const workspaceModel = workspaceStore.activeWorkspace.default_model?.trim()
-    return normalizeChatOptions({
-      ...chatOptions,
-      ...(workspaceModel && !chatOptions.model ? { model: workspaceModel } : {}),
-      ...(override || {}),
-      prompt_profile: promptProfile.value || undefined,
-      prompt_mode: promptProfile.value?.mode || override?.prompt_mode || chatOptions.prompt_mode,
-    })
-  }
-
-  const isPetLinkEnabled = () => chatOptions.pet_link_enabled !== false
-  const isTtsEnabled = () => chatOptions.tts_enabled !== false
-
-  const activeContextMessages = () => state.messages.slice(Math.max(0, Math.min(state.contextStartIndex, state.messages.length)))
 
   const setContextStartIndex = (index: number) => {
     const nextIndex = Math.max(0, Math.min(Math.round(index), state.messages.length))
@@ -1035,322 +233,13 @@ export const useChatStore = defineStore('chat', () => {
     state.lastError = null
     state.lastAgentEnvelope = null
     state.agentEnvelopeTimeline = []
-    pendingMessageTraces.clear()
-    clearPendingUserMessage()
-  }
-
-  const sendChat = (text: string, options: SendChatOptions = {}) => {
-    const trimmed = text.trim()
-    if (!trimmed) return false
-
-    const socketClient = chatClient.getSocketClient()
-    if (!socketClient.isConnected()) {
-      const message = t('chatStore.channelNotConnected')
-      state.lastError = message
-      ElMessage.warning(message)
-      return false
-    }
-
-    // A new text turn supersedes any in-flight generation and queued speech.
-    // Without this, AudioPlayer can continue speaking the previous answer
-    // while the new answer is already rendered in the chat panel.
-    const activeRuntime = sessionRuntime[state.currentSessionId]
-    if (activeRuntime?.isGenerating || state.isTTSPlaying || state.isSpeaking) {
-      interrupt('manual')
-    }
-
-    const shouldAppendUser = options.appendUser !== false
-    const sessionId = state.currentSessionId
-    const workspaceId = state.currentWorkspaceId
-    let pendingUserIndex: number | null = null
-    const lastMessage = state.messages.at(-1)
-    if (shouldAppendUser && lastMessage?.content === trimmed && failedUserMessages.has(lastMessage)) {
-      pendingUserIndex = state.messages.length - 1
-      failedUserMessages.delete(lastMessage)
-    } else if (shouldAppendUser) {
-      pendingUserIndex = state.messages.push({ role: 'user', content: trimmed, timestamp: new Date().toISOString() }) - 1
-    } else {
-      const lastIndex = state.messages.length - 1
-      const lastMessage = state.messages[lastIndex]
-      if (lastMessage?.role === 'user' && lastMessage.id === undefined && lastMessage.content === trimmed) {
-        pendingUserIndex = lastIndex
-      }
-    }
-    if (pendingUserIndex !== null) {
-      pendingUserMessages.set(sessionId, {
-        content: trimmed,
-        message: state.messages[pendingUserIndex],
-        onFailure: options.onFailure,
-      })
-    }
-
-    const requestId = options.envelope?.requestId || createRequestId()
-    const requestOptions = requestChatOptions(options.chatOptions)
-    const runtimeRequest: RuntimeRequest = {
-      requestId,
-      generationId: options.envelope?.generationId || createGenerationId(),
-      turnId: options.envelope?.turnId || createTurnId(),
-      interruptionEpoch: options.envelope?.interruptionEpoch ?? getCompanionInterruptionEpoch(),
-      sessionId,
-      workspaceId,
-      ttsEnabled: requestOptions.tts_enabled !== false,
-      lastLlmSequence: -1,
-      llmFinalReceived: false,
-      conversationId: options.envelope?.conversationId || sessionId,
-      operationId: options.envelope?.operationId || createOperationId(),
-      runId: null,
-      stepIndex: options.envelope?.stepIndex ?? 0,
-    }
-    const runtime = ensureSessionRuntime(sessionId, workspaceId)
-    if (runtime.requestId) runtimeRequests.delete(runtime.requestId)
-    runtimeRequests.set(requestId, runtimeRequest)
-    currentRuntimeRequest = runtimeRequest
-    runtime.requestId = requestId
-    runtime.conversationId = runtimeRequest.conversationId
-    runtime.operationId = runtimeRequest.operationId
-    runtime.turnId = runtimeRequest.turnId
-    runtime.runId = runtimeRequest.runId
-    runtime.stepIndex = runtimeRequest.stepIndex
-    runtime.currentText = ''
-    runtime.isGenerating = true
-    runtime.unread = false
-    state.currentText = ''
-    state.isGenerating = true
-    state.lastError = null
-    pendingSentenceEmotionCues = []
-    if (isPetLinkEnabled()) {
-      void publishCompanionRuntimeEvent({
-        source: 'chat',
-        activity: 'thinking',
-        requestId,
-        interruptionEpoch: runtimeRequest.interruptionEpoch,
-      })
-    }
-
-    const contextMessages = activeContextMessages()
-    const petContext = isPetLinkEnabled() ? petControlContext.value || undefined : undefined
-    const dispatchAgentChat = () => {
-      const pendingRuntime = sessionRuntime[sessionId]
-      if (pendingRuntime?.requestId !== requestId || !pendingRuntime.isGenerating) return
-      const result = socketClient.sendAgentChat(
-        contextMessages,
-        sessionId,
-        petContext,
-        requestId,
-        workspaceId,
-        requestOptions,
-        runtimeRequest.interruptionEpoch,
-        runtimeRequest.generationId,
-        runtimeRequest.turnId,
-        {
-          conversationId: runtimeRequest.conversationId,
-          operationId: runtimeRequest.operationId,
-          stepIndex: runtimeRequest.stepIndex,
-          runId: runtimeRequest.runId || undefined,
-        },
-      )
-      if (result.status !== 'accepted') {
-        pendingRuntime.isGenerating = false
-        pendingRuntime.currentText = ''
-        completeRuntimeRequest(pendingRuntime, requestId)
-        const pending = pendingUserMessages.get(sessionId)
-        if (pending) failedUserMessages.add(pending.message)
-        clearPendingUserMessage(sessionId)
-        state.isGenerating = false
-        state.currentText = ''
-        state.lastError = t('chatStore.channelNotConnected')
-        return false
-      }
-      return true
-    }
-    return dispatchAgentChat() === true
-  }
-
-  const applyRealtimeInputPartial = (text: string) => {
-    state.asrPartialText = text.trim()
-    state.lastError = null
-  }
-
-  const applyRealtimeAssistantDelta = (text: string) => {
-    state.currentText = text
-    state.asrPartialText = ''
-    state.isGenerating = true
-    state.lastError = null
-  }
-
-  const setRealtimeRecording = (
-    recording: boolean,
-    identity?: { requestId: string; interruptionEpoch: number; generationId: string; turnId: string },
-  ) => {
-    state.isRecording = recording
-    if (recording) {
-      currentRealtimeRuntimeRequest = identity ?? {
-        requestId: `realtime_${createRequestId()}`,
-        interruptionEpoch: getCompanionInterruptionEpoch(),
-        generationId: createGenerationId(),
-        turnId: createTurnId(),
-      }
-      state.asrPartialText = ''
-      state.currentText = ''
-      state.lastError = null
-    }
-  }
-
-  const setRealtimePlayback = (playing: boolean) => {
-    state.isSpeaking = playing
-    state.isTTSPlaying = playing
-    if (isPetLinkEnabled()) {
-      void publishCompanionRuntimeEvent({
-        source: 'chat',
-        activity: playing ? 'speaking' : 'idle',
-        requestId: currentRealtimeRuntimeRequest?.requestId,
-        interruptionEpoch: currentRealtimeRuntimeRequest?.interruptionEpoch,
-      })
-    }
-  }
-
-  const completeRealtimeTurn = async (turn: RealtimeTurnRecord) => {
-    const userText = turn.userText.trim()
-    const assistantText = turn.assistantText.trim()
-    if (!userText || !assistantText) return
-    const currentRealtime = currentRealtimeRuntimeRequest
-
-    const timestamp = new Date().toISOString()
-    const isCurrentSession = turn.workspaceId === state.currentWorkspaceId
-      && turn.sessionId === state.currentSessionId
-    if (!turn.turnId || !turn.generationId || !turn.requestId) return
-    if (isCurrentSession && (!currentRealtime
-      || currentRealtime.interruptionEpoch !== turn.interruptionEpoch
-      || currentRealtime.generationId !== turn.generationId
-      || currentRealtime.requestId !== turn.requestId)) return
-    const envelope = normalizeActionEnvelope(turn.actionEnvelope)
-    const traces = readTraceMetadata(turn.actionEnvelope)
-    let userIndex = -1
-    let assistantIndex = -1
-    if (isCurrentSession) {
-      userIndex = state.messages.push({ role: 'user', content: userText, timestamp }) - 1
-      assistantIndex = state.messages.push({ role: 'assistant', content: assistantText, timestamp }) - 1
-      const localAssistant = state.messages[assistantIndex]
-      if (localAssistant && traces) Object.assign(localAssistant, traces)
-      state.lastAgentEnvelope = envelope
-      if (envelope) {
-        state.agentEnvelopeTimeline.unshift({ received_at: timestamp, ...envelope })
-        state.agentEnvelopeTimeline = state.agentEnvelopeTimeline.slice(0, 10)
-        window.dispatchEvent(new CustomEvent('pet:agent-result', { detail: envelope }))
-      }
-      state.currentText = ''
-      state.asrPartialText = ''
-      state.isGenerating = false
-      state.lastError = null
-      if (isPetLinkEnabled()) {
-        void publishCompanionRuntimeEvent({
-          source: 'chat',
-          activity: 'idle',
-          durationMs: 800,
-          requestId: currentRealtimeRuntimeRequest?.requestId,
-          interruptionEpoch: currentRealtimeRuntimeRequest?.interruptionEpoch,
-        })
-      }
-    } else {
-      const runtime = ensureSessionRuntime(turn.sessionId, turn.workspaceId)
-      runtime.unread = true
-    }
-
-    // Keep references to the originating messages across session/history changes.
-    const userMessage = userIndex >= 0 ? state.messages[userIndex] : undefined
-    const assistantMessage = assistantIndex >= 0 ? state.messages[assistantIndex] : undefined
-    try {
-      const saved = await requestJson<RealtimeTranscriptResponse>(`${API_ORIGIN}/api/realtime/transcript`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          workspace_id: turn.workspaceId,
-          session_id: turn.sessionId,
-          turn_id: turn.turnId,
-          user_text: userText,
-          assistant_text: assistantText,
-          tool_trace: traces?.tool_trace,
-          memory_trace: traces?.memory_trace,
-        }),
-      })
-      const userMessageId = readMessageId(saved.user_message, 'id')
-      const assistantMessageId = readMessageId(saved.assistant_message, 'id')
-      if (userMessage && userMessageId !== undefined) {
-        userMessage.id = userMessageId
-        userMessage.timestamp = saved.user_message?.timestamp || userMessage.timestamp
-      }
-      if (assistantMessage && assistantMessageId !== undefined) {
-        assistantMessage.id = assistantMessageId
-        assistantMessage.timestamp = saved.assistant_message?.timestamp || assistantMessage.timestamp
-      }
-    } catch (error) {
-      console.warn('[ChatStore] failed to persist realtime transcript:', error)
-    }
-  }
-
-  const setRealtimeError = (message: string) => {
-    state.lastError = message
-    state.realtimeStatus = 'error'
-    state.isGenerating = false
-    state.currentText = ''
-    state.asrPartialText = ''
-    setRealtimeRecording(false)
-    setRealtimePlayback(false)
-  }
-
-  const setRealtimeStatus = (status: ChatStoreState['realtimeStatus']) => {
-    state.realtimeStatus = status
-  }
-
-  const interrupt = (source: 'manual' | 'voice' = 'manual') => {
-    void publishCompanionInterrupt('chat')
-    window.dispatchEvent(new CustomEvent('pet:realtime-interrupt', { detail: { source } }))
-    const socketClient = chatClient.getSocketClient()
-    if (socketClient.isConnected()) {
-      const requestId = sessionRuntime[state.currentSessionId]?.requestId || `interrupt_${createRequestId()}`
-      const sessionId = state.currentSessionId
-      const timeoutId = window.setTimeout(() => pendingInterrupts.delete(requestId), 2000)
-      pendingInterrupts.set(requestId, {
-        startedAt: performance.now(),
-        sessionId,
-        timeoutId,
-      })
-      const result = socketClient.sendInterrupt(state.currentSessionId, requestId, source)
-      if (result.status !== 'accepted') {
-        window.clearTimeout(timeoutId)
-        pendingInterrupts.delete(requestId)
-        ElMessage.info(t('chatStore.interruptLocalOnly'))
-      }
-    } else {
-      ElMessage.info(t('chatStore.interruptLocalOnly'))
-    }
-
-    state.isGenerating = false
-    state.currentText = ''
-    const runtime = ensureSessionRuntime(state.currentSessionId, state.currentWorkspaceId)
-    runtime.isGenerating = false
-    runtime.currentText = ''
-    if (runtime.requestId) {
-      const request = runtimeRequests.get(runtime.requestId)
-      if (request) rememberBlockedTtsGeneration(request.generationId)
-      runtimeRequests.delete(runtime.requestId)
-    }
-    runtime.requestId = null
-    currentRuntimeRequest = null
-    clearPendingUserMessage(runtime.sessionId)
-    stopTtsPlaybackState()
-    pendingSentenceEmotionCues = []
-    void petControl.stopLipSync({ interrupted: true }).catch((error) => {
-      console.debug('[ChatStore] failed to stop pet lip sync:', error)
-    })
-    window.dispatchEvent(createTtsStopEvent({ interrupted: true, petLipSyncHandled: true }))
+    toolProjection.clearPendingTraces()
+    stream.clearPendingUserMessage()
   }
 
   const setPetControlContext = (context: PetControlContextPayload) => {
     petControlContext.value = context
   }
-
-  const getPetControlContext = () => isPetLinkEnabled() ? petControlContext.value : null
 
   const setCompanionPersonaPrompt = (prompt: string | null) => {
     companionPersonaPrompt.value = prompt?.trim() || null
@@ -1358,58 +247,6 @@ export const useChatStore = defineStore('chat', () => {
 
   const setPromptProfile = (profile: ChatPromptProfile | null) => {
     promptProfile.value = profile ? normalizePromptProfile(profile) ?? null : null
-  }
-
-  const setWorkspaceContext = (workspaceId: string, sessionId: string) => {
-    historyLoadEpoch += 1
-    if (state.currentSessionId !== sessionId || state.currentWorkspaceId !== workspaceId) {
-      const previous = sessionRuntime[state.currentSessionId]
-      const previousRequest = previous ? requestForRuntime(previous) : undefined
-      if (previousRequest) rememberBlockedTtsGeneration(previousRequest.generationId)
-      if (activePlaybackGenerationId) rememberBlockedTtsGeneration(activePlaybackGenerationId)
-      stopTtsPlaybackState()
-      pendingSentenceEmotionCues = []
-      currentRealtimeRuntimeRequest = null
-      state.isRecording = false
-      window.dispatchEvent(new CustomEvent('pet:realtime-interrupt', { detail: { source: 'manual' } }))
-      window.dispatchEvent(createTtsStopEvent({ interrupted: true }))
-      state.messages = []
-      state.contextStartIndex = 0
-      state.lastAgentEnvelope = null
-      state.agentEnvelopeTimeline = []
-    }
-    state.currentWorkspaceId = workspaceId
-    state.currentSessionId = sessionId
-    const runtime = ensureSessionRuntime(sessionId, workspaceId)
-    state.currentText = runtime.currentText
-    state.isGenerating = runtime.isGenerating
-    state.asrPartialText = ''
-    state.lastError = null
-    currentRuntimeRequest = runtime.requestId ? runtimeRequests.get(runtime.requestId) || null : null
-    markSessionRead(sessionId)
-  }
-
-  const loadHistory = async (sessionId: string, workspaceId?: string) => {
-    setWorkspaceContext(workspaceId || state.currentWorkspaceId, sessionId)
-    const requestEpoch = ++historyLoadEpoch
-    const messagesAtStart = new Set(state.messages)
-    const payload = await requestJson<{ history: ChatHistoryRecord[] }>(
-      withWorkspaceQuery(`${CONTROL_ORIGIN}/api/history/${encodeURIComponent(sessionId)}?limit=50`, workspaceId),
-    )
-    if (requestEpoch !== historyLoadEpoch || state.currentSessionId !== sessionId) return
-    const localMessages = state.messages.filter((message) => message.id === undefined || !messagesAtStart.has(message))
-    const historyMessages = projectHistoryMessages(payload.history)
-    const persistedIds = new Set(historyMessages.flatMap((message) => message.id === undefined ? [] : [message.id]))
-    state.messages = [...historyMessages, ...localMessages.filter((message) => message.id === undefined || !persistedIds.has(message.id))]
-    state.contextStartIndex = 0
-    const runtime = ensureSessionRuntime(sessionId, workspaceId || state.currentWorkspaceId)
-    state.currentText = runtime.currentText
-    state.asrPartialText = ''
-    state.isGenerating = runtime.isGenerating
-    state.lastError = null
-    state.lastAgentEnvelope = null
-    state.agentEnvelopeTimeline = []
-    markSessionRead(sessionId)
   }
 
   const appendLocalAdvice = (text: string, source = 'behavior'): ChatAdviceItem | null => {
@@ -1528,7 +365,7 @@ export const useChatStore = defineStore('chat', () => {
     if (!message || message.role !== 'user') return 0
     const persistedRemoved = await trimMessagesAfter(index, workspaceId)
     if (state.messages === messages && messages.includes(message)) {
-      sendChat(message.content, { appendUser: false })
+      stream.sendChat(message.content, { appendUser: false })
     }
     return persistedRemoved
   }
@@ -1536,15 +373,15 @@ export const useChatStore = defineStore('chat', () => {
   const clearConversationMessages = async (workspaceId?: string) => {
     const messages = state.messages
     if (!state.currentSessionId) {
-      clearLocalMessages()
+      session.clearLocalMessages()
       return false
     }
     if (!state.messages.some((message) => message.id !== undefined && message.id !== null)) {
-      clearLocalMessages()
+      session.clearLocalMessages()
       return false
     }
     await requestJson<{ status: string }>(withWorkspaceQuery(`${CONTROL_ORIGIN}/api/sessions/${encodeURIComponent(state.currentSessionId)}/messages`, workspaceId), { method: 'DELETE' })
-    if (state.messages === messages) clearLocalMessages()
+    if (state.messages === messages) session.clearLocalMessages()
     return true
   }
 
@@ -1586,17 +423,6 @@ export const useChatStore = defineStore('chat', () => {
     await copyMessage(lastAssistant.content)
   }
 
-  const clearLocalMessages = () => {
-    historyLoadEpoch += 1
-    state.messages = []
-    state.contextStartIndex = 0
-    state.currentText = ''
-    state.asrPartialText = ''
-    state.lastError = null
-    state.lastAgentEnvelope = null
-    state.agentEnvelopeTimeline = []
-  }
-
   const clearContext = () => {
     const timestamp = new Date().toISOString()
     state.messages.push({
@@ -1610,7 +436,7 @@ export const useChatStore = defineStore('chat', () => {
     state.lastError = null
     state.lastAgentEnvelope = null
     state.agentEnvelopeTimeline = []
-    clearPendingUserMessage()
+    stream.clearPendingUserMessage()
   }
 
   const translateText = async (text: string, targetLanguage?: string) => {
@@ -1632,31 +458,31 @@ export const useChatStore = defineStore('chat', () => {
     state,
     chatOptions,
     sessionRuntime,
-    runningSessionIds,
-    unreadSessionIds,
-    isSessionGenerating,
-    markSessionRead,
+    runningSessionIds: session.runningSessionIds,
+    unreadSessionIds: session.unreadSessionIds,
+    isSessionGenerating: session.isSessionGenerating,
+    markSessionRead: session.markSessionRead,
     initChatStore,
-    sendChat,
-    applyRealtimeInputPartial,
-    applyRealtimeAssistantDelta,
-    setRealtimeRecording,
-    setRealtimePlayback,
-    completeRealtimeTurn,
-    getCurrentRealtimeIdentity: () => currentRealtimeRuntimeRequest,
-    setRealtimeError,
-    setRealtimeStatus,
+    sendChat: stream.sendChat,
+    applyRealtimeInputPartial: realtime.applyRealtimeInputPartial,
+    applyRealtimeAssistantDelta: realtime.applyRealtimeAssistantDelta,
+    setRealtimeRecording: realtime.setRealtimeRecording,
+    setRealtimePlayback: realtime.setRealtimePlayback,
+    completeRealtimeTurn: realtime.completeRealtimeTurn,
+    getCurrentRealtimeIdentity: realtime.getCurrentRealtimeIdentity,
+    setRealtimeError: realtime.setRealtimeError,
+    setRealtimeStatus: realtime.setRealtimeStatus,
     setChatOptions,
     setTtsEnabled,
     activeContextMessages,
     setContextStartIndex,
-    interrupt,
+    interrupt: stream.interrupt,
     setPetControlContext,
     getPetControlContext,
     setCompanionPersonaPrompt,
     setPromptProfile,
-    setWorkspaceContext,
-    loadHistory,
+    setWorkspaceContext: session.setWorkspaceContext,
+    loadHistory: session.loadHistory,
     appendLocalAdvice,
     appendAdviceMessage,
     promoteAdviceToMessage,
@@ -1672,7 +498,7 @@ export const useChatStore = defineStore('chat', () => {
     transcriptText,
     copyTranscript,
     copyLastAssistantMessage,
-    clearLocalMessages,
+    clearLocalMessages: session.clearLocalMessages,
     clearContext,
     translateText,
     notifications,
