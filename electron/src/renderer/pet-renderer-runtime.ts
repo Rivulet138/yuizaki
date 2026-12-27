@@ -39,3 +39,25 @@ export function detachWindowListeners(handlers: PetRendererWindowHandlers): void
   window.removeEventListener('error', handlers.handleWindowError)
   window.removeEventListener('unhandledrejection', handlers.handleUnhandledRejection)
 }
+
+
+export interface PetRendererGlobalListenerOptions {
+  active: boolean;
+  handlers: PetRendererWindowHandlers;
+  handleVisibilityChange: () => void;
+  setKeyboardActive: (active: boolean) => void;
+}
+
+export function syncPetRendererGlobalListeners(
+  options: PetRendererGlobalListenerOptions,
+): void {
+  const updateListeners = options.active ? attachWindowListeners : detachWindowListeners;
+  updateListeners(options.handlers);
+  if (options.active) {
+    document.addEventListener("visibilitychange", options.handleVisibilityChange);
+    options.setKeyboardActive(true);
+  } else {
+    document.removeEventListener("visibilitychange", options.handleVisibilityChange);
+    options.setKeyboardActive(false);
+  }
+}

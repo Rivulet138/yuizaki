@@ -66,8 +66,7 @@ import {
 	isPointInsideInteractionArea,
 } from "./pet-renderer-layout";
 import {
-	attachWindowListeners,
-	detachWindowListeners,
+	syncPetRendererGlobalListeners,
 } from "./pet-renderer-runtime";
 import type { VisualBounds } from "./pet-renderer-transform";
 import { PetVisualCalibrationController } from "./pet-visual-calibration";
@@ -664,28 +663,26 @@ class PetRenderer {
 	}
 
 	private setupGlobalListeners(active = true): void {
-		const updateListeners = active ? attachWindowListeners : detachWindowListeners;
-		updateListeners({
-			handleWindowMouseDown: this.handleWindowMouseDown,
-			handleWindowMouseMove: this.handleWindowMouseMove,
-			handleWindowMouseUp: this.handleWindowMouseUp,
-			handleWindowPointerCancel: this.handleWindowPointerCancel,
-			handleWindowMouseLeave: this.handleWindowMouseLeave,
-			handleWindowBlur: this.handleWindowBlur,
-			handleWindowWheel: this.handleWindowWheel,
-			handleResize: this.handleResize,
-			handleWindowContextMenu: this.handleWindowContextMenu,
-			handleWindowError: this.handleWindowError,
-			handleUnhandledRejection: this.handleUnhandledRejection,
+		syncPetRendererGlobalListeners({
+			active,
+			handlers: {
+				handleWindowMouseDown: this.handleWindowMouseDown,
+				handleWindowMouseMove: this.handleWindowMouseMove,
+				handleWindowMouseUp: this.handleWindowMouseUp,
+				handleWindowPointerCancel: this.handleWindowPointerCancel,
+				handleWindowMouseLeave: this.handleWindowMouseLeave,
+				handleWindowBlur: this.handleWindowBlur,
+				handleWindowWheel: this.handleWindowWheel,
+				handleResize: this.handleResize,
+				handleWindowContextMenu: this.handleWindowContextMenu,
+				handleWindowError: this.handleWindowError,
+				handleUnhandledRejection: this.handleUnhandledRejection,
+			},
+			handleVisibilityChange: this.handleVisibilityChange,
+			setKeyboardActive: (enabled) => this.adjustmentController?.setKeyboardActive(enabled),
 		});
-		if (active) {
-			document.addEventListener('visibilitychange', this.handleVisibilityChange);
-			this.adjustmentController?.setKeyboardActive(true);
-		} else {
-			document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-			this.adjustmentController?.setKeyboardActive(false);
-		}
 	}
+
 
 	private installEasyLive2DInteractivity(): void {
 		if (!this.model) {
