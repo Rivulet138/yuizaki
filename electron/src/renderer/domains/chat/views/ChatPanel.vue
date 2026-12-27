@@ -338,7 +338,6 @@ import 'element-plus/es/components/dropdown/style/css'
 import 'element-plus/es/components/dropdown-item/style/css'
 import 'element-plus/es/components/dropdown-menu/style/css'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import type { Component } from 'vue'
 import { ElDialog, ElMessage, ElInput } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
 import 'element-plus/es/components/input/style/css'
@@ -350,15 +349,11 @@ import {
   Close,
   Expand,
   FolderOpened,
-  FullScreen,
-  Headset,
   Fold,
-  MagicStick,
   Microphone,
   MoreFilled,
   Moon,
   Promotion,
-  RefreshRight,
   Search,
   Setting,
   StarFilled,
@@ -379,6 +374,7 @@ import { useMessageActions } from '../composables/useMessageActions'
 import { useSessionActions } from '../composables/useSessionActions'
 import { useSessionDrafts } from '../composables/useSessionDrafts'
 import { useSessionViewState } from '../composables/useSessionViewState'
+import { useComposerToolRegistry, type ComposerToolDefinition } from '../composables/useComposerToolRegistry'
 import ChatMessageList from '../components/ChatMessageList.vue'
 import SessionRail from '../components/SessionRail.vue'
 import ChatPlaybackBar from '../components/ChatPlaybackBar.vue'
@@ -399,25 +395,6 @@ import type { WorkspacePromptMode } from '@/../shared/workspace'
 type ReasoningOption = NonNullable<ChatOptions['reasoning_effort']>
 type ResponseModeOption = NonNullable<ChatOptions['response_mode']>
 type PromptModeOption = WorkspacePromptMode
-type ComposerToolId =
-  | 'attach'
-  | 'quickPhrases'
-  | 'expandInput'
-  | 'voiceInput'
-  | 'webSearch'
-  | 'translate'
-  | 'voiceStatus'
-
-interface ComposerToolDefinition {
-  id: ComposerToolId
-  label: string
-  icon: Component
-  title?: string
-  active?: boolean
-  disabled?: boolean
-  run: () => void | Promise<void>
-}
-
 type RequiredChatOptions = ChatOptions & {
   model: string
   temperature: number
@@ -487,16 +464,6 @@ const showScrollBtn = ref(false)
 const dragOver = ref(false)
 const toolsExpanded = ref(false)
 const CHAT_SESSION_RAIL_STORAGE_KEY = 'yuizaki.chat.sessionRailVisible'
-const primaryComposerToolOrder: ComposerToolId[] = [
-  'attach',
-  'quickPhrases',
-  'expandInput',
-  'voiceInput',
-  'webSearch',
-  'translate',
-  'voiceStatus',
-]
-
 const loadSessionRailVisibility = () => {
   if (typeof window === 'undefined') return true
   try {
@@ -678,60 +645,22 @@ watch(maxChatOutputTokens, (limit) => {
     chatStore.setChatOptions({ max_tokens: limit })
   }
 }, { immediate: true })
-const composerToolRegistry = computed<Record<ComposerToolId, ComposerToolDefinition>>(() => ({
-  attach: {
-    id: 'attach',
-    label: t('chat.tool.attach'),
-    title: t('chat.attachment.supported'),
-    icon: FolderOpened,
-    run: triggerFilePicker,
-  },
-  quickPhrases: {
-    id: 'quickPhrases',
-    label: t('chat.tool.quickPhrases'),
-    icon: MagicStick,
-    run: () => openQuickPanel('slash'),
-  },
-  expandInput: {
-    id: 'expandInput',
-    label: t('chat.tool.expandInput'),
-    icon: FullScreen,
-    run: openExpandedComposer,
-  },
-  voiceInput: {
-    id: 'voiceInput',
-    label: isRecording.value ? t('chat.tool.endRecording') : t('chat.tool.voiceInput'),
-    icon: Microphone,
-    active: isRecording.value,
-    disabled: !socketDomain.isConnected.value,
-    run: toggleMic,
-  },
-  webSearch: {
-    id: 'webSearch',
-    label: t('chat.tool.webSearch'),
-    title: webSearchLabel.value,
-    icon: Search,
-    active: chatOptions.web_search_enabled,
-    run: toggleWebSearch,
-  },
-  translate: {
-    id: 'translate',
-    label: t('chat.tool.translateInput'),
-    icon: RefreshRight,
-    disabled: !inputText.value.trim() || composerTranslating.value,
-    run: () => { void translateComposerInput() },
-  },
-  voiceStatus: {
-    id: 'voiceStatus',
-    label: toolsExpanded.value ? t('chat.tool.collapseVoiceStatus') : t('chat.tool.voiceStatus'),
-    icon: Headset,
-    active: toolsExpanded.value,
-    run: () => { toolsExpanded.value = !toolsExpanded.value },
-  },
-}))
-const visibleComposerTools = computed(() => primaryComposerToolOrder
-  .map((id) => composerToolRegistry.value[id])
-  .filter((tool): tool is ComposerToolDefinition => Boolean(tool)))
+const { visibleComposerTools } = useComposerToolRegistry({
+  t,
+  inputText,
+  isRecording,
+  isConnected: socketDomain.isConnected,
+  chatOptions,
+  webSearchLabel,
+  composerTranslating,
+  toolsExpanded,
+  triggerFilePicker,
+  openQuickPhrases: () => openQuickPanel('slash'),
+  openExpandedComposer,
+  toggleMic,
+  toggleWebSearch: () => toggleWebSearch(),
+  translateComposerInput,
+})
 const showRealtimeRecovery = computed(() => shouldOfferRealtimeRecovery({
   responseMode: chatOptions.response_mode,
   recording: isRecording.value,
