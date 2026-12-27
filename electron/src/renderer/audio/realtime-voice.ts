@@ -1,12 +1,11 @@
-import { API_ORIGIN, requestJson } from '@/api/clients/http-client'
 import type { PetControlContextPayload } from '@/../shared/types'
 import { RealtimeOutputAudioController } from './realtime-output-audio'
 import { RealtimeServerIdentityState } from './realtime-server-identity-state'
 import { REALTIME_AGENT_TOOL_NAME } from './realtime-agent-protocol'
 import { RealtimeAgentDelegation } from './realtime-agent-delegation'
+import { openRealtimeVoiceConnection, type RealtimeVoiceConnectionIdentity } from './realtime-voice-connection'
 
 import type {
-  ClientSecretResponse,
   RealtimeServerEvent,
   PendingInputCommit,
   RealtimeVoiceListener,
@@ -17,7 +16,7 @@ import type {
   RealtimeVoiceSessionOptions,
   RealtimeVoiceEventMap,
 } from './realtime-voice-contract'
-import { isRecord, readString, responseErrorMessage, waitForIceGathering } from './realtime-voice-transport'
+import { isRecord, readString } from './realtime-voice-transport'
 export type {
   RealtimeVoiceStatus,
   RealtimeVoiceScope,
@@ -28,7 +27,6 @@ export type {
   RealtimeVoiceEventMap,
 } from './realtime-voice-contract'
 
-const REALTIME_CALLS_URL = 'https://api.openai.com/v1/realtime/calls'
 const MIN_PUSH_TO_TALK_MS = 120
 // Keep a short tail for provider transcript ordering without adding a full
 // second of dead air after audio has already finished.
@@ -351,124 +349,41 @@ export class RealtimeVoiceSession {
   }
 
   private async openConnection(options: { workspaceId: string; sessionId: string; audioInputDeviceId?: string }): Promise<void> {
-    const connectStartedAt = performance.now()
-    this.disposeConnection()
-    this.setStatus('connecting')
-    this.audioInputDeviceId = options.audioInputDeviceId?.trim() || ''
-    this.workspaceId = options.workspaceId
-    this.sessionId = options.sessionId
-
-    const secret = await requestJson<ClientSecretResponse>(`${API_ORIGIN}/api/realtime/client-secret`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        workspace_id: options.workspaceId,
-        session_id: options.sessionId,
-        voice_mode: this.voiceMode,
-        vad_eagerness: this.vadEagerness,
-      }),
-    })
-    if (!secret.client_secret.startsWith('ek_')) {
-      throw new Error('Backend returned an invalid Realtime client secret')
-    }
-    this.model = secret.model
-    this.agentModel = readString(secret.agent_model).trim()
-
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-        ...(this.audioInputDeviceId ? { deviceId: { ideal: this.audioInputDeviceId } } : {}),
+    await openRealtimeVoiceConnection(options, {
+      voiceMode: this.voiceMode,
+      vadEagerness: this.vadEagerness,
+      disposeConnection: () => this.disposeConnection(),
+      setStatus: (status) => this.setStatus(status),
+      setConnectionIdentity: (identity: RealtimeVoiceConnectionIdentity) => {
+        this.audioInputDeviceId = identity.audioInputDeviceId
+        this.workspaceId = identity.workspaceId
+        this.sessionId = identity.sessionId
+        this.model = identity.model
+        this.agentModel = identity.agentModel
       },
-    })
-    const track = stream.getAudioTracks()[0]
-    if (!track) {
-      stream.getTracks().forEach((item) => item.stop())
-      throw new Error('No microphone audio track is available')
-    }
-    track.enabled = false
-
-    const peer = new RTCPeerConnection()
-    const audioElement = document.createElement('audio')
-    audioElement.autoplay = true
-    audioElement.setAttribute('aria-hidden', 'true')
-    audioElement.style.display = 'none'
-    document.body.appendChild(audioElement)
-    peer.ontrack = (event) => {
-      const remoteStream = event.streams[0] ?? new MediaStream([event.track])
-      audioElement.srcObject = remoteStream
-      this.outputAudio.attach(remoteStream)
-      void audioElement.play().catch(() => undefined)
-    }
-    peer.onconnectionstatechange = () => {
-      if (peer.connectionState === 'connected') {
-        this.clearDisconnectTimer()
-        return
-      }
-      if (peer.connectionState === 'failed' || peer.connectionState === 'closed') {
-        this.failConnection(peer)
-        return
-      }
-      if (peer.connectionState === 'disconnected' && this.disconnectTimer === null) {
-        this.disconnectTimer = window.setTimeout(() => {
-          this.disconnectTimer = null
-          if (peer.connectionState === 'disconnected') this.failConnection(peer)
-        }, DISCONNECT_GRACE_MS)
-      }
-    }
-    peer.addTrack(track, stream)
-
-    const dataChannel = peer.createDataChannel('oai-events')
-    const channelReady = new Promise<void>((resolve, reject) => {
-      const timeoutId = window.setTimeout(
-        () => reject(new Error('Realtime data channel timed out')),
-        10_000,
-      )
-      dataChannel.addEventListener('open', () => {
-        clearTimeout(timeoutId)
-        resolve()
-      }, { once: true })
-      dataChannel.addEventListener('error', () => {
-        clearTimeout(timeoutId)
-        reject(new Error('Realtime data channel failed'))
-      }, { once: true })
-    })
-    dataChannel.addEventListener('message', (event) => this.handleServerEvent(event.data))
-
-    this.peer = peer
-    this.dataChannel = dataChannel
-    this.mediaStream = stream
-    this.audioElement = audioElement
-
-    const offer = await peer.createOffer()
-    await peer.setLocalDescription(offer)
-    await waitForIceGathering(peer)
-    const sdp = peer.localDescription?.sdp
-    if (!sdp) throw new Error('Realtime WebRTC offer did not contain SDP')
-
-    const answer = await fetch(REALTIME_CALLS_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${secret.client_secret}`,
-        'Content-Type': 'application/sdp',
+      outputAudio: this.outputAudio,
+      clearDisconnectTimer: () => this.clearDisconnectTimer(),
+      handleDisconnected: (peer) => this.handlePeerDisconnected(peer),
+      failConnection: (peer) => this.failConnection(peer),
+      handleServerEvent: (raw) => this.handleServerEvent(raw),
+      setConnectionResources: ({ peer, dataChannel, mediaStream, audioElement }) => {
+        this.peer = peer
+        this.dataChannel = dataChannel
+        this.mediaStream = mediaStream
+        this.audioElement = audioElement
       },
-      body: sdp,
+      setConnectedAt: (connectedAt) => { this.connectedAt = connectedAt },
+      setPressStartedAt: (startedAt) => { this.pressStartedAt = startedAt },
+      emitConnect: ({ elapsedMs }) => this.emit('connect', { ...this.currentScope(), elapsedMs }),
     })
-    if (!answer.ok) throw new Error(await responseErrorMessage(answer))
-    await peer.setRemoteDescription({ type: 'answer', sdp: await answer.text() })
-    await channelReady
-    this.connectedAt = Date.now()
-    this.setStatus('ready')
-    if (this.voiceMode === 'continuous') {
-      const track = this.mediaStream?.getAudioTracks()[0]
-      if (track) {
-        track.enabled = true
-        this.pressStartedAt = performance.now()
-        this.setStatus('recording')
-      }
-    }
-    this.emit('connect', { ...this.currentScope(), elapsedMs: Math.max(0, performance.now() - connectStartedAt) })
+  }
+
+  private handlePeerDisconnected(peer: RTCPeerConnection): void {
+    if (this.disconnectTimer !== null) return
+    this.disconnectTimer = window.setTimeout(() => {
+      this.disconnectTimer = null
+      if (peer.connectionState === 'disconnected') this.failConnection(peer)
+    }, DISCONNECT_GRACE_MS)
   }
 
   private handleServerEvent(raw: unknown): void {
