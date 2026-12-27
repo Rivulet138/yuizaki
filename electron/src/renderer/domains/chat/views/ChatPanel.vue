@@ -281,49 +281,29 @@
       </div>
     </div>
 
-    <el-dialog v-model="expandedComposerVisible" :title="t('chat.dialog.expandedTitle')" width="min(560px, calc(100vw - 32px))" append-to-body>
-      <el-input
-        v-model="expandedComposerText"
-        type="textarea"
-        :autosize="{ minRows: 8, maxRows: 14 }"
-        resize="vertical"
-        :placeholder="t('chat.dialog.inputPlaceholder')"
-      />
-      <template #footer>
-        <el-button @click="expandedComposerVisible = false">{{ t('chat.action.cancel') }}</el-button>
-        <el-button plain @click="applyExpandedComposer">{{ t('chat.action.apply') }}</el-button>
-        <el-button type="primary" :disabled="!expandedComposerText.trim()" @click="sendExpandedComposer">{{ t('chat.action.send') }}</el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog v-model="quickPhraseDialogVisible" :title="t('chat.dialog.quickPhrasesTitle')" width="min(560px, calc(100vw - 32px))" append-to-body>
-      <div class="phrase-manager">
-        <article v-for="phrase in quickPhrases" :key="phrase.id" class="phrase-row">
-          <el-input v-model="phrase.label" size="small" :placeholder="t('chat.dialog.phraseTitlePlaceholder')" />
-          <el-input v-model="phrase.text" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" resize="none" :placeholder="t('chat.dialog.phraseTextPlaceholder')" />
-          <el-button type="primary" link @click="insertQuickPhrase(phrase.text)">{{ t('chat.action.insert') }}</el-button>
-          <el-button type="danger" link @click="removeQuickPhrase(phrase.id)">{{ t('chat.action.delete') }}</el-button>
-        </article>
-        <div class="phrase-create-row">
-          <el-input v-model="quickPhraseDraft.label" size="small" :placeholder="t('chat.dialog.newPhraseTitlePlaceholder')" />
-          <el-input v-model="quickPhraseDraft.text" type="textarea" :autosize="{ minRows: 2, maxRows: 5 }" resize="none" :placeholder="t('chat.dialog.newPhraseTextPlaceholder')" />
-          <el-button type="primary" :disabled="!quickPhraseDraft.label.trim() || !quickPhraseDraft.text.trim()" @click="addQuickPhrase">{{ t('chat.action.add') }}</el-button>
-        </div>
-      </div>
-      <template #footer>
-        <el-button @click="resetQuickPhrases">{{ t('chat.action.reset') }}</el-button>
-        <el-button type="primary" @click="quickPhraseDialogVisible = false">{{ t('chat.action.done') }}</el-button>
-      </template>
-    </el-dialog>
-
-    <el-dialog v-model="translationDialogVisible" :title="translationDialogTitle" width="min(520px, calc(100vw - 32px))" append-to-body>
-      <div class="translation-result">{{ translationResult }}</div>
-      <template #footer>
-        <el-button @click="translationDialogVisible = false">{{ t('chat.action.close') }}</el-button>
-        <el-button plain :disabled="!translationResult" @click="handleCopy(translationResult)">{{ t('chat.action.copy') }}</el-button>
-        <el-button type="primary" :disabled="!translationResult" @click="applyTranslationToInput">{{ t('chat.action.applyToInput') }}</el-button>
-      </template>
-    </el-dialog>
+    <ChatPanelDialogs
+      :expanded-composer-visible="expandedComposerVisible"
+      :expanded-composer-text="expandedComposerText"
+      :quick-phrase-dialog-visible="quickPhraseDialogVisible"
+      :quick-phrases="quickPhrases"
+      :quick-phrase-draft="quickPhraseDraft"
+      :translation-dialog-visible="translationDialogVisible"
+      :translation-dialog-title="translationDialogTitle"
+      :translation-result="translationResult"
+      @update:expanded-composer-visible="expandedComposerVisible = $event"
+      @update:expanded-composer-text="expandedComposerText = $event"
+      @apply-expanded-composer="applyExpandedComposer"
+      @send-expanded-composer="sendExpandedComposer"
+      @update:quick-phrase-dialog-visible="quickPhraseDialogVisible = $event"
+      @update-quick-phrase-draft="updateQuickPhraseDraft"
+      @insert-quick-phrase="insertQuickPhrase"
+      @remove-quick-phrase="removeQuickPhrase"
+      @add-quick-phrase="addQuickPhrase"
+      @reset-quick-phrases="resetQuickPhrases"
+      @update:translation-dialog-visible="translationDialogVisible = $event"
+      @copy-translation="handleCopy"
+      @apply-translation-to-input="applyTranslationToInput"
+    />
   </PanelShell>
 </template>
 
@@ -331,14 +311,13 @@
 import { ElIcon, ElTooltip } from 'element-plus'
 import 'element-plus/es/components/icon/style/css'
 import 'element-plus/es/components/tooltip/style/css'
-import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
 import { ElDropdown, ElDropdownItem, ElDropdownMenu } from 'element-plus'
 import 'element-plus/es/components/dropdown/style/css'
 import 'element-plus/es/components/dropdown-item/style/css'
 import 'element-plus/es/components/dropdown-menu/style/css'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElDialog, ElMessage, ElInput } from 'element-plus'
+import { ElMessage, ElInput } from 'element-plus'
 import 'element-plus/es/components/dialog/style/css'
 import 'element-plus/es/components/input/style/css'
 import {
@@ -381,6 +360,7 @@ import SessionRail from '../components/SessionRail.vue'
 import ChatPlaybackBar from '../components/ChatPlaybackBar.vue'
 import ChatRuntimeSettings, { type ChatRuntimeSettingsModel } from '../components/ChatRuntimeSettings.vue'
 import ChatVoiceStatus from '../components/ChatVoiceStatus.vue'
+import ChatPanelDialogs from '../components/ChatPanelDialogs.vue'
 import { shouldOfferRealtimeInterrupt, shouldOfferRealtimeRecovery } from '@/app/runtime/realtimeRecoveryPolicy'
 import { useChatStore } from '@/stores/chatStore'
 import { useSessionStore } from '@/stores/sessionStore'
@@ -896,6 +876,10 @@ const {
   toggleMic,
   scrollToBottom: () => scrollToBottom(),
 })
+
+const updateQuickPhraseDraft = (value: { label: string; text: string }) => {
+  Object.assign(quickPhraseDraft, value)
+}
 
 const toggleSessionRail = () => {
   showSessionRail.value = !showSessionRail.value
