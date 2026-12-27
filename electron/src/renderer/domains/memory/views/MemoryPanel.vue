@@ -88,21 +88,12 @@
     <el-drawer v-model="advancedToolsVisible" :title="t('memoryPanel.advancedDrawerTitle')" size="min(560px, 92vw)" append-to-body>
       <MemoryStorageStatus :status="indexStatus" :overview="overview" :scope="currentMemoryScope" :workspace-id="activeWorkspace.id" :session-id="sessionStore.activeSession?.id" />
       <MemoryAdvancedTools
-        :feedback-by-id="feedbackById" :feedback-pending-ids="feedbackPendingIds" :feedback-errors="feedbackErrors" :rebuild-monitor-error="rebuildMonitorError"
+        v-bind="{ ...queryBindings, ...maintenanceBindings }"
+        :rebuild-monitor-error="rebuildMonitorError"
         :index-status="indexStatus" :rebuild-job="displayedRebuildJob" :index-status-refreshing="indexStatusRefreshing" :index-status-label="indexStatusLabel" :index-availability-label="indexAvailabilityLabel" :index-status-tone="indexStatusTone"
-        :doc-count="docs.length" :rebuild-index-loading="rebuildIndexLoading" :query-form="queryForm" :layers="layers"
-        :effective-query-layers="effectiveQueryLayers" :query-loading="queryRequest.loading"
-        :query-error="queryRequest.error" :query-result="queryResult" :query-summary="querySummary"
-        :filter-reason-text="filterReasonText"
-        :maintenance-policy="maintenancePolicy" :maintenance-preview="maintenancePreview"
-        :maintenance-preview-matches-policy="maintenancePreviewMatchesPolicy" :maintenance-saving="maintenanceSaving"
-        :maintenance-preview-loading="maintenancePreviewLoading" :maintenance-apply-loading="maintenanceApplyLoading"
-        :format-latency="formatLatency" :compact-text="compactText" :maintenance-reason-label="maintenanceReasonLabel"
-         @refresh-index-status="checkMemoryIndexStatus" @rebuild-index="rebuildMemoryIndex" @cancel-rebuild-index="cancelMemoryIndexRebuild" @query="submitQuery" @toggle-query-layer="toggleQueryLayer"
-         @reset-query-layers="resetQueryLayers" @select-result="selectDocFromAdvanced"
-         @feedback="handleRecallFeedback"
-        @save-maintenance="saveMemoryPolicy" @preview-maintenance="previewMemoryMaintenance" @apply-maintenance="applyMemoryMaintenance"
-        @update-query="Object.assign(queryForm, $event)" @update-maintenance="Object.assign(maintenancePolicy, $event)"
+        :doc-count="docs.length" :rebuild-index-loading="rebuildIndexLoading" :layers="layers" :compact-text="compactText"
+        @refresh-index-status="checkMemoryIndexStatus" @rebuild-index="rebuildMemoryIndex" @cancel-rebuild-index="cancelMemoryIndexRebuild"
+        @select-result="selectDocFromAdvanced"
       />
     </el-drawer>
 
@@ -149,27 +140,29 @@ import MemoryReviewQueue from '../components/MemoryReviewQueue.vue'
 import { useMemoryDomain } from '../composables/useMemoryDomain'
 import { useMemoryIndex } from '../composables/useMemoryIndex'
 import { useMemoryBackup } from '../composables/useMemoryBackup'
+import { useMemoryQuery } from '../composables/useMemoryQuery'
+import { useMemoryMaintenance } from '../composables/useMemoryMaintenance'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { memoryClient } from '@/api/clients/memory-client'
-import type { MemoryDeletePreview, MemoryMaintenancePolicyPayload, MemoryMaintenancePreview } from '@/api/clients/memory-client'
+import type { MemoryDeletePreview } from '@/api/clients/memory-client'
 import type { MemoryDoc } from '../composables/useMemoryDomain'
 import { memoryIndexLabel, memoryDeletionNote, memoryIndexCleanupStatus, memoryDeletionResultText } from '../memory-feedback'
-import { memoryInspectorActionsKey } from '../components/memory-panel-types'
+import { memoryInspectorActionsKey, type MemoryScope } from '../components/memory-panel-types'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { t } from '@/i18n'
 
 type TagType = 'success' | 'warning' | 'danger' | 'info' | 'primary'
 type DocViewMode = 'all' | 'recallable' | 'review' | 'important' | 'hits'
 type DocSortMode = 'updated' | 'importance' | 'quality' | 'confidence'
-type MemoryScope = 'global' | 'workspace' | 'session'
 type MemoryTab = 'library' | 'review' | 'overview'
 
+const memoryDomain = useMemoryDomain()
 const {
-  invalidateReads, docs, docsScopeKey, operations, forgottenDocs, reviewCandidates, overview, queryResult,
-  docsRequest, forgottenDocsRequest, overviewRequest, candidatesRequest, updateRequest, queryRequest, operationsRequest,
-  loadDocs, loadForgottenDocs, loadCandidates, loadOperations, loadOverview, updateDoc, softForgetDoc, restoreDoc, reviewCandidate, queryMemory, recordRecallFeedback,
-} = useMemoryDomain()
+  invalidateReads, docs, docsScopeKey, operations, forgottenDocs, reviewCandidates, overview,
+  docsRequest, forgottenDocsRequest, overviewRequest, candidatesRequest, updateRequest, operationsRequest,
+  loadDocs, loadForgottenDocs, loadCandidates, loadOperations, loadOverview, updateDoc, softForgetDoc, restoreDoc, reviewCandidate,
+} = memoryDomain
 const route = useRoute()
 const sessionStore = useSessionStore()
 const workspaceStore = useWorkspaceStore()
@@ -204,8 +197,12 @@ const filterLayer = ref('')
 const docViewMode = ref<DocViewMode>('all')
 const docSortMode = ref<DocSortMode>('updated')
 const selectedDocId = ref('')
-const selectedQueryLayers = ref<string[]>([])
-const queryForm = reactive({ query: '', scope: currentMemoryScope.value, top_k: 5, expand_relations: true, relation_limit: 20, relation_depth: 1 })
+const { queryForm, queryBindings, isQueryHit, resetQueryScope } = useMemoryQuery({
+  domain: memoryDomain,
+  initialScope: currentMemoryScope.value,
+  getWorkspaceId: () => activeWorkspace.value.id,
+  getActiveSession: () => sessionStore.activeSession,
+})
 const editDialogVisible = ref(false)
 const editForm = reactive({ id: '', text: '', type: 'fact', layer: 'semantic', importance: 0.5, confidence: 0.72, source: 'manual', metadataJson: '' })
 const editTarget = ref<MemoryDoc | null>(null)
@@ -243,29 +240,6 @@ const deletePreflightError = ref('')
 const batchContext = ref('')
 const batchResults = ref<Array<{ id: string; status: 'success' | 'failed' | 'skipped' | 'pending'; detail: string }>>([])
 const deletionReport = ref<{ message: string; warning: boolean } | null>(null)
-const feedbackPendingIds = ref(new Set<string>())
-const feedbackById = ref<Record<string, string>>({})
-const feedbackErrors = ref<Record<string, string>>({})
-const maintenancePreview = ref<MemoryMaintenancePreview | null>(null)
-const maintenancePreviewPolicyKey = ref('')
-const maintenancePreviewLoading = ref(false)
-const maintenanceApplyLoading = ref(false)
-const maintenanceSaving = ref(false)
-const maintenancePolicy = reactive({
-  workingRetentionDays: activeWorkspace.value.context.memoryPolicy?.workingRetentionDays ?? 14,
-  lowQualityThreshold: activeWorkspace.value.context.memoryPolicy?.lowQualityThreshold ?? 0.55,
-  includeStaleWorking: activeWorkspace.value.context.memoryPolicy?.includeStaleWorking !== false,
-  includeLowQuality: activeWorkspace.value.context.memoryPolicy?.includeLowQuality !== false,
-  includeExactDuplicates: activeWorkspace.value.context.memoryPolicy?.includeExactDuplicates !== false,
-})
-const hydrateMaintenancePolicy = () => {
-  const policy = activeWorkspace.value.context.memoryPolicy
-  maintenancePolicy.workingRetentionDays = policy?.workingRetentionDays ?? 14
-  maintenancePolicy.lowQualityThreshold = policy?.lowQualityThreshold ?? 0.55
-  maintenancePolicy.includeStaleWorking = policy?.includeStaleWorking !== false
-  maintenancePolicy.includeLowQuality = policy?.includeLowQuality !== false
-  maintenancePolicy.includeExactDuplicates = policy?.includeExactDuplicates !== false
-}
 const DOC_RENDER_BATCH_SIZE = 80
 const visibleDocLimit = ref(DOC_RENDER_BATCH_SIZE)
 
@@ -306,7 +280,6 @@ const layerTagType = (layer?: string) => {
 }
 
 const formatScore = (value?: number | null) => Number.isFinite(Number(value)) ? Number(value).toFixed(4) : '-'
-const formatLatency = (value?: number | null) => Number.isFinite(Number(value)) ? `${Number(value).toFixed(1)} ms` : '-'
 
 const scorePercent = (value?: number | null) => {
   const number = Number(value)
@@ -346,63 +319,6 @@ const scopeLabel = (scope?: string | null) => {
   return map[String(scope || '')] || String(scope || t('memoryPanel.scopeWorkspace'))
 }
 
-const maintenancePayload = (): MemoryMaintenancePolicyPayload => ({
-  scope: currentMemoryScope.value,
-  workspace_id: currentMemoryScope.value === 'global' ? undefined : activeWorkspace.value.id,
-  session_id: currentMemoryScope.value === 'session' ? sessionStore.activeSession?.id : undefined,
-  working_retention_days: maintenancePolicy.workingRetentionDays,
-  low_quality_threshold: maintenancePolicy.lowQualityThreshold,
-  include_stale_working: maintenancePolicy.includeStaleWorking,
-  include_low_quality: maintenancePolicy.includeLowQuality,
-  include_exact_duplicates: maintenancePolicy.includeExactDuplicates,
-})
-const maintenancePolicyKey = () => JSON.stringify(maintenancePayload())
-const maintenancePreviewMatchesPolicy = computed(() => Boolean(
-  maintenancePreview.value && maintenancePreviewPolicyKey.value === maintenancePolicyKey(),
-))
-
-const maintenanceReasonLabel = (reasons: string[]) => reasons.map((reason) => ({
-  stale_working: t('memoryPanel.maintenanceStaleWorking'),
-  low_quality: t('memoryPanel.maintenanceLowQuality'),
-  exact_duplicate: t('memoryPanel.maintenanceExactDuplicate'),
-}[reason] || reason)).join(t('memoryPanel.enumerationSeparator'))
-
-const saveMemoryPolicy = async () => {
-  if (maintenanceSaving.value) return
-  maintenanceSaving.value = true
-  try {
-    workspaceStore.updateWorkspaceContext(activeWorkspace.value.id, {
-      memoryPolicy: {
-        workingRetentionDays: maintenancePolicy.workingRetentionDays,
-        lowQualityThreshold: maintenancePolicy.lowQualityThreshold,
-        includeStaleWorking: maintenancePolicy.includeStaleWorking,
-        includeLowQuality: maintenancePolicy.includeLowQuality,
-        includeExactDuplicates: maintenancePolicy.includeExactDuplicates,
-      },
-    })
-    ElMessage.success(t('memoryPanel.maintenanceSaved'))
-  } finally {
-    maintenanceSaving.value = false
-  }
-}
-
-const previewMemoryMaintenance = async () => {
-  if (maintenancePreviewLoading.value || maintenanceApplyLoading.value) return
-  maintenancePreviewLoading.value = true
-  try {
-    const payload = maintenancePayload()
-    const key = JSON.stringify(payload)
-    const result = await memoryClient.previewMaintenance(payload)
-    if (key !== maintenancePolicyKey()) return
-    maintenancePreview.value = result
-    maintenancePreviewPolicyKey.value = key
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('memoryPanel.maintenancePreviewFailed')))
-  } finally {
-    maintenancePreviewLoading.value = false
-  }
-}
-
 const reportMemoryDeletion = (result: unknown, authorityMessage: string) => {
   const warning = memoryIndexCleanupStatus(result) !== 'complete'
   const message = memoryDeletionResultText(result, authorityMessage)
@@ -419,63 +335,17 @@ const refreshAfterDeletion = async (authorityConfirmed = true) => {
   }
 }
 
-const applyMemoryMaintenance = async () => {
-  if (maintenanceApplyLoading.value || deleteConfirmationOpen.value || deletePreflightLoading.value || batchActionLoading.value || removingDocIds.value.size) return
-  if (!maintenancePreviewMatchesPolicy.value) {
-    ElMessage.warning(t('memoryPanel.maintenancePolicyChanged'))
-    return
-  }
-  const payload = maintenancePayload()
-  const policyKey = maintenancePolicyKey()
-  const previewToken = maintenancePreview.value?.preview_token
-  if (!previewToken) {
-    ElMessage.warning(t('memoryPanel.maintenancePreviewStale'))
-    return
-  }
-  deleteConfirmationOpen.value = true
-  try {
-    await ElMessageBox.confirm(
-      t('memoryPanel.maintenanceDeleteConfirmMessage', { count: maintenancePreview.value?.summary.delete_count ?? 0 }) + ' · ' + memoryDeletionNote(),
-      t('memoryPanel.maintenanceDeleteConfirmTitle'),
-      { confirmButtonText: t('memoryPanel.permanentDelete'), cancelButtonText: t('memoryPanel.cancel'), type: 'warning' },
-    )
-  } catch {
-    return
-  } finally {
-    deleteConfirmationOpen.value = false
-  }
-  if (memoryPanelDisposed || policyKey !== maintenancePolicyKey() || previewToken !== maintenancePreview.value?.preview_token) return
-  maintenanceApplyLoading.value = true
-  invalidateReads()
-  try {
-    const result = await memoryClient.applyMaintenance({
-      ...payload,
-      preview_token: previewToken,
-      confirmation: 'PERMANENT_DELETE',
-    })
-    reportMemoryDeletion(result, t('memoryPanel.maintenanceDeleted', { count: result.changed_count }))
-    maintenancePreview.value = null
-    maintenancePreviewPolicyKey.value = ''
-    await refreshAfterDeletion()
-    try {
-      const nextPayload = maintenancePayload()
-      const nextKey = JSON.stringify(nextPayload)
-      const preview = await memoryClient.previewMaintenance(nextPayload)
-      if (nextKey === maintenancePolicyKey()) {
-        maintenancePreview.value = preview
-        maintenancePreviewPolicyKey.value = nextKey
-      }
-    } catch {
-      maintenancePreview.value = null
-      maintenancePreviewPolicyKey.value = ''
-      ElMessage.warning(t('memoryPanel.maintenanceRefreshFailed'))
-    }
-  } catch (error) {
-    ElMessage.error(describeFailure(error, t('memoryPanel.maintenanceApplyFailed')))
-  } finally {
-    maintenanceApplyLoading.value = false
-  }
-}
+const { maintenanceBindings, resetMaintenanceScope } = useMemoryMaintenance({
+  workspaceStore,
+  scopedDocOptions,
+  isDisposed: () => memoryPanelDisposed,
+  isDeletionBusy: () => deleteConfirmationOpen.value || deletePreflightLoading.value
+    || batchActionLoading.value || removingDocIds.value.size > 0,
+  confirmPermanentDeletion,
+  invalidateReads,
+  reportMemoryDeletion,
+  refreshAfterDeletion,
+})
 
 const updateDefaultMemoryScope = async (value: string) => {
   const nextScope = normalizeMemoryScope(value)
@@ -499,12 +369,6 @@ const layerStats = computed(() => layers.value.map(layer => ({
   ...layer,
   count: overview.value?.by_layer[layer.value] ?? docs.value.filter(doc => doc.layer === layer.value).length,
 })))
-const queryTrace = computed(() => queryResult.value?.trace ?? null)
-const queryHitIds = computed(() => new Set([
-  ...(queryTrace.value?.selected_ids ?? []),
-  ...((queryResult.value?.results ?? []).map(item => item.id).filter(Boolean)),
-]))
-
 const reviewDocs = computed(() => reviewCandidates.value.slice().sort((left, right) => {
   const leftScore = Math.min(Number(left.confidence ?? 1), Number(left.quality_score ?? 1))
   const rightScore = Math.min(Number(right.confidence ?? 1), Number(right.quality_score ?? 1))
@@ -530,27 +394,6 @@ const onMemoryTabKeydown = (event: KeyboardEvent, index: number) => {
   activeTab.value = tabs[nextIndex].value
   void nextTick(() => document.getElementById(`memory-tab-${tabs[nextIndex].value}`)?.focus())
 }
-
-const querySummary = computed(() => {
-  const results = queryResult.value?.results ?? []
-  if (!results.length) return ''
-  const best = Math.max(...results.map(item => Number(item.score ?? 0)))
-  return t('memoryPanel.querySummary', { count: results.length, score: best.toFixed(4) })
-})
-
-const defaultQueryLayers = ['profile', 'working', 'episodic', 'relationship', 'reflective', 'semantic']
-const effectiveQueryLayers = computed(() => {
-  if (selectedQueryLayers.value.length) return selectedQueryLayers.value
-  return defaultQueryLayers
-})
-
-const filterReasonText = computed(() => {
-  const reasons = queryTrace.value?.filter_reasons ?? {}
-  return Object.entries(reasons)
-    .filter(([, count]) => count > 0)
-    .map(([reason, count]) => `${reason} ${count}`)
-    .join(' · ')
-})
 
 const openLayerInLibrary = (layer: string) => {
   filterLayer.value = filterLayer.value === layer ? '' : layer
@@ -578,7 +421,7 @@ const docMatchesView = (doc: MemoryDoc, mode: DocViewMode) => {
   if (mode === 'recallable') return doc.state === 'active' && doc.index_status !== 'excluded'
   if (mode === 'review') return reviewDocs.value.some(item => item.id === doc.id)
   if (mode === 'important') return Number(doc.importance ?? 0) >= 0.8
-  if (mode === 'hits') return queryHitIds.value.has(doc.id)
+  if (mode === 'hits') return isQueryHit(doc)
   return true
 }
 
@@ -666,23 +509,6 @@ const selectDocById = (id: string) => {
   if (searchText.value.trim() && !filteredDocs.value.some(item => item.id === id)) searchText.value = ''
   const visibleIndex = filteredDocs.value.findIndex(item => item.id === id)
   if (visibleIndex >= visibleDocLimit.value) visibleDocLimit.value = visibleIndex + 1
-}
-
-const isQueryHit = (doc: MemoryDoc) => queryHitIds.value.has(doc.id)
-
-const toggleQueryLayer = (layer: string) => {
-  const set = new Set(effectiveQueryLayers.value)
-  if (set.has(layer)) {
-    if (set.size === 1) return
-    set.delete(layer)
-  } else {
-    set.add(layer)
-  }
-  selectedQueryLayers.value = [...set]
-}
-
-const resetQueryLayers = () => {
-  selectedQueryLayers.value = []
 }
 
 const rollbackMemoryDoc = async (doc: MemoryDoc, revision: number) => {
@@ -799,51 +625,6 @@ const parseJsonObject = (rawValue: string, label: string) => {
     throw new Error(t('memoryPanel.jsonObjectRequired', { label }))
   }
   return parsed as Record<string, unknown>
-}
-
-const submitQuery = async () => {
-  if (!queryForm.query.trim() || queryRequest.loading) return
-  if (queryForm.scope === 'session' && !sessionStore.activeSession) {
-    ElMessage.warning(t('memoryPanel.sessionRequired'))
-    return
-  }
-  feedbackById.value = {}
-  feedbackErrors.value = {}
-  await queryMemory({
-    query: queryForm.query.trim(),
-    workspace_id: queryForm.scope === 'global' ? undefined : activeWorkspace.value.id,
-    top_k: queryForm.top_k,
-    session_id: queryForm.scope === 'session' ? sessionStore.activeSession?.id : undefined,
-    scope: queryForm.scope,
-    layers: selectedQueryLayers.value.length ? effectiveQueryLayers.value : undefined,
-    expand_relations: queryForm.expand_relations,
-    relation_limit: queryForm.relation_limit,
-    relation_depth: queryForm.relation_depth,
-  })
-}
-
-
-const handleRecallFeedback = async (payload: { id: string; feedback: 'helpful' | 'not_helpful' | 'incorrect' | 'dismissed' }) => {
-  if (feedbackPendingIds.value.has(payload.id)) return
-  const query = queryResult.value
-  if (!query?.results.some(item => item.id === payload.id)) return
-  feedbackPendingIds.value = new Set([...feedbackPendingIds.value, payload.id])
-  delete feedbackErrors.value[payload.id]
-  try {
-    const doc = query.results.find(item => item.id === payload.id)
-    const sessionId = typeof doc?.metadata?.session_id === 'string' ? doc.metadata.session_id : query.trace?.session_id
-    await recordRecallFeedback(payload.id, payload.feedback, sessionId)
-    if (queryResult.value === query) {
-      feedbackById.value[payload.id] = payload.feedback
-      ElMessage.success(payload.feedback === 'helpful' ? t('memoryPanel.feedbackHelpful') : t('memoryPanel.feedbackRecorded'))
-    }
-  } catch (error) {
-    if (queryResult.value === query) feedbackErrors.value[payload.id] = describeFailure(error, t('memoryPanel.feedbackFailed'))
-  } finally {
-    const next = new Set(feedbackPendingIds.value)
-    next.delete(payload.id)
-    feedbackPendingIds.value = next
-  }
 }
 
 const openEditDoc = (doc: MemoryDoc) => {
@@ -1006,6 +787,15 @@ const batchBoostVisibleDocs = () => batchUpdateVisibleDocs(t('memoryPanel.batchB
   importance: Math.min(1, Math.max(Number(doc.importance ?? 0.5), 0.85)), edit_reason: 'batch_boost_importance',
 }))
 
+async function confirmPermanentDeletion(message: string, title: string) {
+  deleteConfirmationOpen.value = true
+  try {
+    await ElMessageBox.confirm(message, title, {
+      confirmButtonText: t('memoryPanel.permanentDelete'), cancelButtonText: t('memoryPanel.cancel'), type: 'warning',
+    })
+  } finally { deleteConfirmationOpen.value = false }
+}
+
 // A failed preflight is an error; only dismissing the confirmation is cancellation.
 const confirmMemoryDeletion = async (ids: string[], sessionId: string | undefined, title: string, context: string) => {
   if (deletePreflightLoading.value || deleteConfirmationOpen.value) return false
@@ -1022,14 +812,10 @@ const confirmMemoryDeletion = async (ids: string[], sessionId: string | undefine
     ElMessage.error(deletePreflightError.value)
     return false
   } finally { deletePreflightLoading.value = false }
-  deleteConfirmationOpen.value = true
   try {
-    await ElMessageBox.confirm(deletePreviewMessage(preview), title, {
-      confirmButtonText: t('memoryPanel.permanentDelete'), cancelButtonText: t('memoryPanel.cancel'), type: 'warning',
-    })
+    await confirmPermanentDeletion(deletePreviewMessage(preview), title)
     return context === memoryContextKey() && !memoryPanelDisposed
   } catch { return false }
-  finally { deleteConfirmationOpen.value = false }
 }
 
 const batchDeleteVisibleDocs = async () => {
@@ -1388,25 +1174,14 @@ watch(
     editDialogVisible.value = false
     invalidateReads(true)
     selectedDocId.value = ''
-    feedbackById.value = {}
-    feedbackErrors.value = {}
     deletePreflightError.value = ''
     importReport.value = null
-    queryForm.scope = scope
-    hydrateMaintenancePolicy()
-    maintenancePreview.value = null
-    maintenancePreviewPolicyKey.value = ''
+    resetQueryScope(scope)
+    resetMaintenanceScope()
     void refreshMemoryState()
   },
   { flush: 'sync' },
 )
-
-watch(() => queryForm.scope, () => {
-  queryRequest.reset()
-  queryResult.value = null
-  feedbackById.value = {}
-  feedbackErrors.value = {}
-}, { flush: 'sync' })
 
 const syncMemoryActivity = () => {
   const active = canReadMemory()
