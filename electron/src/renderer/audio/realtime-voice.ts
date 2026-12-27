@@ -1,14 +1,13 @@
 import { API_ORIGIN, requestJson } from '@/api/clients/http-client'
-import type { CompanionJobStatus } from '@/../shared/companion-event'
 import type { PetControlContextPayload } from '@/../shared/types'
 import { RealtimeOutputAudioController } from './realtime-output-audio'
 import { RealtimeServerIdentityState } from './realtime-server-identity-state'
-import { REALTIME_AGENT_TOOL_NAME, parseAgentToolArguments, type RealtimeAgentResponse } from './realtime-agent-protocol'
+import { REALTIME_AGENT_TOOL_NAME } from './realtime-agent-protocol'
+import { RealtimeAgentDelegation } from './realtime-agent-delegation'
 
 import type {
   ClientSecretResponse,
   RealtimeServerEvent,
-  PendingRealtimeAgentJob,
   PendingInputCommit,
   RealtimeVoiceListener,
   RealtimeVoiceStatus,
@@ -38,7 +37,6 @@ const INTERRUPT_ACK_FALLBACK_MS = 250
 const CONTINUOUS_BARGE_IN_CONFIRM_MS = 160
 const DISCONNECT_GRACE_MS = 5_000
 const MAX_REUSABLE_SESSION_MS = 55 * 60 * 1_000
-const REALTIME_AGENT_TIMEOUT_MS = 120_000
 const MAX_COMPLETED_TOOL_CALL_IDS = 128
 const REALTIME_COMFORT_SIGNALS = new Set<RealtimeVoiceComfortSignal>([
   'hesitation',
@@ -103,7 +101,32 @@ export class RealtimeVoiceSession {
   private retiredInputCommits: PendingInputCommit[] = []
   private petControlContext: PetControlContextPayload | null = null
   private completedToolCallIds = new Set<string>()
-  private pendingAgentJobs = new Map<string, PendingRealtimeAgentJob>()
+  private readonly agentDelegation = new RealtimeAgentDelegation({
+    context: () => ({
+      operationEpoch: this.operationEpoch,
+      workspaceId: this.workspaceId,
+      sessionId: this.sessionId,
+      currentTurnId: this.currentTurnId,
+      currentGenerationId: this.currentGenerationId,
+      currentInterruptionEpoch: this.currentInterruptionEpoch,
+      currentTurnCancelled: this.currentTurnCancelled,
+      inputTranscript: this.inputTranscript,
+      agentModel: this.agentModel,
+      agentMcpEnabled: this.agentMcpEnabled,
+      agentWebSearchEnabled: this.agentWebSearchEnabled,
+      petControlContext: this.petControlContext,
+    }),
+    isConnected: () => this.isConnected(),
+    nextSequence: () => this.nextSequence(),
+    emit: (event, payload) => this.emit(event, payload),
+    sendEvent: (payload) => this.sendEvent(payload),
+    setActionEnvelope: (value) => { this.delegatedActionEnvelope = value },
+    clearAssistantTranscript: () => {
+      this.assistantTranscript = ''
+      this.assistantDeltaText = ''
+    },
+    requestFollowupResponse: () => this.requestAgentFollowupResponse(),
+  })
   private delegatedActionEnvelope: unknown
   private agentMcpEnabled = true
   private agentWebSearchEnabled = false
@@ -302,7 +325,7 @@ export class RealtimeVoiceSession {
     for (const pending of this.pendingInputCommits) pending.retired = true
     this.operationEpoch += 1
     this.currentTurnCancelled = true
-    this.abortPendingToolCalls()
+    this.agentDelegation.abortPendingToolCalls()
     this.clearInterruptAckTimer()
     this.interruptStartedAt = performance.now()
     this.interruptAckPromise = new Promise((resolve) => {
@@ -641,128 +664,8 @@ export class RealtimeVoiceSession {
       this.completedToolCallIds.add(callId)
       calls.push({ callId, arguments: item.arguments })
     }
-    if (calls.length > 0) void this.delegateAgentCalls(calls)
+    if (calls.length > 0) void this.agentDelegation.delegateAgentCalls(calls)
     return handled
-  }
-
-  private async delegateAgentCalls(calls: Array<{ callId: string; arguments: unknown }>): Promise<void> {
-    const epoch = this.operationEpoch
-    let submitted = false
-    for (const call of calls) {
-      if (epoch !== this.operationEpoch || this.currentTurnCancelled) break
-      submitted = await this.delegateToAgent(call.callId, call.arguments) || submitted
-    }
-    if (submitted && epoch === this.operationEpoch && !this.currentTurnCancelled && this.isConnected()) {
-      this.requestAgentFollowupResponse()
-    }
-  }
-
-  private async delegateToAgent(callId: string, rawArguments: unknown): Promise<boolean> {
-    const epoch = this.operationEpoch
-    const workspaceId = this.workspaceId
-    const sessionId = this.sessionId
-    const controller = new AbortController()
-    const job: PendingRealtimeAgentJob = {
-      controller,
-      turnId: this.currentTurnId,
-      jobId: `realtime-agent:${callId}`,
-      requestId: `realtime_${callId}`,
-      workspaceId,
-      sessionId,
-      interruptionEpoch: this.currentInterruptionEpoch,
-      revision: 0,
-    }
-    this.pendingAgentJobs.set(callId, job)
-    this.emitAgentJob(job, 'created')
-    try {
-      const args = parseAgentToolArguments(rawArguments, this.inputTranscript)
-      if (!this.agentModel) throw new Error('The main Agent model is not configured')
-      const result = await requestJson<RealtimeAgentResponse>(`${API_ORIGIN}/v1/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        timeoutMs: REALTIME_AGENT_TIMEOUT_MS,
-        signal: controller.signal,
-        body: JSON.stringify({
-          model: this.agentModel,
-          messages: [{ role: 'user', content: args.request }],
-          session_id: sessionId,
-          workspace_id: workspaceId,
-          request_id: job.requestId,
-          stream: false,
-          max_tokens: 4096,
-          mcp_enabled: this.agentMcpEnabled,
-          web_search_enabled: this.agentWebSearchEnabled,
-          pet_control_context: this.petControlContext,
-          autonomy_mode: 'companion',
-        }),
-      })
-      if (!this.canCommitToolResult(epoch, job, controller)) return false
-      const reply = readString(result.choices?.[0]?.message?.content).trim()
-      if (!reply) throw new Error('The Agent returned an empty response')
-      this.delegatedActionEnvelope = result.action_envelope
-      this.emit('agent-result', {
-        callId,
-        turnId: job.turnId,
-        generationId: this.currentGenerationId,
-        requestId: job.requestId,
-        sequence: this.nextSequence(),
-        envelopeVersion: 1,
-        workspaceId,
-        sessionId,
-        interruptionEpoch: job.interruptionEpoch,
-        reply,
-        ...(result.pet_control !== undefined ? { petControl: result.pet_control } : {}),
-        ...(result.action_envelope !== undefined ? { actionEnvelope: result.action_envelope } : {}),
-      })
-      this.emitAgentJob(job, 'completed', { intent: args.intent })
-      this.submitToolOutput(callId, {
-        ok: true,
-        intent: args.intent,
-        reply,
-      })
-      return true
-    } catch (error) {
-      if (!this.canCommitToolResult(epoch, job, controller)) return false
-      const message = error instanceof Error ? error.message : 'Agent delegation failed'
-      this.emitAgentJob(job, 'failed', { error: message })
-      this.submitToolOutput(callId, {
-        ok: false,
-        error: message,
-      })
-      return true
-    } finally {
-      if (this.pendingAgentJobs.get(callId)?.controller === controller) {
-        this.pendingAgentJobs.delete(callId)
-      }
-    }
-  }
-
-  private canCommitToolResult(
-    epoch: number,
-    job: PendingRealtimeAgentJob,
-    controller: AbortController,
-  ): boolean {
-    return !controller.signal.aborted
-      && epoch === this.operationEpoch
-      && job.workspaceId === this.workspaceId
-      && job.sessionId === this.sessionId
-      && job.turnId === this.currentTurnId
-      && job.interruptionEpoch === this.currentInterruptionEpoch
-      && !this.currentTurnCancelled
-      && this.isConnected()
-  }
-
-  private submitToolOutput(callId: string, result: unknown): void {
-    this.assistantTranscript = ''
-    this.assistantDeltaText = ''
-    this.sendEvent({
-      type: 'conversation.item.create',
-      item: {
-        type: 'function_call_output',
-        call_id: callId,
-        output: JSON.stringify(result),
-      },
-    })
   }
 
   private requestAgentFollowupResponse(): void {
@@ -785,47 +688,6 @@ export class RealtimeVoiceSession {
     })
     this.responseActive = true
     this.setStatus('responding')
-  }
-
-  private emitAgentJob(
-    job: PendingRealtimeAgentJob,
-    status: CompanionJobStatus,
-    data?: Record<string, unknown>,
-  ): void {
-    const eventType = {
-      created: 'AgentJobCreated',
-      running: 'AgentJobRunning',
-      progress: 'AgentJobProgress',
-      completed: 'AgentJobCompleted',
-      failed: 'AgentJobFailed',
-      cancelled: 'AgentJobCancelled',
-      interrupted: 'AgentJobInterrupted',
-      unknown_effect: 'AgentJobUnknownEffect',
-    } as const
-    job.revision += 1
-    this.emit('companion-event', {
-      version: 1,
-      type: eventType[status],
-      workspaceId: job.workspaceId,
-      sessionId: job.sessionId,
-      turnId: job.turnId,
-      jobId: job.jobId,
-      requestId: job.requestId,
-      revision: job.revision,
-      interruptionEpoch: job.interruptionEpoch,
-      source: 'voice',
-      timestamp: Date.now(),
-      status,
-      ...(data ? { data } : {}),
-    })
-  }
-
-  private abortPendingToolCalls(): void {
-    for (const job of this.pendingAgentJobs.values()) {
-      this.emitAgentJob(job, 'cancelled')
-      job.controller.abort()
-    }
-    this.pendingAgentJobs.clear()
   }
 
   private elapsedSinceSpeechEnd(): number | null {
@@ -1071,7 +933,7 @@ export class RealtimeVoiceSession {
 
   private disposeConnection(): void {
     this.operationEpoch += 1
-    this.abortPendingToolCalls()
+    this.agentDelegation.abortPendingToolCalls()
     this.clearBargeInCandidate()
     this.clearInterruptAckTimer()
     this.interruptStartedAt = null
