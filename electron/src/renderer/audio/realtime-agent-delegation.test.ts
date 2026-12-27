@@ -96,5 +96,3 @@ describe('Realtime voice agent delegation', () => {
     expect(h.sent[1]!.type).toBe('response.create'); expect(h.results).toEqual([])
   })
 })
-
-
