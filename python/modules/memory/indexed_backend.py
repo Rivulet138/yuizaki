@@ -9,12 +9,12 @@ from copy import deepcopy
 from typing import Any, cast
 
 from .backend import MemoryBackend, MemoryBackendStatus
+from .indexed_retrieval import retrieve_authoritative_results
 from .operations import MemoryOperation
 from .schema import MemorySearchFilters
 from .vector_store import (
     Document,
     _raise_if_rebuild_cancelled,
-    is_memory_recallable,
 )
 from .vector_store import (
     MemoryIndexRebuildCancelled as _MemoryIndexRebuildCancelled,
@@ -595,45 +595,27 @@ class IndexedMemoryBackend:
             "skipped_count": 0,
         }
 
-    def _authoritative_results(
-        self,
-        results: list[tuple[Document, float]],
-        *,
-        filters: MemorySearchFilters | None = None,
-        memory_types: Sequence[Any] | None = None,
-    ) -> list[tuple[Document, float]]:
-        authority_by_id = {document.id: document for document in self.authority.list_documents()}
-        return [
-            (authority_by_id[document.id], score)
-            for document, score in results
-            if document.id in authority_by_id
-            and is_memory_recallable(
-                authority_by_id[document.id],
-                filters=filters,
-                memory_types=memory_types,
-            )
-        ]
-
     def search(
         self,
         query: str,
         top_k: int = 5,
         filters: MemorySearchFilters | None = None,
     ) -> list[tuple[Document, float]]:
-        if self._index_dirty:
-            return self.authority.search(query=query, top_k=top_k, filters=filters)
-        indexed = self._best_effort_index(
-            "search",
-            lambda: self.index.search(query=query, top_k=top_k, filters=filters),
+        return retrieve_authoritative_results(
+            authority=self.authority,
+            index_dirty=self._index_dirty,
+            search_index=lambda: self._best_effort_index(
+                "search",
+                lambda: self.index.search(query=query, top_k=top_k, filters=filters),
+            ),
+            search_authority=lambda: self.authority.search(
+                query=query, top_k=top_k, filters=filters,
+            ),
+            mark_index_dirty=self.mark_index_dirty,
+            logger=logger,
+            stale_message="Memory index returned stale or hidden documents; using SQLite authority",
+            filters=filters,
         )
-        if not indexed:
-            return self.authority.search(query=query, top_k=top_k, filters=filters)
-        authoritative = self._authoritative_results(indexed, filters=filters)
-        if len(authoritative) < len(indexed):
-            self._index_dirty = True
-            logger.warning("Memory index returned stale or hidden documents; using SQLite authority")
-            return self.authority.search(query=query, top_k=top_k, filters=filters)
-        return authoritative
 
     def search_with_rerank(
         self,
@@ -644,18 +626,21 @@ class IndexedMemoryBackend:
         quality_weight: float = 0.15,
         filters: MemorySearchFilters | None = None,
     ) -> list[tuple[Document, float]]:
-        if self._index_dirty:
-            return self.authority.search_with_rerank(
-                query=query,
-                top_k=top_k,
-                memory_types=memory_types,
-                recency_weight=recency_weight,
-                quality_weight=quality_weight,
-                filters=filters,
-            )
-        indexed = self._best_effort_index(
-            "search_with_rerank",
-            lambda: self.index.search_with_rerank(
+        return retrieve_authoritative_results(
+            authority=self.authority,
+            index_dirty=self._index_dirty,
+            search_index=lambda: self._best_effort_index(
+                "search_with_rerank",
+                lambda: self.index.search_with_rerank(
+                    query=query,
+                    top_k=top_k,
+                    memory_types=memory_types,
+                    recency_weight=recency_weight,
+                    quality_weight=quality_weight,
+                    filters=filters,
+                ),
+            ),
+            search_authority=lambda: self.authority.search_with_rerank(
                 query=query,
                 top_k=top_k,
                 memory_types=memory_types,
@@ -663,33 +648,12 @@ class IndexedMemoryBackend:
                 quality_weight=quality_weight,
                 filters=filters,
             ),
-        )
-        if not indexed:
-            return self.authority.search_with_rerank(
-                query=query,
-                top_k=top_k,
-                memory_types=memory_types,
-                recency_weight=recency_weight,
-                quality_weight=quality_weight,
-                filters=filters,
-            )
-        authoritative = self._authoritative_results(
-            indexed,
+            mark_index_dirty=self.mark_index_dirty,
+            logger=logger,
+            stale_message="Memory index rerank returned stale or hidden documents; using SQLite authority",
             filters=filters,
             memory_types=memory_types,
         )
-        if len(authoritative) < len(indexed):
-            self._index_dirty = True
-            logger.warning("Memory index rerank returned stale or hidden documents; using SQLite authority")
-            return self.authority.search_with_rerank(
-                query=query,
-                top_k=top_k,
-                memory_types=memory_types,
-                recency_weight=recency_weight,
-                quality_weight=quality_weight,
-                filters=filters,
-            )
-        return authoritative
 
     def get_score_components(
         self,
