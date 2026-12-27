@@ -8,7 +8,7 @@
   "author": "Yuizaki Contributors",
   "license": "MIT",
   "engines": {
-    "node": "^22.22.0 || >=24.11.0"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "concurrently -k -n main,renderer,electron -c yellow,cyan,green \"npm run dev:main\" \"npm run dev:renderer\" \"npm run dev:electron\"",
@@ -84,8 +84,13 @@
     "shell-quote": "1.12.0",
     "@electron/asar": "4.3.1",
     "@electron/universal": "3.0.6",
-    "glob@>=9": "14.0.3",
-    "minimatch": "11.0.4",
+    "@electron/rebuild": {
+      "node-gyp": "13.2.0"
+    },
+    "semver@7": "7.8.6",
+    "glob@>=9": "14.0.9",
+    "minimatch": "11.0.28",
+    "tar": "8.2.2",
     "ejs": {
       "jake": "13.0.3"
     }

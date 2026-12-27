@@ -21,6 +21,7 @@ import (
 )
 
 const bundledNodeVersion = "24.22.3"
+const supportedNodeRange = "^22.22.2 || ^24.15.0 || >=26.0.0"
 
 // Official https://nodejs.org/dist/v24.22.3/SHASUMS256.txt.
 var nodeArchiveChecksums = map[string]string{
@@ -45,16 +46,7 @@ func compatibleNode(ctx context.Context, executable, binDir string) bool {
 	cmd := exec.CommandContext(versionCtx, executable, "--version")
 	configureChildProcess(cmd)
 	output, err := cmd.Output()
-	if err != nil {
-		return false
-	}
-	parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(string(output)), "v"), ".")
-	if len(parts) != 3 {
-		return false
-	}
-	major, majorErr := strconv.Atoi(parts[0])
-	minor, minorErr := strconv.Atoi(parts[1])
-	if majorErr != nil || minorErr != nil || !(major == 22 && minor >= 22 || major == 24 && minor >= 11 || major > 24) {
+	if err != nil || !supportedNodeVersion(string(output)) {
 		return false
 	}
 	npm := "npm"
@@ -63,6 +55,21 @@ func compatibleNode(ctx context.Context, executable, binDir string) bool {
 	}
 	info, err := os.Stat(filepath.Join(binDir, npm))
 	return err == nil && !info.IsDir()
+}
+
+func supportedNodeVersion(version string) bool {
+	parts := strings.Split(strings.TrimPrefix(strings.TrimSpace(version), "v"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	major, majorErr := strconv.Atoi(parts[0])
+	minor, minorErr := strconv.Atoi(parts[1])
+	patch, patchErr := strconv.Atoi(parts[2])
+	if majorErr != nil || minorErr != nil || patchErr != nil || minor < 0 || patch < 0 {
+		return false
+	}
+	return major == 22 && (minor > 22 || minor == 22 && patch >= 2) ||
+		major == 24 && minor >= 15 || major >= 26
 }
 
 func (r *commandRunner) useNodeRuntime(binDir string) error {
@@ -90,7 +97,7 @@ func (r *commandRunner) ensureNodeRuntime(ctx context.Context) error {
 		return nil
 	}
 	if !r.cfg.autoInstall || r.cfg.checkOnly {
-		return fmt.Errorf("Node.js ^22.22.0 or >=24.11.0 with npm is required; start without --no-install or --check to prepare Node.js automatically")
+		return fmt.Errorf("Node.js %s with npm is required; start without --no-install or --check to prepare Node.js automatically", supportedNodeRange)
 	}
 	installationLock, err := lockNodeInstallation(ctx, directory)
 	if err != nil {
@@ -115,7 +122,7 @@ func (r *commandRunner) ensureNodeRuntime(ctx context.Context) error {
 	}
 	checksum, supported := nodeArchiveChecksums[suffix]
 	if !supported {
-		return fmt.Errorf("automatic Node.js installation is unavailable for %s/%s; install Node.js ^22.22.0 or >=24.11.0 with npm", runtime.GOOS, runtime.GOARCH)
+		return fmt.Errorf("automatic Node.js installation is unavailable for %s/%s; install Node.js %s with npm", runtime.GOOS, runtime.GOARCH, supportedNodeRange)
 	}
 	r.cfg.logger.Log("setup", "Preparing Node.js "+bundledNodeVersion+"...")
 	parent := filepath.Dir(directory)
