@@ -17,6 +17,7 @@ from .permission_receipt import build_permission_receipt
 from .policy_engine import PolicyEngine
 from .tool_execution_cancellation import await_noninterruptible, await_with_cancellation
 from .tool_job_projection import append_tool_job_event, bounded_result_summary
+from .tool_policy_adapter import evaluate_policy, preview_policy
 from .tool_recheck_service import ToolRecheckService
 from .tool_registry import ToolRegistry, _mint_execution_permit, tool_may_change_state
 from .tool_relationship_projection import project_tool_success_to_relationship
@@ -122,24 +123,14 @@ class ToolExecutor:
         parameters: dict[str, Any],
         force_confirm: bool,
     ) -> Any:
-        evaluator = self.policy_engine.evaluate_tool
-        signature = inspect.signature(evaluator)
-        accepts_kwargs = any(
-            parameter.kind == inspect.Parameter.VAR_KEYWORD
-            for parameter in signature.parameters.values()
+        return evaluate_policy(
+            self.policy_engine,
+            tool,
+            request_id=request_id,
+            permission_scope=permission_scope,
+            parameters=parameters,
+            force_confirm=force_confirm,
         )
-        candidates = {
-            "request_id": request_id,
-            "permission_scope": permission_scope,
-            "parameters": parameters,
-            "force_confirm": force_confirm,
-        }
-        kwargs = {
-            key: value
-            for key, value in candidates.items()
-            if accepts_kwargs or key in signature.parameters
-        }
-        return evaluator(tool, **kwargs)
 
     def preview_policy(
         self,
@@ -151,29 +142,14 @@ class ToolExecutor:
     ) -> Any:
         """Evaluate an explicit tool step without audit, receipt, or pending state."""
 
-        tool = self.registry.get(tool_name)
-        if tool is None:
-            raise RuntimeError(f"Unknown tool: {tool_name}")
-        evaluator = getattr(self.policy_engine, "preview_tool", None)
-        if not callable(evaluator):
-            raise TypeError("policy engine does not provide side-effect-free preview")
-        signature = inspect.signature(evaluator)
-        accepts_kwargs = any(
-            parameter.kind == inspect.Parameter.VAR_KEYWORD
-            for parameter in signature.parameters.values()
+        return preview_policy(
+            self.registry,
+            self.policy_engine,
+            tool_name,
+            args,
+            ctx=ctx,
+            force_confirmation=force_confirmation,
         )
-        candidates = {
-            "request_id": getattr(ctx, "request_id", None),
-            "permission_scope": getattr(ctx, "permission_scope", None),
-            "parameters": args,
-            "force_confirm": force_confirmation,
-        }
-        kwargs = {
-            key: value
-            for key, value in candidates.items()
-            if accepts_kwargs or key in signature.parameters
-        }
-        return evaluator(tool, **kwargs)
 
     async def _verify_result(
         self,
