@@ -17,6 +17,7 @@ import type {
 } from '@/../shared/companion-embodiment'
 import { resolveProactiveDeliveryMessage } from '@/i18n/proactiveMessages'
 import { createReducedMotionObserver, type ReducedMotionObserver } from './reducedMotion'
+import { activityPriority, behaviorForPresentation, embodimentStateForPresentation, eventIdentity } from './companion-runtime-presentation'
 
 export type CompanionActivity = 'idle' | 'listening' | 'thinking' | 'speaking' | 'executing'
 export type CompanionAvailability = 'online' | 'offline' | 'degraded' | 'error'
@@ -111,48 +112,6 @@ export interface CompanionRuntimeDependencies {
   reportOpportunityOutcome?: (jobId: string, requestId: string, outcome: OpportunityOutcome, reason?: string) => void | Promise<void>
   loadJobEventGateState?: () => unknown
   saveJobEventGateState?: (state: CompanionEventGateState) => void
-}
-
-const activityPriority: Record<CompanionActivity, number> = {
-  idle: 0,
-  listening: 1,
-  thinking: 2,
-  executing: 3,
-  speaking: 4,
-}
-
-const behaviorForPresentation = (state: CompanionPresentationState): PetBehaviorState => {
-  switch (state) {
-    case 'listening': return 'waiting'
-    case 'thinking': return 'thinking'
-    case 'speaking': return 'speaking'
-    case 'executing': return 'focused'
-    case 'waiting-for-permission': return 'waiting'
-    case 'interrupted': return 'interrupted'
-    case 'job-success': return 'curious'
-    case 'job-error': return 'reacting'
-    case 'job-cancelled': return 'interrupted'
-    case 'offline': return 'sleepy'
-    case 'error': return 'reacting'
-    default: return 'idle'
-  }
-}
-
-const embodimentStateForPresentation = (state: CompanionPresentationState): CompanionEmbodimentState => {
-  switch (state) {
-    case 'waiting-for-permission': return 'waiting-permission'
-    case 'job-success': return 'success'
-    case 'job-error':
-    case 'job-cancelled': return 'error'
-    default: return state
-  }
-}
-
-const eventIdentity = (event: HeartbeatBehaviorEvent, requireAuthoritativeIdentity: boolean): string | null => {
-  const identity = parseProactiveOpportunityIdentity(event)
-  if (!Number.isFinite(event.tick) || !event.type || !event.at) return null
-  if (!identity) return requireAuthoritativeIdentity ? null : `${event.type}:${event.tick}:${event.at}`
-  return `${identity.jobId}:${identity.requestId}:${identity.frameId}:${identity.sourceKind}:${event.tick}:${event.at}`
 }
 
 export const createCompanionRuntimeController = (initialDependencies: CompanionRuntimeDependencies) => {
