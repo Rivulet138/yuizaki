@@ -2,26 +2,31 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
+import json as json  # noqa: PLC0414
 import logging
 import os
 import re
 import threading
-import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
-from datetime import datetime
+import uuid as uuid  # noqa: PLC0414
+from datetime import datetime as datetime  # noqa: PLC0414
 from pathlib import Path
-from time import monotonic, perf_counter
+from time import monotonic as monotonic  # noqa: PLC0414
+from time import perf_counter as perf_counter  # noqa: PLC0414
 from typing import Any
-from urllib.parse import parse_qsl, urlsplit
 
-import httpx
+import httpx as httpx  # noqa: PLC0414
 
-from ..core.file_lock import exclusive_file_lock
+from ..core.file_lock import exclusive_file_lock as exclusive_file_lock  # noqa: PLC0414
 from ..core.paths import data_dir_from_env
-from ..tools.mcp_bridge import MCPToolError, call_http_mcp_tool
-from . import mcp_config
+from ..tools.mcp_bridge import MCPToolError as MCPToolError  # noqa: PLC0414
+from ..tools.mcp_bridge import call_http_mcp_tool as call_http_mcp_tool  # noqa: PLC0414
+from . import (
+    mcp_config,
+    mcp_manager_configuration,
+    mcp_manager_lifecycle,
+    mcp_manager_projection,
+    mcp_manager_tools,
+)
 from .mcp_config import MCPServerConfig as MCPServerConfig  # noqa: PLC0414
 from .mcp_config import MCPServerPreset as MCPServerPreset  # noqa: PLC0414
 from .mcp_inventory import (
@@ -30,33 +35,18 @@ from .mcp_inventory import (
     inventory_from_manifest,
 )
 from .mcp_presets import preset_definitions
-from .mcp_store import MCPStoreMixin
 from .mcp_sse import (
     SSE_READY_TIMEOUT_SECONDS as SSE_READY_TIMEOUT_SECONDS,  # noqa: PLC0414
 )
 from .mcp_sse import SSEMixin
 from .mcp_stdio import StdioMixin
+from .mcp_store import MCPStoreMixin
+from .mcp_store import _coerce_pointer_generation as _coerce_pointer_generation  # noqa: PLC0414
 from .mcp_streamable_http import StreamableHTTPMixin
-from .models import (
-    MCPHistoryEntry,
-    MCPInventoryItem,
-    MCPServerConfigSnapshot,
-    MCPServerStatusSnapshot,
-    MCPSnapshot,
-)
-from .tool_registry import ToolDefinition, ToolRegistry
-from .tool_result import ToolResultEnvelope
+from .models import MCPInventoryItem
+from .tool_registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
-
-def _coerce_pointer_generation(value: Any) -> int:
-    """Read the pointer CAS token; a missing or malformed value means 0."""
-    try:
-        generation = int(value)
-    except (TypeError, ValueError):
-        return 0
-    return max(generation, 0)
-
 activity_logger = logging.getLogger("yuizaki.activity")
 
 
@@ -166,97 +156,13 @@ class MCPManager(MCPStoreMixin, StreamableHTTPMixin, StdioMixin, SSEMixin):
         headers.update(self._resolved_mapping(server.headers))
         return headers
 
-    def _server_public_payload(self, server: MCPServerConfig) -> dict[str, Any]:
-        data = dict(server.__dict__)
-        data["base_url"] = server.public_base_url
-        data.pop("env", None)
-        data.pop("headers", None)
-        data["env_keys"] = sorted((server.env or {}).keys())
-        data["header_keys"] = sorted((server.headers or {}).keys())
-        return data
-
-    def _server_requires_vault(self, server: MCPServerConfig) -> bool:
-        try:
-            parsed = urlsplit(server.base_url)
-            if parsed.username or parsed.password:
-                return True
-            if any(MCP_SECRET_QUERY_KEYS.search(key) for key, _ in parse_qsl(parsed.query, keep_blank_values=True)):
-                return True
-        except ValueError:
-            return True
-        for mapping in (server.env or {}, server.headers or {}):
-            if any("{env:" not in str(value) for value in mapping.values()):
-                return True
-        return False
-
-    def _custom_stdio_enabled(self) -> bool:
-        return os.getenv("YUIZAKI_ALLOW_CUSTOM_MCP_STDIO", "").strip().lower() in {"1", "true", "yes", "on"}
-
-    def _matches_stdio_preset(self, server: MCPServerConfig) -> bool:
-        for preset in self._preset_definitions():
-            preset_server = preset.to_server_config()
-            if (
-                preset_server.transport == "stdio"
-                and preset_server.name == server.name
-                and preset_server.command == server.command
-                and list(preset_server.args or []) == list(server.args or [])
-                and dict(preset_server.env or {}) == dict(server.env or {})
-            ):
-                return True
-        return False
-
-    def _stdio_launch_allowed(self, server: MCPServerConfig) -> bool:
-        return self._custom_stdio_enabled() or self._matches_stdio_preset(server)
-
     def _preset_definitions(self) -> list[MCPServerPreset]:
         return preset_definitions()
-
-    def presets_snapshot(self) -> list[dict[str, Any]]:
-        installed = set(self.servers.keys())
-        payload: list[dict[str, Any]] = []
-        for preset in self._preset_definitions():
-            item = preset.to_dict()
-            item["installed"] = preset.id in installed
-            payload.append(item)
-        return payload
-
-    def _ensure_telemetry(self, name: str) -> dict[str, Any]:
-        if name not in self._telemetry:
-            self._telemetry[name] = {
-                "total_calls": 0,
-                "total_failures": 0,
-                "reconnect_count": 0,
-                "last_error": None,
-                "session_id": None,
-                "history": [],
-            }
-        return self._telemetry[name]
 
     @staticmethod
     def _safe_exception_code(exc: BaseException) -> str:
         """Return a bounded diagnostic code without exposing exception text."""
         return _safe_exception_code(exc)
-
-    @staticmethod
-    def _safe_diagnostic(value: Any) -> str | None:
-        if value is None:
-            return None
-        text = str(value)
-        return text[:80] if re.fullmatch(r"mcp_error:[a-z0-9_.-]+", text[:80]) and len(text) <= 80 else "mcp_error:internal"
-
-    def _pending_request_count(self, name: str) -> int | None:
-        session = self._sse_sessions.get(name)
-        pending = session.get("pending") if session else None
-        if isinstance(pending, dict):
-            return len(pending)
-        return None
-
-    def _coerce_optional_int(self, value: Any) -> int | None:
-        if isinstance(value, bool):
-            return None
-        if isinstance(value, int):
-            return value
-        return None
 
     def _empty_inventory(self, inventory_error: str | None = None) -> dict[str, Any]:
         return empty_inventory(inventory_error)
@@ -267,742 +173,46 @@ class MCPManager(MCPStoreMixin, StreamableHTTPMixin, StdioMixin, SSEMixin):
     def _inventory_from_manifest(self, payload: Any, inventory_error: str | None = None) -> dict[str, Any]:
         return inventory_from_manifest(payload, inventory_error)
 
-    async def _fetch_http_inventory(self, server: MCPServerConfig, client: httpx.AsyncClient) -> dict[str, Any]:
-        try:
-            headers = self._request_headers(server)
-            if headers:
-                resp = await client.get(f"{server.base_url.rstrip('/')}/manifest", headers=headers)
-            else:
-                resp = await client.get(f"{server.base_url.rstrip('/')}/manifest")
-            resp.raise_for_status()
-            return self._inventory_from_manifest(resp.json())
-        except Exception as exc:
-            return self._empty_inventory(self._safe_exception_code(exc))
+    # Bind the extracted implementations as methods on the existing manager.
+    _server_requires_vault = mcp_manager_configuration.server_requires_vault
+    _custom_stdio_enabled = mcp_manager_configuration.custom_stdio_enabled
+    _matches_stdio_preset = mcp_manager_configuration.matches_stdio_preset
+    _stdio_launch_allowed = mcp_manager_configuration.stdio_launch_allowed
+    presets_snapshot = mcp_manager_configuration.presets_snapshot
+    _default_server_configs = mcp_manager_configuration.default_server_configs
+    _builtin_server_configs = mcp_manager_configuration.builtin_server_configs
+    _coerce_server_config = mcp_manager_configuration.coerce_server_config
+    _merge_builtin_server_configs = mcp_manager_configuration.merge_builtin_server_configs
+    _migrate_legacy_browser_mcp_default = mcp_manager_configuration.migrate_legacy_browser_mcp_default
+    set_enabled = mcp_manager_configuration.set_enabled
+    add_server = mcp_manager_configuration.add_server
+    install_preset = mcp_manager_configuration.install_preset
+    remove_server = mcp_manager_configuration.remove_server
 
-    def _capability_contribution_items(self) -> list[str]:
-        items: list[str] = []
-        for server_name, status in self.status.items():
-            raw_tools = status.get("tools")
-            if isinstance(raw_tools, list) and raw_tools:
-                for tool in raw_tools:
-                    if isinstance(tool, dict) and isinstance(tool.get("name"), str):
-                        items.append(f"{server_name}:{tool['name']}")
-                continue
-            if server_name in self.servers:
-                items.append(server_name)
-        if items:
-            return sorted(set(items))
-        return sorted(self.servers.keys())
+    _disabled_status = mcp_manager_lifecycle.disabled_status
+    _unsupported_status = mcp_manager_lifecycle.unsupported_status
+    _timeout_status = mcp_manager_lifecycle.timeout_status
+    _fetch_http_inventory = mcp_manager_lifecycle.fetch_http_inventory
+    _check_server_status = mcp_manager_lifecycle.check_server_status
+    _refresh_server_status = mcp_manager_lifecycle.refresh_server_status
+    refresh_status = mcp_manager_lifecycle.refresh_status
+    refresh_one = mcp_manager_lifecycle.refresh_one
+    shutdown = mcp_manager_lifecycle.shutdown
 
-    def _append_history(
-        self,
-        name: str,
-        event: str,
-        detail: str = "",
-        *,
-        status: str = "info",
-        transport: str | None = None,
-        tool: str | None = None,
-        request_id: str | None = None,
-        duration_ms: int | None = None,
-        error: str | None = None,
-        session_id: str | None = None,
-        pending_requests: int | None = None,
-        args_keys: list[str] | None = None,
-        output_chars: int | None = None,
-    ) -> None:
-        telemetry = self._ensure_telemetry(name)
-        history = telemetry.setdefault("history", [])
-        server = self.servers.get(name)
-        entry = MCPHistoryEntry(
-            timestamp=datetime.now().isoformat(),
-            event=event,
-            status=status,
-            detail=detail,
-            transport=transport or (server.transport if server else None),
-            tool=tool,
-            request_id=request_id,
-            duration_ms=duration_ms,
-            error=self._safe_diagnostic(error),
-            session_id=session_id or telemetry.get("session_id"),
-            pending_requests=pending_requests if pending_requests is not None else self._pending_request_count(name),
-            total_calls=int(telemetry.get("total_calls") or 0),
-            total_failures=int(telemetry.get("total_failures") or 0),
-            args_keys=args_keys,
-            output_chars=output_chars,
-        )
-        history.append(entry.to_dict())
-        telemetry["history"] = history[-10:]
+    call_tool = mcp_manager_tools.call_tool
+    _safe_tool_segment = mcp_manager_tools.safe_tool_segment
+    _registered_mcp_tool_name = mcp_manager_tools.registered_mcp_tool_name
+    _unregister_dynamic_tools = mcp_manager_tools.unregister_dynamic_tools
+    _is_server_tool_available = mcp_manager_tools.is_server_tool_available
+    _sync_server_tools = mcp_manager_tools.sync_server_tools
+    register_tools = mcp_manager_tools.register_tools
 
-    def _history_entries_for_status(self, status: dict[str, Any]) -> list[MCPHistoryEntry]:
-        raw_history = status.get("history")
-        if not isinstance(raw_history, list):
-            return []
-        entries: list[MCPHistoryEntry] = []
-        for item in raw_history:
-            if not isinstance(item, dict):
-                continue
-            args_keys = item.get("args_keys")
-            entries.append(MCPHistoryEntry(
-                timestamp=str(item.get("timestamp") or ""),
-                event=str(item.get("event") or "unknown"),
-                status=str(item.get("status") or "info"),
-                detail=str(item.get("detail") or ""),
-                transport=item.get("transport") if item.get("transport") is None else str(item.get("transport")),
-                tool=item.get("tool") if item.get("tool") is None else str(item.get("tool")),
-                request_id=item.get("request_id") if item.get("request_id") is None else str(item.get("request_id")),
-                duration_ms=self._coerce_optional_int(item.get("duration_ms")),
-                error=item.get("error") if item.get("error") is None else str(item.get("error")),
-                session_id=item.get("session_id") if item.get("session_id") is None else str(item.get("session_id")),
-                pending_requests=self._coerce_optional_int(item.get("pending_requests")),
-                total_calls=self._coerce_optional_int(item.get("total_calls")),
-                total_failures=self._coerce_optional_int(item.get("total_failures")),
-                args_keys=[str(value) for value in args_keys] if isinstance(args_keys, list) else None,
-                output_chars=self._coerce_optional_int(item.get("output_chars")),
-            ))
-        return entries
-
-    def _default_server_configs(self) -> dict[str, MCPServerConfig]:
-        browser_mcp_url = self._browser_mcp_url_from_env()
-        return {
-            "playwright": MCPServerConfig(
-                name="playwright",
-                base_url=browser_mcp_url,
-                transport="http",
-                enabled=bool(browser_mcp_url),
-                command="node",
-                args=["server.mjs", "--stdio"],
-            )
-        }
-
-    def _builtin_server_configs(self) -> dict[str, MCPServerConfig]:
-        servers = self._default_server_configs()
-        for preset in self._preset_definitions():
-            servers.setdefault(preset.id, preset.to_server_config())
-        return servers
-
-    def _coerce_server_config(self, name: str, payload: Any) -> MCPServerConfig | None:
-        if not isinstance(payload, dict):
-            return None
-        allowed_fields = MCPServerConfig.__dataclass_fields__.keys()
-        cleaned = {field: payload[field] for field in allowed_fields if field in payload}
-        if not isinstance(cleaned.get("name", name), str) or not isinstance(cleaned.get("base_url", ""), str) or not isinstance(cleaned.get("transport", ""), str):
-            return None
-        if "enabled" in cleaned and not isinstance(cleaned["enabled"], bool):
-            return None
-        if "command" in cleaned and cleaned["command"] is not None and not isinstance(cleaned["command"], str):
-            return None
-        if "args" in cleaned and cleaned["args"] is not None and (not isinstance(cleaned["args"], list) or not all(isinstance(item, str) for item in cleaned["args"])):
-            return None
-        for key in ("env", "headers"):
-            if key in cleaned and cleaned[key] is not None and (not isinstance(cleaned[key], dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in cleaned[key].items())):
-                return None
-        cleaned["name"] = cleaned.get("name") or name
-        try:
-            return MCPServerConfig(**cleaned)
-        except TypeError:
-            return None
-
-    def _merge_builtin_server_configs(self) -> bool:
-        changed = False
-        for name, server in self._builtin_server_configs().items():
-            if name not in self.servers:
-                self.servers[name] = server
-                changed = True
-        return changed
-
-    def _migrate_legacy_browser_mcp_default(self) -> bool:
-        server = self.servers.get("playwright")
-        if server is None:
-            return False
-        if server.base_url.rstrip("/") not in LEGACY_BROWSER_MCP_DEFAULT_URLS | {""}:
-            return False
-        if server.transport != "http" or server.command != "node" or (server.args or []) != ["server.mjs", "--stdio"]:
-            return False
-        browser_mcp_url = self._browser_mcp_url_from_env()
-        if server.base_url == browser_mcp_url:
-            return False
-        server.base_url = browser_mcp_url
-        return True
-
-    @contextmanager
-    def _disabled_status(self, server: MCPServerConfig) -> dict[str, Any]:
-        telemetry = self._ensure_telemetry(server.name)
-        return {"enabled": False, "ok": False, "message": "disabled", "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
-
-    def _unsupported_status(self, server: MCPServerConfig) -> dict[str, Any]:
-        telemetry = self._ensure_telemetry(server.name)
-        return {"enabled": True, "ok": False, "message": f"unsupported transport: {server.transport}", "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
-
-    def _timeout_status(self, server: MCPServerConfig, timeout_seconds: float) -> dict[str, Any]:
-        telemetry = self._ensure_telemetry(server.name)
-        message = f"status refresh timed out after {timeout_seconds:.1f}s"
-        telemetry["last_error"] = message
-        return {"enabled": True, "ok": False, "message": message, "transport": server.transport, "connected": False, **self._empty_inventory(message), **telemetry}
-
-    async def _refresh_server_status(self, name: str, server: MCPServerConfig, timeout_seconds: float | None = None) -> tuple[str, dict[str, Any]]:
-        if not server.enabled:
-            return name, self._disabled_status(server)
-        if server.transport not in {"http", "stdio", "sse", "streamable_http"}:
-            return name, self._unsupported_status(server)
-        try:
-            if timeout_seconds is None:
-                return name, await self._check_server_status(server)
-            return name, await asyncio.wait_for(self._check_server_status(server), timeout=timeout_seconds)
-        except TimeoutError:
-            return name, self._timeout_status(server, timeout_seconds or MCP_STATUS_REFRESH_TIMEOUT_SECONDS)
-
-    async def refresh_status(self, timeout_seconds: float | None = None) -> None:
-        await asyncio.to_thread(self._ensure_store_ready)
-        results = await asyncio.gather(*[
-            self._refresh_server_status(name, server, timeout_seconds)
-            for name, server in self.servers.items()
-        ])
-        for name, status in results:
-            self.status[name] = status
-            self._sync_server_tools(name)
-
-    def snapshot(self) -> dict[str, Any]:
-        self._ensure_store_ready()
-        capability_items = self._capability_contribution_items()
-        contribution_summary = [
-            {
-                "category": "ui",
-                "count": 0,
-                "items": [],
-            },
-            {
-                "category": "capability",
-                "count": len(capability_items),
-                "items": capability_items,
-            },
-            {
-                "category": "event",
-                "count": sum(len((self._telemetry.get(name, {}) or {}).get("history", [])) for name in self.servers.keys()),
-                "items": [f"history:{name}" for name in self.servers.keys()],
-            },
-            {
-                "category": "policy",
-                "count": sum(1 for server in self.servers.values() if server.enabled),
-                "items": [server.name for server in self.servers.values() if server.enabled],
-            },
-        ]
-        snapshot = MCPSnapshot(
-            servers={
-                name: MCPServerConfigSnapshot(
-                    name=server.name,
-                    base_url=server.public_base_url,
-                    transport=server.transport,
-                    enabled=server.enabled,
-                    command=server.command,
-                    args=list(server.args or []),
-                    env_keys=sorted((server.env or {}).keys()),
-                    header_keys=sorted((server.headers or {}).keys()),
-                )
-                for name, server in self.servers.items()
-            },
-            status={
-                name: MCPServerStatusSnapshot(
-                    enabled=bool(status.get("enabled", False)),
-                    ok=bool(status.get("ok", False)),
-                    status_code=status.get("status_code"),
-                    message=status.get("message"),
-                    transport=status.get("transport"),
-                    connected=status.get("connected"),
-                    pending_requests=status.get("pending_requests"),
-                    total_calls=status.get("total_calls"),
-                    total_failures=status.get("total_failures"),
-                    reconnect_count=status.get("reconnect_count"),
-                    last_error=status.get("last_error"),
-                    session_id=status.get("session_id"),
-                    history=self._history_entries_for_status(status),
-                    tools_count=self._coerce_optional_int(status.get("tools_count")),
-                    resources_count=self._coerce_optional_int(status.get("resources_count")),
-                    prompts_count=self._coerce_optional_int(status.get("prompts_count")),
-                    tools=self._coerce_inventory_items(status.get("tools")),
-                    resources=self._coerce_inventory_items(status.get("resources")),
-                    prompts=self._coerce_inventory_items(status.get("prompts")),
-                    inventory_error=status.get("inventory_error") if status.get("inventory_error") is None else str(status.get("inventory_error")),
-                )
-                for name, status in self.status.items()
-            },
-        )
-        payload = snapshot.to_dict()
-        if self._vault_error:
-            payload["storageError"] = self._vault_error
-        payload["contributionSummary"] = contribution_summary
-        payload["presets"] = self.presets_snapshot()
-        return payload
-
-    def set_enabled(self, name: str, enabled: bool) -> dict[str, Any] | None:
-        self._ensure_store_ready()
-        server = self.servers.get(name)
-        if server is None:
-            return None
-        previous_enabled = server.enabled
-        server.enabled = enabled
-        try:
-            self._save_store()
-        except Exception:
-            server.enabled = previous_enabled
-            raise
-        if not enabled:
-            self._unregister_dynamic_tools(name)
-            session = self._stdio_sessions.pop(name, None)
-            if session is not None:
-                asyncio.create_task(self._close_stdio_session(session), name=f"mcp-stdio-close-{name}").add_done_callback(_log_task_exception)
-            sse_session = self._sse_sessions.pop(name, None)
-            if sse_session is not None:
-                asyncio.create_task(self._close_sse_session(sse_session), name=f"mcp-sse-close-{name}").add_done_callback(_log_task_exception)
-            self._streamable_http_sessions.pop(name, None)
-            telemetry = self._ensure_telemetry(name)
-            telemetry["session_id"] = None
-            self._append_history(name, "disabled", "server disabled", status="disabled")
-        else:
-            self._append_history(name, "enabled", "server enabled", status="enabled")
-        if previous_enabled != enabled:
-            activity_logger.info("MCP 服务 %s 已%s", name, "启用" if enabled else "停用")
-        return self._server_public_payload(server)
-
-    def add_server(
-        self,
-        name: str,
-        base_url: str,
-        transport: str = "http",
-        enabled: bool = True,
-        command: str | None = None,
-        args: list[str] | None = None,
-        env: dict[str, str] | None = None,
-        headers: dict[str, str] | None = None,
-    ) -> dict[str, Any]:
-        self._ensure_store_ready()
-        server = MCPServerConfig(name=name, base_url=base_url, transport=transport, enabled=enabled, command=command, args=args, env=env, headers=headers)
-        if server.transport == "stdio" and not self._stdio_launch_allowed(server):
-            raise MCPToolError("Custom stdio MCP registration is disabled; install a preset or set YUIZAKI_ALLOW_CUSTOM_MCP_STDIO=true")
-        if self._server_requires_vault(server) and not self._vault_configured():
-            raise MCPToolError("mcp_error:credential_storage_unavailable")
-        if self._store_pending:
-            self.servers = self._builtin_server_configs()
-            self._store_pending = False
-            self._store_metadata["builtin_preset_version"] = MCP_BUILTIN_PRESET_STORE_VERSION
-        previous_server = self.servers.get(name)
-        self.servers[name] = server
-        try:
-            self._save_store()
-        except Exception:
-            if previous_server is None:
-                self.servers.pop(name, None)
-            else:
-                self.servers[name] = previous_server
-            raise
-        self._append_history(name, "added", "server registered", status="ok", transport=transport)
-        return self._server_public_payload(server)
-
-    def install_preset(self, preset_id: str) -> dict[str, Any] | None:
-        self._ensure_store_ready()
-        preset = next((item for item in self._preset_definitions() if item.id == preset_id), None)
-        if preset is None:
-            return None
-        server = preset.to_server_config()
-        if self._store_pending:
-            self.servers = self._builtin_server_configs()
-            self._store_pending = False
-            self._store_metadata["builtin_preset_version"] = MCP_BUILTIN_PRESET_STORE_VERSION
-        previous_server = self.servers.get(server.name)
-        self.servers[server.name] = server
-        try:
-            self._save_store()
-        except Exception:
-            if previous_server is None:
-                self.servers.pop(server.name, None)
-            else:
-                self.servers[server.name] = previous_server
-            raise
-        self._append_history(server.name, "preset_installed", preset.name, status="ok", transport=server.transport)
-        return self._server_public_payload(server)
-
-    def remove_server(self, name: str) -> bool:
-        self._ensure_store_ready()
-        if name not in self.servers:
-            return False
-        if self._store_pending:
-            self.servers = self._builtin_server_configs()
-            self._store_pending = False
-            self._store_metadata["builtin_preset_version"] = MCP_BUILTIN_PRESET_STORE_VERSION
-        removed_server = self.servers[name]
-        removed_status = self.status.get(name)
-        self.servers.pop(name, None)
-        self.status.pop(name, None)
-        try:
-            self._save_store()
-        except Exception:
-            self.servers[name] = removed_server
-            if removed_status is not None:
-                self.status[name] = removed_status
-            raise
-        session = self._stdio_sessions.pop(name, None)
-        if session is not None:
-            asyncio.create_task(self._close_stdio_session(session), name=f"mcp-stdio-remove-{name}").add_done_callback(_log_task_exception)
-        sse_session = self._sse_sessions.pop(name, None)
-        if sse_session is not None:
-            asyncio.create_task(self._close_sse_session(sse_session), name=f"mcp-sse-remove-{name}").add_done_callback(_log_task_exception)
-        self._unregister_dynamic_tools(name)
-        self._append_history(name, "removed", "server removed", status="removed")
-        return True
-
-    async def shutdown(self) -> None:
-        sessions = list(self._stdio_sessions.values())
-        self._stdio_sessions.clear()
-        for session in sessions:
-            await self._close_stdio_session(session)
-        sse_sessions = list(self._sse_sessions.values())
-        self._sse_sessions.clear()
-        for session in sse_sessions:
-            await self._close_sse_session(session)
-        self._streamable_http_sessions.clear()
-
-    async def refresh_one(self, name: str, timeout_seconds: float | None = None) -> dict[str, Any] | None:
-        await asyncio.to_thread(self._ensure_store_ready)
-        server = self.servers.get(name)
-        if server is None:
-            return None
-        _, status = await self._refresh_server_status(name, server, timeout_seconds)
-        self.status[name] = status
-        self._sync_server_tools(name)
-        return self.status[name]
-
-    async def call_tool(self, server_name: str, tool_name: str, args: dict[str, Any]) -> str:
-        await asyncio.to_thread(self._ensure_store_ready)
-        server = self.servers.get(server_name)
-        if server is None:
-            raise MCPToolError(f"Unknown MCP server: {server_name}")
-        if not server.enabled:
-            raise MCPToolError(f"MCP server '{server_name}' is disabled")
-        telemetry = self._ensure_telemetry(server_name)
-        telemetry["total_calls"] += 1
-        request_id = f"mcp_call_{uuid.uuid4().hex[:10]}"
-        started_at = perf_counter()
-        args_keys = sorted(str(key) for key in args)
-        self._append_history(
-            server_name,
-            "tool_call_started",
-            f"{tool_name} via {server.transport}",
-            status="started",
-            tool=tool_name,
-            request_id=request_id,
-            args_keys=args_keys,
-        )
-        if server.transport == "http":
-            try:
-                headers = self._request_headers(server)
-                if headers:
-                    output = await call_http_mcp_tool(server.base_url, tool_name, args, headers=headers)
-                else:
-                    output = await call_http_mcp_tool(server.base_url, tool_name, args)
-                self._append_history(
-                    server_name,
-                    "tool_call_succeeded",
-                    f"{tool_name} completed",
-                    status="ok",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    args_keys=args_keys,
-                    output_chars=len(output),
-                )
-                return output
-            except Exception as exc:
-                telemetry["total_failures"] += 1
-                telemetry["last_error"] = self._safe_exception_code(exc)
-                self._append_history(
-                    server_name,
-                    "tool_call_failed",
-                    f"{tool_name} failed",
-                    status="error",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    error=self._safe_exception_code(exc),
-                    args_keys=args_keys,
-                )
-                raise MCPToolError(self._safe_exception_code(exc)) from None
-        if server.transport == "stdio":
-            try:
-                output = await self._call_stdio_tool(server, tool_name, args)
-                self._append_history(
-                    server_name,
-                    "tool_call_succeeded",
-                    f"{tool_name} completed",
-                    status="ok",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    args_keys=args_keys,
-                    output_chars=len(output),
-                )
-                return output
-            except Exception as exc:
-                telemetry["total_failures"] += 1
-                telemetry["last_error"] = self._safe_exception_code(exc)
-                self._append_history(
-                    server_name,
-                    "tool_call_failed",
-                    f"{tool_name} failed",
-                    status="error",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    error=self._safe_exception_code(exc),
-                    args_keys=args_keys,
-                )
-                raise MCPToolError(self._safe_exception_code(exc)) from None
-        if server.transport == "sse":
-            try:
-                output = await self._call_sse_tool(server, tool_name, args, request_id, args_keys)
-                self._append_history(
-                    server_name,
-                    "tool_call_succeeded",
-                    f"{tool_name} completed",
-                    status="ok",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    args_keys=args_keys,
-                    output_chars=len(output),
-                )
-                return output
-            except Exception as exc:
-                telemetry["total_failures"] += 1
-                telemetry["last_error"] = self._safe_exception_code(exc)
-                self._append_history(
-                    server_name,
-                    "tool_call_failed",
-                    f"{tool_name} failed",
-                    status="error",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    error=self._safe_exception_code(exc),
-                    args_keys=args_keys,
-                )
-                raise MCPToolError(self._safe_exception_code(exc)) from None
-        if server.transport == "streamable_http":
-            try:
-                result = await self._streamable_http_request(server, "tools/call", {"name": tool_name, "arguments": args}, timeout=SSE_TOOL_TIMEOUT_SECONDS)
-                output = self._format_stdio_tool_result(result)
-                self._append_history(
-                    server_name,
-                    "tool_call_succeeded",
-                    f"{tool_name} completed",
-                    status="ok",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    args_keys=args_keys,
-                    output_chars=len(output),
-                )
-                return output
-            except Exception as exc:
-                telemetry["total_failures"] += 1
-                telemetry["last_error"] = self._safe_exception_code(exc)
-                self._append_history(
-                    server_name,
-                    "tool_call_failed",
-                    f"{tool_name} failed",
-                    status="error",
-                    tool=tool_name,
-                    request_id=request_id,
-                    duration_ms=int((perf_counter() - started_at) * 1000),
-                    error=self._safe_exception_code(exc),
-                    args_keys=args_keys,
-                )
-                raise MCPToolError(self._safe_exception_code(exc)) from None
-        raise MCPToolError(f"Unsupported MCP transport: {server.transport}")
-
-    async def _check_server_status(self, server: MCPServerConfig) -> dict[str, Any]:
-        telemetry = self._ensure_telemetry(server.name)
-        if server.transport == "http":
-            try:
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    headers = self._request_headers(server)
-                    if headers:
-                        resp = await client.get(f"{server.base_url}/health", headers=headers)
-                    else:
-                        resp = await client.get(f"{server.base_url}/health")
-                    inventory = await self._fetch_http_inventory(server, client) if resp.is_success else self._empty_inventory()
-                return {"enabled": True, "ok": resp.is_success, "status_code": resp.status_code, "transport": server.transport, "connected": resp.is_success, **inventory, **telemetry}
-            except Exception as exc:
-                code = self._safe_exception_code(exc)
-                telemetry["last_error"] = code
-                return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
-
-        if server.transport == "stdio":
-            if not server.command:
-                return {"enabled": True, "ok": False, "message": "missing stdio command", "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
-            try:
-                inventory = await self._fetch_stdio_inventory(server)
-                existing = self._stdio_sessions.get(server.name)
-                running = bool(existing and existing.get("process") and existing["process"].returncode is None)
-                protocol = str((existing or {}).get("protocol") or "legacy")
-                return {
-                    "enabled": True,
-                    "ok": True,
-                    "message": f"stdio {protocol} connected" if running else "stdio configured",
-                    "transport": server.transport,
-                    "connected": running,
-                    **inventory,
-                    **telemetry,
-                }
-            except Exception as exc:
-                code = self._safe_exception_code(exc)
-                telemetry["last_error"] = code
-                return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(code), **telemetry}
-
-        if server.transport == "sse":
-            try:
-                async with httpx.AsyncClient(timeout=5.0) as client:
-                    headers = self._request_headers(server)
-                    if headers:
-                        resp = await client.get(f"{server.base_url}/health", headers=headers)
-                    else:
-                        resp = await client.get(f"{server.base_url}/health")
-                    inventory = await self._fetch_http_inventory(server, client) if resp.is_success else self._empty_inventory()
-                existing = self._sse_sessions.get(server.name)
-                connected = bool(existing and existing.get("task") and not existing["task"].done())
-                pending_requests = len(existing.get("pending", {})) if existing else 0
-                return {"enabled": True, "ok": resp.is_success, "status_code": resp.status_code, "transport": server.transport, "message": "sse connected" if connected else None, "connected": connected, "pending_requests": pending_requests, **inventory, **telemetry}
-            except Exception as exc:
-                code = self._safe_exception_code(exc)
-                telemetry["last_error"] = code
-                return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
-
-        if server.transport == "streamable_http":
-            try:
-                await self._ensure_streamable_http_session(server)
-                inventory = await self._fetch_streamable_http_inventory(server)
-                session = self._streamable_http_sessions.get(server.name) or {}
-                telemetry["session_id"] = session.get("session_id")
-                return {
-                    "enabled": True,
-                    "ok": True,
-                    "message": "streamable http connected",
-                    "transport": server.transport,
-                    "connected": True,
-                    **inventory,
-                    **telemetry,
-                }
-            except Exception as exc:
-                code = self._safe_exception_code(exc)
-                telemetry["last_error"] = code
-                return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(code), **telemetry}
-
-        return {"enabled": True, "ok": False, "message": f"unsupported transport: {server.transport}", "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
-
-    def _safe_tool_segment(self, value: str) -> str:
-        segment = re.sub(r"[^A-Za-z0-9_]+", "_", value).strip("_")
-        return segment or "tool"
-
-    def _registered_mcp_tool_name(self, server_name: str, remote_tool_name: str) -> str:
-        return f"mcp_{self._safe_tool_segment(server_name)}_{self._safe_tool_segment(remote_tool_name)}"
-
-    def _unregister_dynamic_tools(self, server_name: str) -> None:
-        registry = self._registry
-        if registry is None:
-            return
-        for tool_name in self._registered_dynamic_tools_by_server.pop(server_name, set()):
-            registry.unregister(tool_name)
-
-    def _is_server_tool_available(self, server_name: str, remote_tool_name: str) -> bool:
-        server = self.servers.get(server_name)
-        status = self.status.get(server_name)
-        if server is None or status is None or not server.enabled or not status.get("ok"):
-            return False
-        return any(
-            item.name == remote_tool_name
-            for item in self._coerce_inventory_items(status.get("tools"))
-        )
-
-    def _sync_server_tools(self, server_name: str) -> None:
-        registry = self._registry
-        if registry is None:
-            return
-        self._unregister_dynamic_tools(server_name)
-        server = self.servers.get(server_name)
-        status = self.status.get(server_name)
-        if server is None or status is None or not server.enabled or not status.get("ok"):
-            return
-
-        registered: set[str] = set()
-        for item in self._coerce_inventory_items(status.get("tools")):
-            remote_tool_name = item.name
-            registered_name = self._registered_mcp_tool_name(server_name, remote_tool_name)
-
-            async def _mcp_tool_handler(args: dict[str, Any], *, _server_name: str = server_name, _remote_tool_name: str = remote_tool_name, _registered_name: str = registered_name) -> ToolResultEnvelope:
-                output = await self.call_tool(_server_name, _remote_tool_name, args)
-                return ToolResultEnvelope(
-                    success=True,
-                    content=output,
-                    source="mcp",
-                    tool_name=_registered_name,
-                    data={
-                        "server": _server_name,
-                        "remote_tool": _remote_tool_name,
-                    },
-                )
-
-            registry.register(
-                ToolDefinition(
-                    name=registered_name,
-                    description=f"{item.description or remote_tool_name} (MCP: {server_name}/{remote_tool_name})",
-                    source="mcp",
-                    parameters=item.input_schema or {"type": "object", "properties": {}},
-                    handler=_mcp_tool_handler,
-                    effect_kind="unknown",
-                    risk_level="medium",
-                    # A remote manifest cannot attest to its own side effects.
-                    # Server enablement permits discovery, while each invocation
-                    # requires a fresh user decision for its actual arguments.
-                    require_confirm=True,
-                    allow_remembered_decision=False,
-                    tags=["mcp", f"mcp-server:{server_name}", f"mcp-tool:{remote_tool_name}", "contrib:capability"],
-                    scopes=[f"mcp:{server_name}", f"mcp:{server_name}:{remote_tool_name}"],
-                ),
-                availability_check=lambda _server_name=server_name, _remote_tool_name=remote_tool_name: (
-                    self._is_server_tool_available(_server_name, _remote_tool_name)
-                ),
-            )
-            registered.add(registered_name)
-        if registered:
-            self._registered_dynamic_tools_by_server[server_name] = registered
-
-    def register_tools(self, registry: ToolRegistry) -> None:
-        self._registry = registry
-        self._ensure_store_ready()
-
-        async def _browser_open_page(args: dict[str, Any]) -> ToolResultEnvelope:
-            output = await self.call_tool("playwright", "browser.open_page", args)
-            return ToolResultEnvelope(
-                success=True,
-                content=output,
-                source="mcp",
-                tool_name="browser.open_page",
-            )
-
-        registry.register(
-            ToolDefinition(
-                name="browser.open_page",
-                description="通过 Playwright MCP 服务打开浏览器页面。",
-                source="mcp",
-                parameters={"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]},
-                handler=_browser_open_page,
-                effect_kind="write",
-                risk_level="medium",
-                require_confirm=True,
-                allow_remembered_decision=False,
-                tags=["mcp", "browser", "playwright"],
-                scopes=["mcp:playwright", "browser:open_page"],
-            ),
-            availability_check=lambda: self._is_server_tool_available("playwright", "browser.open_page"),
-        )
-        for server_name in list(self.status.keys()):
-            self._sync_server_tools(server_name)
+    _server_public_payload = mcp_manager_projection.server_public_payload
+    _ensure_telemetry = mcp_manager_projection.ensure_telemetry
+    _safe_diagnostic = staticmethod(mcp_manager_projection.safe_diagnostic)
+    _pending_request_count = mcp_manager_projection.pending_request_count
+    _coerce_optional_int = mcp_manager_projection.coerce_optional_int
+    _capability_contribution_items = mcp_manager_projection.capability_contribution_items
+    _append_history = mcp_manager_projection.append_history
+    _history_entries_for_status = mcp_manager_projection.history_entries_for_status
+    snapshot = mcp_manager_projection.snapshot
