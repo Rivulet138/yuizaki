@@ -238,4 +238,3 @@ class ASRPipeline:
         self._speech_frames = 0
         self._real_start_emitted = False
         self.cancel_transcription()
-
