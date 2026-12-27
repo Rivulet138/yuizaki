@@ -17,7 +17,7 @@ import type {
 } from '@/../shared/companion-embodiment'
 import { resolveProactiveDeliveryMessage } from '@/i18n/proactiveMessages'
 import { createReducedMotionObserver, type ReducedMotionObserver } from './reducedMotion'
-import { behaviorForPresentation, embodimentStateForPresentation, eventIdentity } from './companion-runtime-presentation'
+import { activityPriority, behaviorForPresentation, embodimentStateForPresentation, eventIdentity } from './companion-runtime-presentation'
 import { nextCompanionRuntimeSequence } from './companion-runtime-facade'
 import { createCompanionPollScheduler } from './companion-runtime-poll-scheduler'
 import { createCompanionRuntimePersistence } from './companion-runtime-persistence'
