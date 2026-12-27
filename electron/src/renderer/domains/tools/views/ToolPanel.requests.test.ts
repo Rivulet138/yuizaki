@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ref } from 'vue'
 import { panelDeclarations } from '../tests/panel-script.mjs'
+import { useToolPanelStreamData } from '../composables/useToolPanelStreamData'
 import { useStreamControls } from '../composables/useStreamControls'
 import { useStreamExecution } from '../composables/useStreamExecution'
 import { useToolPanelRequests } from '../composables/useToolPanelRequests'
@@ -16,12 +17,12 @@ const loaders = [
 ] as const
 
 describe('tool list request ownership', () => {
-  it.each(loaders)('%s retains the latest request loading state', async (name, api, flag, response) => {
+  it.each(loaders)('%s retains the latest request loading state', async (name, endpoint, flag, response) => {
     const pending: Array<(value: unknown) => void> = []
     const loading = ref(false)
     const env = {
       ref,
-      systemClient: { [api]: vi.fn(() => new Promise(resolve => pending.push(resolve))) },
+      systemClient: { [endpoint]: vi.fn(() => new Promise(resolve => pending.push(resolve))) },
       [flag]: loading, streamLoadError: ref(''), streamSnapshot: ref(null),
       loadingStreamTakeover: ref(false), resolvingStreamAction: ref(false), streamTakeoverEnabled: ref(false),
       streamDraftsInitialized: true, streamEvents: ref([]), streamDrafts: ref([]),
@@ -32,8 +33,19 @@ describe('tool list request ownership', () => {
     }
     const requestState = useToolPanelRequests()
     env.beginListRead = requestState.beginListRead
-    const compiled = panelDeclarations(new URL('../composables/useToolPanelStream.ts', import.meta.url), [name])
-    const load = new Function(...Object.keys(env), `${compiled}; return ${name}`)(...Object.values(env))
+    let load: () => Promise<void>
+    if (name === "loadStream") {
+      const compiled = panelDeclarations(new URL('../composables/useToolPanelStream.ts', import.meta.url), [name])
+      load = new Function(...Object.keys(env), `${compiled}; return ${name}`)(...Object.values(env))
+    } else {
+      ;(api as Record<string, ReturnType<typeof vi.fn>>)[endpoint] = vi.fn(() => new Promise(resolve => pending.push(resolve)))
+      const loaders = useToolPanelStreamData({
+        requests: requestState,
+        state: env as any,
+        streamEventId: () => "",
+      })
+      load = loaders[name]
+    }
     const old = load()
     const latest = load()
     pending[0]!(response)
