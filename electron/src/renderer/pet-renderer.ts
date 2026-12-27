@@ -51,7 +51,7 @@ import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
 import { PetModelInteractionController } from "./pet-model-interaction-controller";
 import { PetWindowDragController } from "./pet-window-drag-controller";
 import { PetMouseCaptureController } from "./pet-mouse-capture-controller";
-import { setupPetRendererModelInteractivity } from "./pet-renderer-model-interactivity";
+import { bindPetRendererModelInteractivity } from "./pet-renderer-model-interactivity-bindings";
 import {
 	clamp,
 } from "./pet-interaction-utils";
@@ -707,13 +707,10 @@ class PetRenderer {
 	}
 
 	private setupModelInteractivity(): void {
-		if (this.modelInteractivityInstalled) {
-			return;
-		}
-		this.modelInteractivityInstalled = true;
-
-		setupPetRendererModelInteractivity({
-			canvas: this.canvas,
+		bindPetRendererModelInteractivity({
+			isInstalled: () => this.modelInteractivityInstalled,
+			markInstalled: () => { this.modelInteractivityInstalled = true; },
+			getCanvas: () => this.canvas,
 			getState: () => ({
 				clickThrough: this.config.clickThrough,
 				interactMode: this.interactMode,
