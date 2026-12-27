@@ -371,6 +371,7 @@ import { useRoute, useRouter } from 'vue-router'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import { useChatDomain } from '../composables/useChatDomain'
 import { useComposerAttachments } from '../composables/useComposerAttachments'
+import { useChatTranslation } from '../composables/useChatTranslation'
 import { useMessageSearch } from '../composables/useMessageSearch'
 import { useSessionDrafts } from '../composables/useSessionDrafts'
 import { useSessionViewState } from '../composables/useSessionViewState'
@@ -492,11 +493,6 @@ const dragOver = ref(false)
 const expandedComposerVisible = ref(false)
 const expandedComposerText = ref('')
 const quickPhraseDialogVisible = ref(false)
-const translationDialogVisible = ref(false)
-const translationResult = ref('')
-const translationDialogTitle = ref(t('chat.dialog.translationTitle'))
-const composerTranslating = ref(false)
-const messageTranslatingIndex = ref<number | null>(null)
 const modelOptions = ref<string[]>([])
 const modelsLoading = ref(false)
 const audioInputDevices = ref<AudioInputDevice[]>([])
@@ -588,9 +584,6 @@ const defaultQuickPhrases = computed<QuickPhrase[]>(() => [
 ])
 
 const QUICK_PHRASES_STORAGE_KEY = 'yuizaki.chat.quickPhrases'
-let composerRevision = 0
-let composerTranslationEpoch = 0
-let messageTranslationEpoch = 0
 let panelDisposed = false
 let sessionSelectionEpoch = 0
 const {
@@ -611,13 +604,25 @@ const {
   workspaceId: () => chatState.currentWorkspaceId,
   isDisposed: () => panelDisposed,
 })
-const translationSource = ref<{ message: ChatMessage; content: string; sessionId: string; workspaceId: string; target: string } | null>(null)
-const translationSourceIsCurrent = () => {
-  const source = translationSource.value
-  return Boolean(source && !panelDisposed && source.sessionId === chatState.currentSessionId
-    && source.workspaceId === chatState.currentWorkspaceId && source.target === chatOptions.translation_target
-    && chatState.messages.includes(source.message) && source.message.content === source.content)
-}
+const {
+  translationDialogVisible,
+  translationResult,
+  translationDialogTitle,
+  composerTranslating,
+  messageTranslatingIndex,
+  translateComposerInput,
+  handleTranslateMessage,
+  applyTranslationToInput,
+  cancelPendingTranslations,
+} = useChatTranslation({
+  inputText,
+  sessionId: () => chatState.currentSessionId,
+  workspaceId: () => chatState.currentWorkspaceId,
+  target: () => chatOptions.translation_target,
+  messages: () => chatState.messages,
+  isDisposed: () => panelDisposed,
+  translateText: (text, target) => chatStore.translateText(text, target),
+})
 
 const loadQuickPhrases = (): QuickPhrase[] => {
   if (typeof window === 'undefined') return defaultQuickPhrases.value.map((item) => ({ ...item }))
@@ -1666,62 +1671,6 @@ const handleSendComposer = () => {
   }
 }
 
-const translateComposerInput = async () => {
-  const text = inputText.value.trim()
-  if (!text) return
-  const epoch = ++composerTranslationEpoch
-  const revision = composerRevision
-  const sessionId = chatState.currentSessionId
-  const workspaceId = chatState.currentWorkspaceId
-  const target = chatOptions.translation_target
-  const isCurrent = () => !panelDisposed && epoch === composerTranslationEpoch && revision === composerRevision
-    && sessionId === chatState.currentSessionId && workspaceId === chatState.currentWorkspaceId && target === chatOptions.translation_target
-  composerTranslating.value = true
-  try {
-    const translated = await chatStore.translateText(text, target)
-    if (translated && isCurrent()) {
-      inputText.value = translated
-      ElMessage.success(t('chat.translation.done'))
-    }
-  } catch (error) {
-    if (isCurrent()) {
-      console.warn('[ChatPanel] failed to translate composer:', error)
-      ElMessage.error(t('chat.translation.failed'))
-    }
-  } finally {
-    if (epoch === composerTranslationEpoch) composerTranslating.value = false
-  }
-}
-
-const handleTranslateMessage = async (msg: ChatMessage, idx: number) => {
-  if (!msg.content.trim() || messageTranslatingIndex.value !== null) return
-  const epoch = ++messageTranslationEpoch
-  translationSource.value = { message: msg, content: msg.content, sessionId: chatState.currentSessionId, workspaceId: chatState.currentWorkspaceId, target: chatOptions.translation_target }
-  messageTranslatingIndex.value = idx
-  translationDialogTitle.value = `${t('chat.dialog.translationTitle')} · ${chatOptions.translation_target || 'zh-CN'}`
-  translationResult.value = ''
-  try {
-    const translated = await chatStore.translateText(msg.content, chatOptions.translation_target)
-    if (epoch !== messageTranslationEpoch || !translationSourceIsCurrent()) return
-    translationResult.value = translated
-    translationDialogVisible.value = true
-  } catch (error) {
-    if (epoch === messageTranslationEpoch && translationSourceIsCurrent()) {
-      console.warn('[ChatPanel] failed to translate message:', error)
-      ElMessage.error(t('chat.translation.failed'))
-    }
-  } finally {
-    if (epoch === messageTranslationEpoch) messageTranslatingIndex.value = null
-  }
-}
-
-const applyTranslationToInput = () => {
-  if (!translationResult.value || !translationSourceIsCurrent()) return
-  inputText.value = inputText.value.trim()
-    ? `${inputText.value.trim()}\n${translationResult.value}`
-    : translationResult.value
-  translationDialogVisible.value = false
-}
 
 const refreshModelOptions = async (force = false) => {
   if (modelsLoading.value) return
@@ -1826,26 +1775,7 @@ const restoreSessionScroll = (sessionId = sessionStore.activeSessionId) => nextT
   showScrollBtn.value = container.scrollHeight - container.scrollTop - container.clientHeight > 200
 })
 
-watch(inputText, () => { composerRevision += 1 }, { flush: 'sync' })
 watch(() => [chatState.currentSessionId, chatState.currentWorkspaceId], cancelAttachmentReads, { flush: 'sync' })
-watch(() => [chatState.currentSessionId, chatState.currentWorkspaceId, chatOptions.translation_target], () => {
-  composerTranslationEpoch += 1
-  messageTranslationEpoch += 1
-  composerTranslating.value = false
-  messageTranslatingIndex.value = null
-  translationSource.value = null
-  translationResult.value = ''
-  translationDialogVisible.value = false
-}, { flush: 'sync' })
-watch(() => chatState.messages.map((message) => [message, message.content]), () => {
-  if (translationSource.value && !translationSourceIsCurrent()) {
-    messageTranslationEpoch += 1
-    messageTranslatingIndex.value = null
-    translationSource.value = null
-    translationResult.value = ''
-    translationDialogVisible.value = false
-  }
-}, { flush: 'sync' })
 watch(
   () => [chatState.messages.length, chatState.currentText, chatState.asrPartialText],
   () => {
@@ -1910,8 +1840,7 @@ onUnmounted(() => {
   panelDisposed = true
   sessionSelectionEpoch += 1
   cancelAttachmentReads()
-  composerTranslationEpoch += 1
-  messageTranslationEpoch += 1
+  cancelPendingTranslations()
   window.removeEventListener('click', closeContextMenu)
   window.removeEventListener('click', closeQuickPanel)
   window.removeEventListener('keydown', handleGlobalKeydown)
