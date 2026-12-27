@@ -18,13 +18,10 @@ from typing import Any
 
 from modules.agent import (
     AgentRuntime,
-    PerceptionConsentAuthority,
-    create_agent_runtime,
     fetch_plugin_snapshot,
     register_plugin_tools,
 )
 from modules.agent.agent_trace_store import AgentTraceStore
-from modules.agent.companion_events import CompanionJobEventLog
 from modules.agent.context import (
     AgentPipelineResult,
     AgentRequestContext,
@@ -43,7 +40,6 @@ from modules.core.state import GenerationManager
 from modules.llm.client import LLMClient
 from modules.ocr.recognizer import OCRClient
 from modules.svc.converter import SVCClient
-from modules.system.experience_metrics import ExperienceMetricsStore
 from modules.tts.synthesizer import TTSClient
 from modules.tts.visemes import normalize_viseme_cues
 from socket_events import (
@@ -83,7 +79,6 @@ from socket_server_payloads import (
     _optional_int,
     _proactive_session_id,
 )
-from socket_server_perception import create_socket_perception_registry
 from socket_server_persistence import ChatPersistenceError
 from socket_server_plugin_runtime import SocketPluginRuntimeMixin
 from socket_server_proactive import dispatch_plugin_proactive_message
@@ -91,6 +86,7 @@ from socket_server_runtime_context import (
     SocketRuntimeContext,
     SocketRuntimeContextMixin,
 )
+from socket_server_bootstrap import BootstrapDependencies, bootstrap_socket_runtime
 from socket_server_schedule import build_schedule_context
 from socket_server_security import _parse_socket_allowed_origins
 from socket_server_transport import JsonDict, SocketIOAsyncServer, socketio
@@ -178,37 +174,32 @@ class DesktopPetSocketServer(
         self.generation_mgr: GenerationManager | None = None
         self.ocr_client: OCRClient | None = None
         self.runtime_context: SocketRuntimeContext = SocketRuntimeContext()
-        self.experience_metrics = ExperienceMetricsStore()
-        self.job_events = CompanionJobEventLog()
-        self.perception_consent_authority = PerceptionConsentAuthority()
-        perception_registry = create_socket_perception_registry(
-            permission_checker=self._authorize_perception_request,
-            collect_authorized_screenshot=self._collect_authorized_screenshot,
-            collect_authorized_ocr=self._collect_authorized_ocr,
-        )
-        self.runtime: AgentRuntime = create_agent_runtime(
+        bootstrap = bootstrap_socket_runtime(BootstrapDependencies(
             schedule_context_factory=self._build_schedule_context,
             schedule_workspace_id_provider=self._active_workspace_id,
             schedule_interruption_epoch_provider=self._active_interruption_epoch,
-            tool_outcome_observer=self.experience_metrics.record_tool_outcome,
-            job_event_log=self.job_events,
-            perception_registry=perception_registry,
-        )
-        self.tool_registry: ToolRegistry = self.runtime.tool_registry
-        self.mcp_manager: MCPManager = self.runtime.mcp_manager
-        self.policy_engine: PolicyEngine = self.runtime.policy_engine
-        self.tool_executor: ToolExecutor = self.runtime.tool_executor
+            permission_checker=self._authorize_perception_request,
+            collect_authorized_screenshot=self._collect_authorized_screenshot,
+            collect_authorized_ocr=self._collect_authorized_ocr,
+        ))
+        self.experience_metrics = bootstrap.experience_metrics
+        self.job_events = bootstrap.job_events
+        self.perception_consent_authority = bootstrap.perception_consent_authority
+        self.runtime: AgentRuntime = bootstrap.runtime
+        self.tool_registry: ToolRegistry = bootstrap.tool_registry
+        self.mcp_manager: MCPManager = bootstrap.mcp_manager
+        self.policy_engine: PolicyEngine = bootstrap.policy_engine
+        self.tool_executor: ToolExecutor = bootstrap.tool_executor
         # Tool calls received directly over Socket.IO do not carry an AgentRequestContext.
         # Bind the shared replay log at the server boundary while preserving ToolExecutor's
         # standalone API for callers that provide their own context/log.
-        self.tool_executor.job_event_log = self.job_events
-        self.step_executor: StepExecutor = self.runtime.step_executor
-        self.agent_pipeline: AgentPipeline = self.runtime.agent_pipeline
-        self.turn_service = self.runtime.turn_service
-        self.trace_store: AgentTraceStore = self.runtime.trace_store
-        self.plugin_manager: PluginManager = self.runtime.plugin_manager
-        self.schedule_store: ScheduleStore = self.runtime.schedule_store
-        self.scheduler: AgentScheduler = self.runtime.scheduler
+        self.step_executor: StepExecutor = bootstrap.step_executor
+        self.agent_pipeline: AgentPipeline = bootstrap.agent_pipeline
+        self.turn_service = bootstrap.turn_service
+        self.trace_store: AgentTraceStore = bootstrap.trace_store
+        self.plugin_manager: PluginManager = bootstrap.plugin_manager
+        self.schedule_store: ScheduleStore = bootstrap.schedule_store
+        self.scheduler: AgentScheduler = bootstrap.scheduler
         self.backend_api_token = os.getenv("YUIZAKI_BACKEND_API_TOKEN", "").strip()
         self._permission_request_tool_map: dict[str, str] = {}
         self._permission_request_scope_map: dict[str, str] = {}
