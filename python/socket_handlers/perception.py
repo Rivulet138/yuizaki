@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from modules.ocr.payload import OCRImageTooLargeError, decode_base64_image_payload
 from socket_events import ScreenshotEvents
+
+if TYPE_CHECKING:
+    from modules.ocr.recognizer import OCRClient
 
 JsonDict = dict[str, object]
 
@@ -19,7 +22,7 @@ def _as_text(value: object, default: str = "") -> str:
 def build_ocr_request_handler(
     *,
     sio: Any,
-    ocr_client_provider: Callable[[], Any],
+    ocr_client_provider: Callable[[], OCRClient | None],
     max_image_bytes: int,
     logger: logging.Logger | None = None,
 ) -> Callable[[str, JsonDict], Awaitable[bool]]:
@@ -44,7 +47,7 @@ def build_ocr_request_handler(
             return True
 
         try:
-            decode_base64_image_payload(image_b64, max_bytes=max_image_bytes)
+            image_bytes = decode_base64_image_payload(image_b64, max_bytes=max_image_bytes)
         except OCRImageTooLargeError as exc:
             await sio.emit(ScreenshotEvents.RESULT, {
                 **correlation,
@@ -72,7 +75,7 @@ def build_ocr_request_handler(
             return True
 
         try:
-            result = await ocr_client.recognize(image_b64)
+            result = await ocr_client.recognize_bytes(image_bytes)
             await sio.emit(ScreenshotEvents.RESULT, result, to=sid)
         except Exception as exc:  # noqa: BLE001 - provider boundary
             log.error("[SIO] OCR error: %s", exc)

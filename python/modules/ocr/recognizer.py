@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from importlib import import_module
 from typing import Protocol, TypeAlias, cast
 
-from .payload import decode_base64_image_payload
+from .payload import prepare_ocr_image
 
 logger = logging.getLogger("yuizaki.ocr")
 
@@ -85,9 +85,15 @@ class OCRClient:
         return "unavailable" if self._initialization_attempted else "idle"
 
     async def recognize(self, image_base64: str) -> dict[str, object]:
+        return await self._recognize(image_base64)
+
+    async def recognize_bytes(self, image_bytes: bytes) -> dict[str, object]:
+        return await self._recognize(image_bytes)
+
+    async def _recognize(self, image: str | bytes) -> dict[str, object]:
         try:
             async with self._recognize_lock:
-                image_bytes = await asyncio.to_thread(decode_base64_image_payload, image_base64)
+                image_bytes = await asyncio.to_thread(prepare_ocr_image, image)
                 await self.connect()
                 engine = self._ocr
                 if not self._available or engine is None:
