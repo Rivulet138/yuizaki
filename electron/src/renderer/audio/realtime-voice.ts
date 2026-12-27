@@ -2,6 +2,7 @@ import { API_ORIGIN, requestJson } from '@/api/clients/http-client'
 import type { CompanionJobStatus } from '@/../shared/companion-event'
 import type { PetControlContextPayload } from '@/../shared/types'
 import { RealtimeOutputAudioController } from './realtime-output-audio'
+import { RealtimeServerIdentityState } from './realtime-server-identity-state'
 import { REALTIME_AGENT_TOOL_NAME, parseAgentToolArguments, type RealtimeAgentResponse } from './realtime-agent-protocol'
 
 import type {
@@ -39,7 +40,6 @@ const DISCONNECT_GRACE_MS = 5_000
 const MAX_REUSABLE_SESSION_MS = 55 * 60 * 1_000
 const REALTIME_AGENT_TIMEOUT_MS = 120_000
 const MAX_COMPLETED_TOOL_CALL_IDS = 128
-const MAX_RETIRED_SERVER_IDS = 64
 const REALTIME_COMFORT_SIGNALS = new Set<RealtimeVoiceComfortSignal>([
   'hesitation',
   'backchannel',
@@ -95,10 +95,7 @@ export class RealtimeVoiceSession {
   private eventSequence = 0
   private currentInterruptionEpoch = 0
   private currentTurnCancelled = false
-  private currentResponseId = ''
-  private currentInputItemId = ''
-  private retiredResponseIds = new Set<string>()
-  private retiredInputItemIds = new Set<string>()
+  private readonly serverIdentities = new RealtimeServerIdentityState()
   private pendingInputCommits: PendingInputCommit[] = []
   // Provider commit errors can arrive after an interrupted turn has already
   // been replaced. Keep retired identities as tombstones so an unscoped
@@ -509,9 +506,9 @@ export class RealtimeVoiceSession {
       const itemId = readString(event.item_id).trim()
       const pending = this.pendingInputCommits.shift()
       if (pending?.retired) this.rememberRetiredInputCommit(pending)
-      if (!itemId || this.retiredInputItemIds.has(itemId)) return
+      if (!itemId || this.serverIdentities.isRetiredInputItem(itemId)) return
       if (this.voiceMode === 'continuous' && !pending) {
-        this.currentInputItemId = itemId
+        this.serverIdentities.setCurrentInputItem(itemId)
         return
       }
       const belongsToCurrentTurn = pending
@@ -520,15 +517,15 @@ export class RealtimeVoiceSession {
         && pending.requestId === this.currentRequestId
         && pending.interruptionEpoch === this.currentInterruptionEpoch
       if (!belongsToCurrentTurn) {
-        this.rememberRetiredId(this.retiredInputItemIds, itemId)
+        this.serverIdentities.retireInputItem(itemId)
         return
       }
-      this.currentInputItemId = itemId
+      this.serverIdentities.setCurrentInputItem(itemId)
       return
     }
 
     if (type === 'conversation.item.input_audio_transcription.delta') {
-      if (this.currentTurnCancelled || !this.matchesCurrentInputItem(event)) return
+      if (this.currentTurnCancelled || !this.serverIdentities.matchesCurrentInputItem(event)) return
       const delta = readString(event.delta)
       if (delta) {
         this.inputTranscript += delta
@@ -537,7 +534,7 @@ export class RealtimeVoiceSession {
       return
     }
     if (type === 'conversation.item.input_audio_transcription.completed') {
-      if (this.currentTurnCancelled || !this.matchesCurrentInputItem(event)) return
+      if (this.currentTurnCancelled || !this.serverIdentities.matchesCurrentInputItem(event)) return
       this.inputTranscript = readString(event.transcript).trim() || this.inputTranscript.trim()
       this.emit('input-partial', { ...this.currentScope(), text: this.inputTranscript })
       if (!this.inputTranscriptStableReported && this.inputTranscript.trim()) {
@@ -556,7 +553,7 @@ export class RealtimeVoiceSession {
       return
     }
     if (type === 'response.output_audio_transcript.delta') {
-      if (this.currentTurnCancelled || !this.matchesCurrentResponse(event)) return
+      if (this.currentTurnCancelled || !this.serverIdentities.matchesCurrentResponse(event)) return
       const delta = readString(event.delta)
       if (!delta) return
       this.assistantDeltaText += delta
@@ -564,30 +561,30 @@ export class RealtimeVoiceSession {
       return
     }
     if (type === 'response.output_audio_transcript.done') {
-      if (this.currentTurnCancelled || !this.matchesCurrentResponse(event)) return
+      if (this.currentTurnCancelled || !this.serverIdentities.matchesCurrentResponse(event)) return
       this.assistantTranscript = readString(event.transcript).trim() || this.assistantDeltaText.trim()
       this.maybeFinalizeTurn()
       return
     }
     if (type === 'response.output_audio.delta' && !this.playbackReported) {
-      if (this.currentTurnCancelled || !this.matchesCurrentResponse(event)) return
+      if (this.currentTurnCancelled || !this.serverIdentities.matchesCurrentResponse(event)) return
       this.outputAudio.start(this.audioElement)
       this.reportPlaybackStart()
       return
     }
     if (type === 'output_audio_buffer.started') {
-      if (this.currentTurnCancelled || !this.matchesCurrentResponse(event)) return
+      if (this.currentTurnCancelled || !this.serverIdentities.matchesCurrentResponse(event)) return
       this.outputAudio.start(this.audioElement)
       this.reportPlaybackStart()
       return
     }
     if (type === 'output_audio_buffer.stopped') {
-      if (!this.matchesCurrentResponse(event)) return
+      if (!this.serverIdentities.matchesCurrentResponse(event)) return
       this.outputAudio.stop()
       return
     }
     if (type === 'response.done') {
-      if (!this.matchesCurrentResponse(event)) return
+      if (!this.serverIdentities.matchesCurrentResponse(event)) return
       if (this.handleCompletedResponse(event.response)) {
         this.responseActive = true
         this.setStatus('responding')
@@ -889,7 +886,7 @@ export class RealtimeVoiceSession {
 
   private resetTurn(): void {
     this.clearBargeInCandidate()
-    this.retireCurrentServerIdentities()
+    this.serverIdentities.retireCurrent()
     if (this.finalizeTimer !== null) {
       window.clearTimeout(this.finalizeTimer)
       this.finalizeTimer = null
@@ -911,69 +908,7 @@ export class RealtimeVoiceSession {
   }
 
   private acceptCreatedResponse(value: unknown): boolean {
-    if (!isRecord(value)) return false
-    const responseId = readString(value.id).trim()
-    if (responseId && this.retiredResponseIds.has(responseId)) return false
-    const metadata = isRecord(value.metadata) ? value.metadata : null
-    if (this.voiceMode === 'continuous' && !metadata) {
-      if (responseId) this.currentResponseId = responseId
-      return true
-    }
-    const generationId = readString(metadata?.generation_id).trim()
-    const turnId = readString(metadata?.turn_id).trim()
-    const requestId = readString(metadata?.request_id).trim()
-    const interruptionEpoch = Number(metadata?.interruption_epoch)
-    const envelopeVersion = Number(metadata?.envelope_version)
-    const mismatched = (
-      envelopeVersion !== 1
-      || generationId !== this.currentGenerationId
-      || turnId !== this.currentTurnId
-      || requestId !== this.currentRequestId
-      || !Number.isFinite(interruptionEpoch)
-      || interruptionEpoch !== this.currentInterruptionEpoch
-    )
-    if (mismatched) {
-      this.rememberRetiredId(this.retiredResponseIds, responseId)
-      return false
-    }
-    if (responseId) this.currentResponseId = responseId
-    return true
-  }
-
-  private matchesCurrentResponse(event: RealtimeServerEvent): boolean {
-    const response = isRecord(event.response) ? event.response : null
-    const responseId = readString(event.response_id).trim() || readString(response?.id).trim()
-    if (!responseId) return true
-    if (this.retiredResponseIds.has(responseId)) return false
-    if (this.currentResponseId && responseId !== this.currentResponseId) return false
-    this.currentResponseId = responseId
-    return true
-  }
-
-  private matchesCurrentInputItem(event: RealtimeServerEvent): boolean {
-    const itemId = readString(event.item_id).trim()
-    if (!itemId) return true
-    if (this.retiredInputItemIds.has(itemId)) return false
-    if (this.currentInputItemId && itemId !== this.currentInputItemId) return false
-    this.currentInputItemId = itemId
-    return true
-  }
-
-  private retireCurrentServerIdentities(): void {
-    this.rememberRetiredId(this.retiredResponseIds, this.currentResponseId)
-    this.rememberRetiredId(this.retiredInputItemIds, this.currentInputItemId)
-    this.currentResponseId = ''
-    this.currentInputItemId = ''
-  }
-
-  private rememberRetiredId(target: Set<string>, value: string): void {
-    if (!value) return
-    target.add(value)
-    while (target.size > MAX_RETIRED_SERVER_IDS) {
-      const oldest = target.values().next().value
-      if (oldest === undefined) break
-      target.delete(oldest)
-    }
+    return this.serverIdentities.acceptCreatedResponse(value, this.currentScope(), this.voiceMode === 'continuous')
   }
 
   private currentScope(): RealtimeVoiceScope {
@@ -1178,8 +1113,7 @@ export class RealtimeVoiceSession {
     this.audioInputDeviceId = ''
     this.responseActive = false
     this.resetTurn()
-    this.retiredResponseIds.clear()
-    this.retiredInputItemIds.clear()
+    this.serverIdentities.clearRetired()
     this.pendingInputCommits = []
     this.retiredInputCommits = []
   }
