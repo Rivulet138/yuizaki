@@ -122,103 +122,36 @@
 
         <details class="pet-advanced-controls">
           <summary>{{ t('pet.advanced.modelAndLipSync') }}</summary>
-        <el-card class="control-card lipsync-card" shadow="never">
-          <template #header>
-            <div class="card-heading">
-              <span>{{ t('petControl.lipSync.title') }}</span>
-              <el-tag size="small" type="info">{{ currentModel?.name ?? t('petControl.lipSync.currentModel') }}</el-tag>
-            </div>
-          </template>
-          <label class="field-label">{{ t('petControl.lipSync.gain', { value: lipSyncDraft.gain.toFixed(1) }) }}</label>
-          <el-slider v-model="lipSyncDraft.gain" :min="0.5" :max="12" :step="0.1" />
-          <label class="field-label">{{ t('petControl.lipSync.noiseGate', { value: lipSyncDraft.noiseGate.toFixed(3) }) }}</label>
-          <el-slider v-model="lipSyncDraft.noiseGate" :min="0" :max="0.1" :step="0.001" />
-          <label class="field-label">{{ t('petControl.lipSync.maxOpen', { value: lipSyncDraft.maxOpen.toFixed(2) }) }}</label>
-          <el-slider v-model="lipSyncDraft.maxOpen" :min="0.1" :max="1" :step="0.05" />
-          <label class="field-label">{{ t('petControl.lipSync.attack', { value: lipSyncDraft.attack.toFixed(2) }) }}</label>
-          <el-slider v-model="lipSyncDraft.attack" :min="0.05" :max="1" :step="0.05" />
-          <label class="field-label">{{ t('petControl.lipSync.release', { value: lipSyncDraft.release.toFixed(2) }) }}</label>
-          <el-slider v-model="lipSyncDraft.release" :min="0.05" :max="1" :step="0.05" />
-          <div class="button-row">
-            <el-button type="primary" plain :loading="operationLoading" @click="applyLipSyncProfile">{{ t('petControl.lipSync.apply') }}</el-button>
-            <el-button plain :disabled="operationLoading" @click="resetLipSyncProfile">{{ t('petControl.lipSync.reset') }}</el-button>
-          </div>
-        </el-card>
-
-
-        <el-card class="control-card manifest-card" shadow="never">
-          <template #header>
-            <div class="card-heading">
-              <span>{{ t('petControl.manifest.title') }}</span>
-              <el-tag size="small" type="info">{{ currentModel?.type.toUpperCase() ?? t('petControl.manifest.modelFallback') }}</el-tag>
-            </div>
-          </template>
-          <div class="model-meta">
-            <span>{{ t('petControl.manifest.expressions', { count: currentManifest?.expressions.length ?? 0 }) }}</span>
-            <span>{{ t('petControl.manifest.parameters', { count: currentManifest?.parameterControls.length ?? 0 }) }}</span>
-            <span>{{ t('petControl.manifest.motionGroups', { count: Object.keys(currentManifest?.motions ?? {}).length }) }}</span>
-          </div>
-          <el-input
-            :model-value="currentModel?.promptContext ?? ''"
-            type="textarea"
-            :rows="5"
-            readonly
-            :placeholder="t('petControl.manifest.emptyContext')"
+          <PetLipSyncProfileCard
+            v-model:gain="lipSyncDraft.gain"
+            v-model:noise-gate="lipSyncDraft.noiseGate"
+            v-model:max-open="lipSyncDraft.maxOpen"
+            v-model:attack="lipSyncDraft.attack"
+            v-model:release="lipSyncDraft.release"
+            :model-name="currentModel?.name"
+            :operation-loading="operationLoading"
+            @apply="applyLipSyncProfile"
+            @reset="resetLipSyncProfile"
           />
-          <div class="button-row">
-            <el-button plain :disabled="!currentModel?.promptContext" @click="copyPromptContext">{{ t('petControl.manifest.copy') }}</el-button>
-          </div>
-        </el-card>
-
-        <el-card class="control-card expression-card" shadow="never">
-          <template #header>
-            <div class="card-heading">
-              <span>{{ t('petControl.expression.title') }}</span>
-            </div>
-          </template>
-          <label class="field-label">{{ t('petControl.expression.emotionPreset') }}</label>
-          <el-select v-model="selectedEmotionId" class="full-field" filterable :placeholder="t('petControl.expression.emptyEmotionPreset')" :disabled="emotionOptions.length === 0">
-            <el-option
-              v-for="emotion in emotionOptions"
-              :key="emotion.id"
-              :label="emotionOptionLabel(emotion)"
-              :value="emotion.id"
-            />
-          </el-select>
-          <div class="button-row">
-            <el-button type="primary" plain :disabled="!avatarReady || !avatarCapabilities?.actions.affect || !selectedEmotionId || operationLoading" @click="previewEmotionPreset">{{ t('petControl.expression.playEmotionPreset') }}</el-button>
-          </div>
-
-          <label class="field-label">{{ t('petControl.expression.mix') }}</label>
-          <el-select v-model="selectedExpressionId" class="full-field" filterable :placeholder="t('petControl.selectPlaceholder')">
-            <el-option
-              v-for="expression in expressionOptions"
-              :key="expression.id"
-              :label="expression.label"
-              :value="expression.id"
-            />
-          </el-select>
-          <label class="field-label">{{ t('petControl.expression.weight', { value: ratioPercent(expressionWeight) }) }}</label>
-          <el-slider v-model="expressionWeight" :min="0" :max="1" :step="0.05" />
-          <div class="button-row">
-            <el-button type="primary" :disabled="!avatarReady || !avatarCapabilities?.actions.expression || !selectedExpressionId || operationLoading" @click="previewExpressionMix">{{ t('petControl.expression.preview') }}</el-button>
-          </div>
-
-          <label class="field-label">{{ t('petControl.expression.parameterOverride') }}</label>
-          <el-select v-model="selectedParameterId" class="full-field" filterable :placeholder="t('petControl.selectPlaceholder')">
-            <el-option
-              v-for="parameter in parameterOptions"
-              :key="parameter.id"
-              :label="parameter.label"
-              :value="parameter.id"
-            />
-          </el-select>
-          <label class="field-label">{{ t('petControl.expression.parameterValue', { value: parameterValue.toFixed(2) }) }}</label>
-          <el-slider v-model="parameterValue" :min="selectedParameterRange.min" :max="selectedParameterRange.max" :step="selectedParameterStep" />
-          <div class="button-row">
-            <el-button plain :disabled="!avatarReady || !avatarCapabilities?.actions.parameterPatch || !selectedParameterId || operationLoading" @click="previewParameterOverride">{{ t('petControl.expression.previewParameter') }}</el-button>
-          </div>
-        </el-card>
+          <PetModelManifestCard :current-model="currentModel" />
+          <PetExpressionPreviewCard
+            v-model:selected-emotion-id="selectedEmotionId"
+            v-model:selected-expression-id="selectedExpressionId"
+            v-model:expression-weight="expressionWeight"
+            v-model:selected-parameter-id="selectedParameterId"
+            v-model:parameter-value="parameterValue"
+            :emotion-options="emotionOptions"
+            :expression-options="expressionOptions"
+            :parameter-options="parameterOptions"
+            :selected-parameter="selectedParameter"
+            :weight-percent="ratioPercent(expressionWeight)"
+            :avatar-ready="avatarReady"
+            :avatar-capabilities="avatarCapabilities"
+            :operation-loading="operationLoading"
+            @preview-emotion="previewEmotionPreset"
+            @preview-expression="previewExpressionMix"
+            @preview-parameter="previewParameterOverride"
+          />
         </details>
 
         <el-card class="control-card motion-card" shadow="never">
@@ -357,7 +290,10 @@ import { useUiCapabilities } from '@/app/composables/useUiCapabilities'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Clock } from '@element-plus/icons-vue'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
+import PetExpressionPreviewCard from '../components/PetExpressionPreviewCard.vue'
+import PetLipSyncProfileCard from '../components/PetLipSyncProfileCard.vue'
 import PetModelManager from '../components/PetModelManager.vue'
+import PetModelManifestCard from '../components/PetModelManifestCard.vue'
 import PetResidenceControls from '../components/PetResidenceControls.vue'
 import RelationshipHistoryDrawer from '../components/RelationshipHistoryDrawer.vue'
 import { t } from '@/i18n'
@@ -367,7 +303,6 @@ import {
   type PetCompanionIdleProfile,
   type PetControlState,
   type PetDisplayInfo,
-  type PetEmotionPreset,
   type PetLipSyncProfile,
   type PetModelCatalogPayload,
   type PetModelDefinition,
@@ -523,14 +458,6 @@ const placementOptions = computed(() => (
     : fallbackPlacementOptions.value
 ))
 const selectedParameter = computed(() => parameterOptions.value.find((item) => item.id === selectedParameterId.value) ?? null)
-const selectedParameterRange = computed(() => selectedParameter.value
-  ? { min: selectedParameter.value.min, max: selectedParameter.value.max }
-  : { min: -1, max: 1 })
-const selectedParameterStep = computed(() => {
-  const range = selectedParameterRange.value.max - selectedParameterRange.value.min
-  return range > 10 ? 1 : 0.05
-})
-
 const effectiveInteraction = computed(() => {
   if (!state.ready) {
     return {
@@ -589,9 +516,6 @@ const activeDisplayLabel = computed(() => {
   const display = displays.items.find((item) => item.id === displayId)
   return display ? displayOptionLabel(display) : t('petControl.display.default')
 })
-
-const emotionOptionLabel = (emotion: PetEmotionPreset) =>
-  t('petControl.expression.emotionOption', { label: emotion.label, motions: emotion.motions.length, expressions: emotion.expressions.length })
 
 const statusCards = computed(() => [
   {
@@ -1118,13 +1042,6 @@ const applyIdleProfile = async () => {
   }), t('petControl.success.idleProfileApplied'))
 }
 
-const copyPromptContext = async () => {
-  const prompt = currentModel.value?.promptContext
-  if (!prompt) return
-  await navigator.clipboard.writeText(prompt)
-  ElMessage.success(t('petControl.success.promptCopied'))
-}
-
 const setClickThrough = async (enabled: string | number | boolean) => {
   const clickThrough = Boolean(enabled)
   const result = await runPetOperation(async () => {
@@ -1224,7 +1141,7 @@ const pageLifecycle = usePanelLifecycle(async () => {
 }
 
 .status-card span,
-.model-meta,
+.pet-advanced-controls :deep(.manifest-card .model-meta),
 .control-card small {
   color: #64748b;
   font-size: 12px;
@@ -1275,13 +1192,15 @@ const pageLifecycle = usePanelLifecycle(async () => {
 .button-row,
 .switch-row,
 .card-heading,
-.model-meta {
+.pet-advanced-controls :deep(:where(.lipsync-card, .manifest-card, .expression-card) :is(.button-row, .card-heading)),
+.pet-advanced-controls :deep(.manifest-card .model-meta) {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
-.button-row {
+.button-row,
+.pet-advanced-controls :deep(:where(.lipsync-card, .manifest-card, .expression-card) .button-row) {
   margin-top: 10px;
   flex-wrap: wrap;
 }
@@ -1378,7 +1297,8 @@ const pageLifecycle = usePanelLifecycle(async () => {
   background: var(--yui-surface-raised);
 }
 
-.card-heading {
+.card-heading,
+.pet-advanced-controls :deep(:where(.lipsync-card, .manifest-card, .expression-card) .card-heading) {
   justify-content: space-between;
   font-weight: 800;
   min-width: 0;
@@ -1392,18 +1312,20 @@ const pageLifecycle = usePanelLifecycle(async () => {
   gap: 8px;
 }
 
-.card-heading span:first-child {
+.card-heading span:first-child,
+.pet-advanced-controls :deep(:where(.lipsync-card, .manifest-card, .expression-card) .card-heading span:first-child) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.full-field {
+.full-field,
+.pet-advanced-controls :deep(.expression-card .full-field) {
   width: 100%;
 }
 
-.model-meta {
+.pet-advanced-controls :deep(.manifest-card .model-meta) {
   justify-content: space-between;
   margin-top: 10px;
   flex-wrap: wrap;
@@ -1441,7 +1363,8 @@ const pageLifecycle = usePanelLifecycle(async () => {
   padding-top: 0;
 }
 
-.field-label {
+.field-label,
+.pet-advanced-controls :deep(:where(.lipsync-card, .expression-card) .field-label) {
   display: block;
   margin: 10px 0 4px;
   color: var(--yui-text);
