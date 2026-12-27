@@ -286,4 +286,3 @@ def validate_plan(
         )
     if total_join_chars > max_join_chars:
         raise PlanValidationError(f"plan exceeds join merge budget ({total_join_chars} > {max_join_chars})")
-
