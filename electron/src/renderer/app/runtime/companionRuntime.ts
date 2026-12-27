@@ -20,6 +20,7 @@ import { createReducedMotionObserver, type ReducedMotionObserver } from './reduc
 import { behaviorForPresentation, embodimentStateForPresentation, eventIdentity } from './companion-runtime-presentation'
 import { nextCompanionRuntimeSequence } from './companion-runtime-facade'
 import { createCompanionPollScheduler } from './companion-runtime-poll-scheduler'
+import { createCompanionRuntimePersistence } from './companion-runtime-persistence'
 
 export type CompanionActivity = 'idle' | 'listening' | 'thinking' | 'speaking' | 'executing'
 export type CompanionAvailability = 'online' | 'offline' | 'degraded' | 'error'
@@ -50,7 +51,6 @@ export type ProactivePollResult = ProactiveSuppressionReason | ProactiveDelivery
 const DEFAULT_COMPANION_POLL_INTERVAL_MS = 60_000
 const DEFAULT_DELIVERED_IDENTITY_LIMIT = 256
 const JOB_TERMINAL_FEEDBACK_MS = 1_200
-const JOB_EVENT_GATE_STORAGE_PREFIX = 'yuizaki:companion-event-gate:v1:'
 const EMBODIMENT_DEFAULT_TTL_MS: Partial<Record<CompanionEmbodimentState, number>> = {
   listening: 30_000,
   thinking: 120_000,
@@ -118,34 +118,13 @@ export interface CompanionRuntimeDependencies {
 
 export const createCompanionRuntimeController = (initialDependencies: CompanionRuntimeDependencies) => {
   let dependencies = initialDependencies
-  type DurableJobEventGateState = CompanionEventGateState & { interruptionEpoch?: number }
-  const workspaceStorageKey = (workspaceId: string | undefined) => workspaceId === undefined
-    ? null
-    : `${JOB_EVENT_GATE_STORAGE_PREFIX}${encodeURIComponent(workspaceId)}`
-  const loadJobEventGateState = (workspaceId: string | undefined) => {
-    if (dependencies.loadJobEventGateState) return dependencies.loadJobEventGateState()
-    const storageKey = workspaceStorageKey(workspaceId)
-    if (!storageKey || typeof window === 'undefined') return undefined
-    try {
-      const stored = window.localStorage.getItem(storageKey)
-      return stored ? JSON.parse(stored) : undefined
-    } catch {
-      return undefined
-    }
-  }
-  const readDurableInterruptionEpoch = (value: unknown): number => {
-    if (!value || typeof value !== 'object') return 0
-    const durable = value as { interruptionEpoch?: unknown; jobs?: unknown }
-    if (Number.isInteger(durable.interruptionEpoch) && Number(durable.interruptionEpoch) >= 0) {
-      return Number(durable.interruptionEpoch)
-    }
-    if (!Array.isArray(durable.jobs)) return 0
-    return durable.jobs.reduce<number>((latest, job) => {
-      if (!job || typeof job !== 'object') return latest
-      const epoch = (job as { interruptionEpoch?: unknown }).interruptionEpoch
-      return Number.isInteger(epoch) && Number(epoch) >= 0 ? Math.max(latest, Number(epoch)) : latest
-    }, 0)
-  }
+  const persistence = createCompanionRuntimePersistence({
+    getDependencies: () => ({
+      loadJobEventGateState: dependencies.loadJobEventGateState,
+      saveJobEventGateState: dependencies.saveJobEventGateState,
+    }),
+  })
+  const { loadJobEventGateState, readDurableInterruptionEpoch } = persistence
   let activeWorkspaceId = dependencies.getWorkspaceId?.()
   const initialJobEventGateState = loadJobEventGateState(activeWorkspaceId)
   const reducedMotionObserver = dependencies.reducedMotionObserver ?? createReducedMotionObserver()
@@ -194,24 +173,7 @@ export const createCompanionRuntimeController = (initialDependencies: CompanionR
     workspaceId = activeWorkspaceId,
     gate = jobEventGate,
     interruptionEpoch = state.interruptionEpoch,
-  ): boolean => {
-    try {
-      const snapshot: DurableJobEventGateState = {
-        ...gate.exportState(),
-        interruptionEpoch,
-      }
-      if (dependencies.saveJobEventGateState) dependencies.saveJobEventGateState(snapshot)
-      else {
-        const storageKey = workspaceStorageKey(workspaceId)
-        if (storageKey && typeof window !== 'undefined') {
-          window.localStorage.setItem(storageKey, JSON.stringify(snapshot))
-        }
-      }
-      return true
-    } catch {
-      return false
-    }
-  }
+  ): boolean => persistence.persistJobEventState(workspaceId, gate, interruptionEpoch)
   const activeJobIdsBySource = new Map<CompanionRuntimeSource, Set<string>>()
   let terminalJobTimer: ReturnType<typeof setTimeout> | null = null
   let started = false
