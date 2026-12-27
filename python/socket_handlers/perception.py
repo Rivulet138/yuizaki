@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import base64
-import binascii
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from modules.ocr.payload import normalize_base64_image_payload
+from modules.ocr.payload import OCRImageTooLargeError, decode_base64_image_payload
 from socket_events import ScreenshotEvents
 
 JsonDict = dict[str, object]
@@ -45,24 +43,22 @@ def build_ocr_request_handler(
             }, to=sid)
             return True
 
-        normalized_image_b64 = normalize_base64_image_payload(image_b64)
         try:
-            estimated_bytes = len(base64.b64decode(normalized_image_b64, validate=True))
-        except (ValueError, TypeError, binascii.Error):
-            await sio.emit(ScreenshotEvents.RESULT, {
-                **correlation,
-                "error": "INVALID_IMAGE",
-                "message": "image must be valid base64",
-            }, to=sid)
-            return True
-
-        if estimated_bytes > max_image_bytes:
+            decode_base64_image_payload(image_b64, max_bytes=max_image_bytes)
+        except OCRImageTooLargeError as exc:
             await sio.emit(ScreenshotEvents.RESULT, {
                 **correlation,
                 "error": "IMAGE_TOO_LARGE",
-                "message": "image payload exceeds OCR limit",
+                "message": str(exc),
                 "max_bytes": max_image_bytes,
-                "estimated_bytes": estimated_bytes,
+                "estimated_bytes": exc.estimated_bytes,
+            }, to=sid)
+            return True
+        except ValueError as exc:
+            await sio.emit(ScreenshotEvents.RESULT, {
+                **correlation,
+                "error": "INVALID_IMAGE",
+                "message": str(exc),
             }, to=sid)
             return True
 

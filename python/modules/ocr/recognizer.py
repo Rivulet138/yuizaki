@@ -87,6 +87,7 @@ class OCRClient:
     async def recognize(self, image_base64: str) -> dict[str, object]:
         try:
             async with self._recognize_lock:
+                image_bytes = await asyncio.to_thread(decode_base64_image_payload, image_base64)
                 await self.connect()
                 engine = self._ocr
                 if not self._available or engine is None:
@@ -96,8 +97,8 @@ class OCRClient:
                         "text": "",
                         "blocks": [],
                     }
-                return await asyncio.to_thread(self._recognize_sync, image_base64, engine)
-        except Exception as exc:
+                return await asyncio.to_thread(self._recognize_sync, image_bytes, engine)
+        except Exception as exc:  # noqa: BLE001 - report OCR engine failures to callers
             error_text = str(exc)
             now = time.monotonic()
             previous = self._last_error
@@ -113,10 +114,7 @@ class OCRClient:
                 "blocks": [],
             }
 
-    def _recognize_sync(self, image_base64: str, engine: OCREngine) -> dict[str, object]:
-        # RapidOCR accepts encoded bytes/ndarrays, but not PIL images. Decode once
-        # at this boundary so callers cannot accidentally pass an image object.
-        image_bytes = bytes(decode_base64_image_payload(image_base64))
+    def _recognize_sync(self, image_bytes: bytes, engine: OCREngine) -> dict[str, object]:
         cache_key = hashlib.blake2s(image_bytes, digest_size=16).digest()
         cached = self._result_cache.get(cache_key)
         if cached is not None:
