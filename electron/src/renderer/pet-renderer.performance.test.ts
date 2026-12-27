@@ -53,7 +53,7 @@ describe('embedded pet rendering visibility', () => {
       setTimeout, clearTimeout, innerWidth: 800, innerHeight: 600, devicePixelRatio: 1,
     }))
     vi.stubGlobal('document', Object.assign(new EventTarget(), {
-      hidden: false, getElementById: () => ({ appendChild: vi.fn() }),
+      hidden: false, getElementById: () => Object.assign(new EventTarget(), { appendChild: vi.fn() }),
     }))
     vi.stubGlobal('navigator', { hardwareConcurrency: 8 })
   })

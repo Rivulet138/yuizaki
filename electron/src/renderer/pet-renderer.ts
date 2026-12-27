@@ -94,13 +94,10 @@ import {
 	clampVisualAnchorToViewport,
 	computeBaseModelScale,
 	computeModelTransform,
-	isAlphaBoundsClipped,
-	mapAlphaBoundsToLocalBounds,
-	projectLocalVisualBounds,
 	resolveVisualPlacementOffset,
-	scanAlphaBounds,
-	type VisualBounds,
 } from "./pet-renderer-transform";
+import type { VisualBounds } from "./pet-renderer-transform";
+import { PetVisualCalibrationController } from "./pet-visual-calibration";
 import type {
 	Live2DAttentionTarget,
 	Live2DBehaviorState,
@@ -186,13 +183,9 @@ class PetRenderer {
 	private canvas: HTMLCanvasElement | null = null;
 	private model: Live2DSprite | null = null;
 	private live2dViewport: PIXI.Container | null = null;
-	private live2dVisualLocalBounds: VisualBounds | null = null;
-	private live2dVisualScaleCorrection = 1;
 	private live2dBaseScale: number | null = null;
-	private embeddedFitScale = 1;
 	private viewportOverride: { width: number; height: number } | null = null;
-	private visualCalibrationFrame: number | null = null;
-	private visualCalibrationGeneration = 0;
+	private readonly visualCalibration: PetVisualCalibrationController;
 	private readonly container: HTMLElement;
 	private config: PetConfig;
 	private destroyed = false;
@@ -266,6 +259,17 @@ class PetRenderer {
 
 		this.container = element;
 		this.config = { ...DEFAULT_CONFIG };
+		this.visualCalibration = new PetVisualCalibrationController({
+			getContext: () => ({
+				app: this.app,
+				model: this.model,
+				viewport: this.live2dViewport,
+				destroyed: this.destroyed,
+				embeddedActive: this.embeddedActive,
+			}),
+			getViewportSize: () => this.getViewportSize(),
+			applyModelTransform: () => this.applyModelTransform(),
+		});
 		this.avatarCommandController = new PetAvatarCommandController({
 			getRuntime: () => this.getActiveRuntime(),
 			reportCapabilities: (capabilities) => window.live2dApi?.pet.reportAvatarCapabilities(capabilities),
@@ -1011,11 +1015,7 @@ class PetRenderer {
 		this.embeddedActive = active;
 		if (this.app) this.setupGlobalListeners(active);
 		if (!active) {
-			this.visualCalibrationGeneration += 1;
-			if (this.visualCalibrationFrame !== null) {
-				window.cancelAnimationFrame(this.visualCalibrationFrame);
-				this.visualCalibrationFrame = null;
-			}
+			this.visualCalibration.cancelPending();
 			this.hoverMoveCoalescer.cancel();
 			this.clearLongPressTimer();
 		}
@@ -1084,12 +1084,12 @@ class PetRenderer {
 			defaultScale: DEFAULT_SCALE,
 			minScale: MIN_SCALE,
 			maxScale: this.browserMode ? BROWSER_MAX_SCALE : MAX_SCALE,
-			baseScale: baseScaleResult.baseScale * this.embeddedFitScale,
+			baseScale: baseScaleResult.baseScale * this.visualCalibration.embeddedFitScale,
 			modelCalibrationScale: (
 				this.config.modelManifest?.modelTransform?.scale
 					?? this.config.modelManifest?.transformDefaults?.scale
 					?? 1
-			) * this.live2dVisualScaleCorrection,
+			) * this.visualCalibration.scaleCorrection,
 			viewportWidth,
 			viewportHeight,
 			positionX: this.config.positionX,
@@ -1168,7 +1168,7 @@ class PetRenderer {
 				x: "anchor" in this.model ? this.model.anchor?.x : undefined,
 				y: "anchor" in this.model ? this.model.anchor?.y : undefined,
 			},
-			visualCalibration: this.live2dVisualLocalBounds,
+			visualCalibration: this.visualCalibration.localBounds,
 			interactionBounds,
 		});
 
@@ -1198,222 +1198,15 @@ class PetRenderer {
 	}
 
 	private getLive2DVisualBounds(): VisualBounds {
-		if (!this.live2dViewport) {
-			return { x: 0, y: 0, width: 1, height: 1 };
-		}
-
-		const localBounds = this.live2dVisualLocalBounds ?? this.live2dViewport.getLocalBounds();
-		return projectLocalVisualBounds({
-			localBounds,
-			positionX: this.live2dViewport.position.x,
-			positionY: this.live2dViewport.position.y,
-			scaleX: this.live2dViewport.scale.x,
-			scaleY: this.live2dViewport.scale.y,
-		});
+		return this.visualCalibration.getVisualBounds();
 	}
 
 	private invalidateLive2DVisualCalibration(): void {
-		this.embeddedFitScale = 1;
-		this.visualCalibrationGeneration += 1;
-		this.live2dVisualLocalBounds = null;
-		this.live2dVisualScaleCorrection = 1;
-		if (this.visualCalibrationFrame !== null) {
-			window.cancelAnimationFrame(this.visualCalibrationFrame);
-			this.visualCalibrationFrame = null;
-		}
+		this.visualCalibration.invalidate();
 	}
 
 	private scheduleLive2DVisualCalibration(): void {
-		if (!this.app || !this.model || !this.live2dViewport || this.destroyed || !this.embeddedActive) {
-			return;
-		}
-
-		this.visualCalibrationGeneration += 1;
-		const generation = this.visualCalibrationGeneration;
-		if (this.visualCalibrationFrame !== null) {
-			window.cancelAnimationFrame(this.visualCalibrationFrame);
-		}
-
-		const waitForStableFrame = () => {
-			if (generation !== this.visualCalibrationGeneration || this.destroyed) {
-				return;
-			}
-			this.visualCalibrationFrame = null;
-			this.app?.ticker.addOnce(
-				() => this.calibrateLive2DVisualBounds(generation),
-				this,
-				PIXI.UPDATE_PRIORITY.UTILITY,
-			);
-		};
-
-		this.visualCalibrationFrame = window.requestAnimationFrame(waitForStableFrame);
-	}
-
-	private calibrateLive2DVisualBounds(generation: number): void {
-		if (
-			generation !== this.visualCalibrationGeneration ||
-			!this.app ||
-			!this.model ||
-			!this.live2dViewport
-		) {
-			return;
-		}
-
-		// The first transform can run before easy-live2d has populated the
-		// model's local bounds. Re-run placement on the first stable ticker frame
-		// so a zero-sized bounds result cannot pin the model outside the viewport.
-		this.applyModelTransform();
-		const nominal = this.live2dViewport.getLocalBounds();
-		if (
-			!Number.isFinite(nominal.x) ||
-			!Number.isFinite(nominal.y) ||
-			!Number.isFinite(nominal.width) ||
-			!Number.isFinite(nominal.height) ||
-			nominal.width <= 0 ||
-			nominal.height <= 0
-		) {
-			return;
-		}
-
-		// Measure the model away from the docked edge. Reading the current
-		// framebuffer at bottom-right can return a stale or clipped slice, which
-		// is not a valid visual rectangle.
-		const scaleX = this.live2dViewport.scale.x;
-		const scaleY = this.live2dViewport.scale.y;
-		this.live2dVisualLocalBounds = null;
-		const { width: viewportWidth, height: viewportHeight } = this.getViewportSize();
-		this.live2dViewport.position.set(
-			viewportWidth / 2 - (nominal.x + nominal.width / 2) * scaleX,
-			viewportHeight / 2 - (nominal.y + nominal.height / 2) * scaleY,
-		);
-		const readAfterStableFrames = () => {
-			if (generation !== this.visualCalibrationGeneration || this.destroyed) {
-				return;
-			}
-			this.visualCalibrationFrame = null;
-			this.readLive2DVisualCalibration(generation, nominal);
-		};
-		this.visualCalibrationFrame = window.requestAnimationFrame(() => {
-			this.visualCalibrationFrame = window.requestAnimationFrame(readAfterStableFrames);
-		});
-	}
-
-	private readLive2DVisualCalibration(generation: number, nominal: VisualBounds): void {
-		if (
-			generation !== this.visualCalibrationGeneration ||
-			!this.app ||
-			!this.live2dViewport
-		) {
-			return;
-		}
-
-		try {
-			// easy-live2d renders its Cubism pass into Pixi's default framebuffer,
-			// so sample only after the temporary centered placement has rendered.
-			this.app.renderer.render(this.app.stage);
-			const webGlRenderer = this.app.renderer as typeof this.app.renderer & {
-				gl?: WebGLRenderingContext | WebGL2RenderingContext;
-			};
-			const gl = webGlRenderer.gl;
-			if (!gl) {
-				throw new Error("WebGL framebuffer is unavailable");
-			}
-			const pixelWidth = gl.drawingBufferWidth;
-			const pixelHeight = gl.drawingBufferHeight;
-			const pixels = new Uint8Array(pixelWidth * pixelHeight * 4);
-			gl.readPixels(
-				0,
-				0,
-				pixelWidth,
-				pixelHeight,
-				gl.RGBA,
-				gl.UNSIGNED_BYTE,
-				pixels,
-			);
-			const framebufferAlphaBounds = scanAlphaBounds({
-				pixels,
-				width: pixelWidth,
-				height: pixelHeight,
-			});
-			if (!framebufferAlphaBounds) {
-				logger.warn("[PetRenderer] Live2D visual calibration returned no visible pixels");
-				this.restoreLive2DPlacement();
-				return;
-			}
-			if (isAlphaBoundsClipped({
-				alphaBounds: framebufferAlphaBounds,
-				width: pixelWidth,
-				height: pixelHeight,
-			})) {
-				logger.info("[PetRenderer] Live2D visual calibration skipped clipped framebuffer bounds", JSON.stringify({
-					alphaBounds: framebufferAlphaBounds,
-					framebuffer: { width: pixelWidth, height: pixelHeight },
-				}));
-				this.restoreLive2DPlacement();
-				return;
-			}
-			if (generation !== this.visualCalibrationGeneration) {
-				return;
-			}
-
-			const topDownAlphaBounds = {
-				...framebufferAlphaBounds,
-				y: pixelHeight - framebufferAlphaBounds.y - framebufferAlphaBounds.height,
-			};
-			const { width: viewportWidth, height: viewportHeight } = this.getViewportSize();
-			const screenBounds = mapAlphaBoundsToLocalBounds({
-				extractionFrame: {
-					x: 0,
-					y: 0,
-					width: viewportWidth,
-					height: viewportHeight,
-				},
-				pixelWidth,
-				pixelHeight,
-				alphaBounds: topDownAlphaBounds,
-			});
-			const scaleX = this.live2dViewport.scale.x;
-			const scaleY = this.live2dViewport.scale.y;
-			const currentVisibleWidth = Math.max(1, screenBounds.width);
-			const currentVisibleHeight = Math.max(1, screenBounds.height);
-			const targetVisibleWidth = Math.max(1, viewportWidth * 0.36);
-			const targetVisibleHeight = Math.max(1, viewportHeight * 0.78);
-			const calibrationCorrection = Math.min(
-				targetVisibleWidth / currentVisibleWidth,
-				targetVisibleHeight / currentVisibleHeight,
-			);
-			this.live2dVisualScaleCorrection = clamp(calibrationCorrection, 1, 16);
-			this.live2dVisualLocalBounds = {
-				x: (screenBounds.x - this.live2dViewport.position.x) / scaleX,
-				y: (screenBounds.y - this.live2dViewport.position.y) / scaleY,
-				width: screenBounds.width / Math.abs(scaleX),
-				height: screenBounds.height / Math.abs(scaleY),
-			};
-			this.applyModelTransform();
-			logger.info("[PetRenderer] Live2D visual calibration complete", JSON.stringify({
-				nominal: {
-					x: nominal.x,
-					y: nominal.y,
-					width: nominal.width,
-					height: nominal.height,
-				},
-				framebufferAlphaBounds,
-				visualLocalBounds: this.live2dVisualLocalBounds,
-				finalVisualBounds: this.getLive2DVisualBounds(),
-				visualScaleCorrection: this.live2dVisualScaleCorrection,
-				viewport: { width: viewportWidth, height: viewportHeight },
-				framebuffer: { width: pixelWidth, height: pixelHeight },
-			}));
-		} catch (error) {
-			logger.warn("[PetRenderer] Live2D visual calibration failed:", error);
-			this.restoreLive2DPlacement();
-		}
-	}
-
-	private restoreLive2DPlacement(): void {
-		this.live2dVisualLocalBounds = null;
-		this.live2dVisualScaleCorrection = 1;
-		this.applyModelTransform();
+		this.visualCalibration.schedule();
 	}
 
 	private reportState(force = false): void {
@@ -2224,19 +2017,19 @@ class PetRenderer {
 
 	/** Fit calibrated visible bounds inside an embedded stage at native canvas resolution. */
 	fitEmbeddedModelToViewport(): number | null {
-		if (!this.browserMode || this.config.modelType !== "live2d" || !this.live2dVisualLocalBounds) return null;
+		if (!this.browserMode || this.config.modelType !== "live2d" || !this.visualCalibration.localBounds) return null;
 		const bounds = this.getLive2DVisualBounds();
 		const viewport = this.getViewportSize();
 		if (bounds.width <= 0 || bounds.height <= 0) return null;
-		const nextFit = this.embeddedFitScale * Math.min(
+		const nextFit = this.visualCalibration.embeddedFitScale * Math.min(
 			viewport.width * 0.84 / bounds.width,
 			viewport.height * 0.8 / bounds.height,
 		);
-		if (Math.abs(nextFit - this.embeddedFitScale) > 0.001) {
-			this.embeddedFitScale = nextFit;
+		if (Math.abs(nextFit - this.visualCalibration.embeddedFitScale) > 0.001) {
+			this.visualCalibration.embeddedFitScale = nextFit;
 			this.applyModelTransform();
 		}
-		return this.embeddedFitScale;
+		return this.visualCalibration.embeddedFitScale;
 	}
 
 	/** Resize the renderer to an embedded viewport, used by the browser stage. */
