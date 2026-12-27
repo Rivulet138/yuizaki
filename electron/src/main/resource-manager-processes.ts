@@ -175,7 +175,6 @@ export const runCommand = async (
         resourceProcesses.get(options.resourceId) === child
       ) {
         resourceProcesses.delete(options.resourceId);
-        resourceCancellationRequests.delete(options.resourceId);
       }
       const exitCode = code ?? 1;
       resolve({
@@ -196,14 +195,27 @@ export const runCommand = async (
 export const ensurePythonModule = async (
   moduleName: string,
   packageName: string = moduleName,
+  resourceId?: ManagedModelResourceId,
 ): Promise<CommandExecution | null> => {
   const probe = await runCommand(PYTHON_EXE, ["-c", `import ${moduleName}`], {
     cwd: PYTHON_DIR,
+    resourceId,
   });
   if (probe.success) {
     return null;
   }
+  if (resourceId && resourceCancellationRequests.has(resourceId)) {
+    return {
+      success: false,
+      cancelled: true,
+      code: 1,
+      stdout: probe.stdout,
+      stderr: probe.stderr,
+      message: "Resource download cancelled",
+    };
+  }
   return runCommand(PYTHON_EXE, ["-m", "pip", "install", packageName], {
     cwd: PYTHON_DIR,
+    resourceId,
   });
 };

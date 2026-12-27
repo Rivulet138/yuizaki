@@ -66,6 +66,7 @@ import {
   getModelResourceStatus,
   missingModelResources,
   prepareEmbeddingModel,
+  prepareSherpaSenseVoice,
   prepareModelResources,
   removeModelResources,
 } from "./resource-manager";
@@ -213,5 +214,26 @@ describe("resource manager boundaries", () => {
     expect((await batched).errorCode).toBe("cancelled");
     expect(getModelResourceProgress().activeDownloads).toEqual([]);
     expect(cancelModelResources(["embedding"], catalog).cancelled).toEqual([]);
+  });
+  it("cancels dependency probes before pip installation starts", async () => {
+    const child = childProcess();
+    mocks.spawn.mockReturnValue(child);
+    const task = prepareSherpaSenseVoice(catalog);
+    expect(mocks.spawn).toHaveBeenCalledTimes(1);
+    expect(mocks.spawn).toHaveBeenLastCalledWith(
+      "fixture-python",
+      ["-c", "import sherpa_onnx"],
+      expect.any(Object),
+    );
+    expect(cancelModelResources(["sherpa"], catalog).cancelled).toEqual([
+      "sherpa",
+    ]);
+    expect(child.kill).toHaveBeenCalledTimes(1);
+    child.emit("close", 0);
+    const result = await task;
+    expect(result.success).toBe(false);
+    expect(result.errorCode).toBe("cancelled");
+    expect(mocks.spawn).toHaveBeenCalledTimes(1);
+    expect(getModelResourceProgress().activeDownloads).toEqual([]);
   });
 });

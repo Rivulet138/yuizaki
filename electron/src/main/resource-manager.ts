@@ -212,7 +212,11 @@ const runPrepareSoulxModels = async (
       "SoulX service directory is not writable",
     );
   }
-  const install = await ensurePythonModule("huggingface_hub");
+  const install = await ensurePythonModule(
+    "huggingface_hub",
+    "huggingface_hub",
+    "soulx",
+  );
   if (install && !install.success) {
     return buildResult(
       install,
@@ -259,6 +263,7 @@ const runPrepareSherpaSenseVoice = async (
   const install = await ensurePythonModule(
     "sherpa_onnx",
     "sherpa-onnx>=1.13.6,<2",
+    "sherpa",
   );
   if (install && !install.success) {
     return buildResult(
@@ -302,6 +307,7 @@ const runPrepareSherpaStreamingZipformer = async (
   const install = await ensurePythonModule(
     "sherpa_onnx",
     "sherpa-onnx>=1.13.6,<2",
+    "sherpa_online",
   );
   if (install && !install.success) {
     return buildResult(
@@ -373,7 +379,11 @@ const runPrepareEmbeddingModel = async (
 const runPrepareGenieTts = async (
   petModelCatalog: PetModelCatalog,
 ): Promise<ResourceCommandResult> => {
-  const install = await ensurePythonModule("genie_tts", "genie-tts==2.0.2");
+  const install = await ensurePythonModule(
+    "genie_tts",
+    "genie-tts==2.0.2",
+    "tts",
+  );
   if (install && !install.success) {
     return buildResult(
       install,
