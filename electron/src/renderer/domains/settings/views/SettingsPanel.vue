@@ -803,9 +803,9 @@ const updateLlmLimit = (
   field: 'context_max_tokens' | 'default_max_output_tokens' | 'timeout',
   value: unknown,
 ) => {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return
+  if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) return
   const generationForm: LlmGenerationForm = form.llm
-  generationForm[field] = value
+  generationForm[field] = value as number
 }
 
 const llmProfiles = reactive<LlmProfiles>({})

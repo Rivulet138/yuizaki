@@ -847,12 +847,13 @@ describe('LLM generation capabilities', () => {
     expect(generationSection().parameterValue('temperature')).toBe(0.7)
   })
 
-  it('updates token limits before saving and ignores non-numeric updates', () => {
+  it('updates token limits before saving and preserves empty numeric inputs', () => {
     state.updateLlmLimit('context_max_tokens', 32000)
     expect(state.form.llm.context_max_tokens).toBe(32000)
     state.updateLlmLimit('context_max_tokens', undefined)
+    expect(state.form.llm.context_max_tokens).toBeUndefined()
     state.updateLlmLimit('context_max_tokens', Number.NaN)
-    expect(state.form.llm.context_max_tokens).toBe(32000)
+    expect(state.form.llm.context_max_tokens).toBeUndefined()
   })
 
   it('keeps zero as the default top-k rather than enabling a one-token candidate pool', () => {
