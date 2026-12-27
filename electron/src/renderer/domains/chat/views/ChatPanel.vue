@@ -374,6 +374,7 @@ import { useMessageActions } from '../composables/useMessageActions'
 import { useSessionActions } from '../composables/useSessionActions'
 import { useSessionDrafts } from '../composables/useSessionDrafts'
 import { useSessionViewState } from '../composables/useSessionViewState'
+import { useChatPanelViewport } from '../composables/useChatPanelViewport'
 import { useComposerToolRegistry, type ComposerToolDefinition } from '../composables/useComposerToolRegistry'
 import ChatMessageList from '../components/ChatMessageList.vue'
 import SessionRail from '../components/SessionRail.vue'
@@ -460,7 +461,6 @@ const router = useRouter()
 
 const messagesContainer = ref<HTMLElement | null>(null)
 const isComposing = ref(false)
-const showScrollBtn = ref(false)
 const dragOver = ref(false)
 const toolsExpanded = ref(false)
 const CHAT_SESSION_RAIL_STORAGE_KEY = 'yuizaki.chat.sessionRailVisible'
@@ -737,6 +737,28 @@ const {
   scrollToMessage: (index) => { void scrollToMessage(index) },
 })
 
+const {
+  showScrollBtn,
+  checkScrollPosition,
+  scrollToBottom,
+  restoreSessionScroll,
+} = useChatPanelViewport({
+  messagesContainer,
+  getCurrentSessionId: () => chatState.currentSessionId,
+  getCurrentWorkspaceId: () => chatState.currentWorkspaceId,
+  getMessageCount: () => chatState.messages.length,
+  getCurrentText: () => chatState.currentText,
+  getAsrPartialText: () => chatState.asrPartialText,
+  getActiveSessionId: () => sessionStore.activeSessionId,
+  getActiveWorkspaceId: () => workspaceStore.activeWorkspaceId,
+  sessionViewState,
+  attachments,
+  cancelAttachmentReads,
+  resetExpandedComposer,
+  cancelMessageEdit: () => cancelMessageEdit(),
+  advanceSelectionEpoch: () => { sessionSelectionEpoch += 1 },
+})
+
 const scrollToMessage = (index: number) => nextTick(() => {
   const container = messagesContainer.value
   if (!container) return
@@ -907,58 +929,13 @@ const toggleTtsOutput = (value: string | number | boolean) => {
   chatStore.setTtsEnabled(value === true)
 }
 
-const checkScrollPosition = () => {
-  const el = messagesContainer.value
-  if (!el) return
-  sessionViewState.setScrollPosition(sessionStore.activeSessionId, el.scrollTop)
-  showScrollBtn.value = el.scrollHeight - el.scrollTop - el.clientHeight > 200
-}
-
-const handleDrop = async (e: DragEvent) => {
+const handleDrop = async (event: DragEvent) => {
   dragOver.value = false
-  const files = e.dataTransfer?.files
+  const files = event.dataTransfer?.files
   if (!files?.length) return
   await addFiles(files)
 }
 
-const scrollToBottom = () => nextTick(() => {
-  if (messagesContainer.value) {
-    messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
-    sessionViewState.setScrollPosition(sessionStore.activeSessionId, messagesContainer.value.scrollTop)
-    showScrollBtn.value = false
-  }
-})
-
-const restoreSessionScroll = (sessionId = sessionStore.activeSessionId) => nextTick(() => {
-  const container = messagesContainer.value
-  if (!container) return
-  const savedPosition = sessionViewState.getScrollPosition(sessionId)
-  container.scrollTop = savedPosition ?? container.scrollHeight
-  showScrollBtn.value = container.scrollHeight - container.scrollTop - container.clientHeight > 200
-})
-
-watch(() => [chatState.currentSessionId, chatState.currentWorkspaceId], cancelAttachmentReads, { flush: 'sync' })
-watch(
-  () => [chatState.messages.length, chatState.currentText, chatState.asrPartialText],
-  () => {
-    if (!showScrollBtn.value) void scrollToBottom()
-  },
-)
-watch(() => [sessionStore.activeSessionId, workspaceStore.activeWorkspaceId] as const, ([sessionId], previous) => {
-  const previousSessionId = previous?.[0]
-  sessionSelectionEpoch += 1
-  cancelAttachmentReads()
-  resetExpandedComposer()
-  cancelMessageEdit()
-  if (previousSessionId) {
-    sessionViewState.setAttachments(previousSessionId, attachments.value)
-    if (messagesContainer.value) {
-      sessionViewState.setScrollPosition(previousSessionId, messagesContainer.value.scrollTop)
-    }
-  }
-  attachments.value = sessionViewState.getAttachments(sessionId)
-  restoreSessionScroll(sessionId)
-}, { immediate: true, flush: 'sync' })
 onMounted(() => {
   window.addEventListener('click', closeContextMenu)
   window.addEventListener('click', closeQuickPanel)
