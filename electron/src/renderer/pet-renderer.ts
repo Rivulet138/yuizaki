@@ -16,7 +16,6 @@ import {
 	type PetExpressionMixPayload,
 	type PetInteractionBoundsPayload,
 	type PetLipSyncLevelPayload,
-	type PetLipSyncLevelSource,
 	type PetLipSyncProfile,
 	type PetLipSyncVisemePayload,
 	type PetPlacement,
@@ -24,14 +23,12 @@ import {
 	type PetResolvedEmotionTrigger,
 } from "../shared/pet-control";
 import {
-	type AvatarAction,
 	type AvatarCommand,
 } from "../shared/avatar-command";
 import type {
 	DesktopPetEventName,
 	DesktopPetEventRecord,
 } from "../shared/plugin";
-import { validatePetControlDirective } from "../shared/pet-control-validator";
 import { logger } from "./logger";
 import { PetAvatarCommandController } from "./pet-avatar-command-controller";
 import { PetQuickMenuController } from "./pet-quick-menu-controller";
@@ -42,25 +39,18 @@ import { registerPetRendererIpcListeners } from "./pet-renderer-ipc";
 import { PetModelLoadRecovery } from "./pet-model-load-recovery";
 import {
 	resolveContextMenu,
-	resolveDragEnd,
 	resolveMouseDown,
 	resolveMouseLeave,
-	resolveMouseMove,
 	resolveMouseUp,
 	resolvePointerDragStart,
 	resolveWheel,
 } from "./pet-interaction-controller";
 import { PointerMoveCoalescer } from "./pet-pointer-coalescer";
 import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
-import {
-	PetPerformanceController,
-	type PetFpsTier,
-} from "./pet-performance-controller";
-import { resolvePetRenderBudget } from "./pet-render-budget";
-import {
-	PetEmbodimentCoordinator,
-	type PetEmbodimentBehavior,
-} from "./pet-embodiment-coordinator";
+import { PetRenderCoordinator } from "./pet-render-coordinator";
+import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
+import { PetModelInteractionController } from "./pet-model-interaction-controller";
+import { PetWindowDragController } from "./pet-window-drag-controller";
 import { PetMouseCaptureController } from "./pet-mouse-capture-controller";
 import {
 	clamp,
@@ -93,12 +83,8 @@ import {
 } from "./pet-renderer-transform";
 import type { VisualBounds } from "./pet-renderer-transform";
 import { PetVisualCalibrationController } from "./pet-visual-calibration";
-import type {
-	Live2DAttentionTarget,
-	Live2DBehaviorState,
-} from "./runtime/live2d-behavior-controller";
+import type { Live2DBehaviorState } from "./runtime/live2d-behavior-controller";
 import { Live2DRuntimeAdapter } from "./runtime/live2d-runtime-adapter";
-import { resolveLive2DMotionGroups } from "./runtime/live2d-motion-groups";
 import type { VrmRuntimeAdapter as VrmRuntimeAdapterType } from "./runtime/vrm-runtime-adapter";
 import type { PetRuntimeAdapter } from "./runtime/pet-runtime-adapter";
 
@@ -138,11 +124,7 @@ const DEFAULT_SCALE = PET_SCALE_DEFAULT;
 const MIN_SCALE = PET_SCALE_MIN;
 const MAX_SCALE = PET_SCALE_MAX;
 const BROWSER_MAX_SCALE = 0.8;
-const DRAG_FAILSAFE_MS = 15000;
 const HOVER_HYSTERESIS_PX = 14;
-const ACTIVE_FPS = 60;
-const IDLE_FPS = 30;
-const IDLE_THRESHOLD_MS = 30000;
 const isPetRendererDebugEnabled = (): boolean => {
 	if (import.meta.env.VITE_PET_RENDERER_DEBUG === "1") {
 		return true;
@@ -205,14 +187,27 @@ class PetRenderer {
 		getCanvasPointFromClient: (x, y) => this.getCanvasPointFromClient(x, y),
 		isPointInsideInteractionArea: (x, y, buffer) => this.isPointInsideInteractionArea(x, y, buffer),
 	});
-	private dragFailsafeTimer: number | null = null;
-	private dragLastMoveAt = 0;
-
-	private isDraggingWindow = false;
-	private dragMoved = false;
-	private dragLastScreen: { x: number; y: number } | null = null;
-	private dragLastClient: { x: number; y: number } | null = null;
 	private lastMouseClientPoint: { x: number; y: number } | null = null;
+	private readonly windowDrag = new PetWindowDragController({
+		markActivity: (reason) => this.markActivity(reason),
+		onStalled: () => {
+			logger.warn("[PetRenderer] window drag stalled; restoring mouse passthrough");
+			this.finishWindowDrag();
+			if (!this.interactMode) {
+				this.requestMousePassthrough(true, "drag-failsafe", true, true);
+			}
+		},
+	});
+
+	// Preserve renderer-side gesture access while the drag controller owns its state.
+	private get isDraggingWindow(): boolean { return this.windowDrag.isDragging; }
+	private set isDraggingWindow(value: boolean) { this.windowDrag.setActive(value); }
+	private get dragMoved(): boolean { return this.windowDrag.moved; }
+	private set dragMoved(value: boolean) { this.windowDrag.moved = value; }
+	private get dragLastScreen(): { x: number; y: number } | null { return this.windowDrag.dragLastScreen; }
+	private get dragCooldownUntil(): number { return this.windowDrag.cooldown; }
+	private set dragCooldownUntil(value: number) { this.windowDrag.cooldown = value; }
+
 	private readonly hoverMoveCoalescer = new PointerMoveCoalescer({
 		onMove: (point) => this.processHoverMouseMove(point),
 	});
@@ -227,27 +222,29 @@ class PetRenderer {
 		(error) => logPetRendererDebug("[PetRenderer] pet event dispatch failed", error),
 	);
 
-	private performanceController: PetPerformanceController | null = null;
-	private currentFpsTier: PetFpsTier = "active";
-	private readonly renderBudget = resolvePetRenderBudget({
-		hardwareConcurrency: navigator.hardwareConcurrency,
-		deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
-	});
+	private readonly renderCoordinator: PetRenderCoordinator;
 
 	private browserMode = false;
-	private dragCooldownUntil = 0;
 	private interactionBounds: PetInteractionBoundsPayload | null = null;
 	private vrmRuntime: VrmRuntimeAdapterType | null = null;
 	private live2dRuntime: Live2DRuntimeAdapter | null = null;
 	private readonly avatarCommandController: PetAvatarCommandController;
 	private readonly modelLoadRecovery = new PetModelLoadRecovery(() => this.destroyed);
-	private companionIdleProfile: PetCompanionIdleProfile = {};
-	private externalLipSyncSource: PetLipSyncLevelSource | null = null;
 	private readonly embodiment = new PetEmbodimentCoordinator({
-		applyBehavior: (behavior) => this.applyResolvedBehavior(behavior),
+		applyBehavior: (behavior) => this.modelInteraction.applyResolvedBehavior(behavior),
 		resetTransient: (channel) => {
 			this.getActiveRuntime()?.executeAvatarAction({ type: "cancel", channel });
 		},
+	});
+
+	private readonly modelInteraction = new PetModelInteractionController({
+		getConfig: () => this.config,
+		getLive2DRuntime: () => this.live2dRuntime,
+		getVrmRuntime: () => this.vrmRuntime,
+		getViewportSize: () => this.getViewportSize(),
+		embodiment: this.embodiment,
+		emitPetEvent: (event, payload) => this.emitPetEvent(event, payload),
+		markActivity: (reason) => this.markActivity(reason),
 	});
 
 	private getViewportSize(): { width: number; height: number } {
@@ -265,6 +262,23 @@ class PetRenderer {
 
 		this.container = element;
 		this.config = { ...DEFAULT_CONFIG };
+		this.renderCoordinator = new PetRenderCoordinator({
+			hardwareConcurrency: navigator.hardwareConcurrency,
+			deviceMemory: (navigator as Navigator & { deviceMemory?: number }).deviceMemory,
+			getTicker: () => this.app?.ticker ?? null,
+			getVrmRuntime: () => this.vrmRuntime,
+			isHidden: () => this.isHidden(),
+			getMetrics: () => this.app ? {
+				resolution: this.app.renderer.resolution,
+				width: this.app.renderer.width,
+				height: this.app.renderer.height,
+			} : null,
+			onIdle: (reason) => {
+				this.setBehaviorState("sleepy", 5200);
+				this.emitPetEvent("onPetIdle", { reason });
+			},
+			debug: (...args) => logPetRendererDebug(...args),
+		});
 		this.visualCalibration = new PetVisualCalibrationController({
 			getContext: () => ({
 				app: this.app,
@@ -310,10 +324,10 @@ class PetRenderer {
 			width: window.innerWidth,
 			height: window.innerHeight,
 			backgroundAlpha: 0,
-			antialias: this.renderBudget.antialias,
-			resolution: Math.min(window.devicePixelRatio || 1, this.renderBudget.dprCap),
+			antialias: this.renderCoordinator.budget.antialias,
+			resolution: Math.min(window.devicePixelRatio || 1, this.renderCoordinator.budget.dprCap),
 			autoDensity: true,
-			powerPreference: this.renderBudget.powerPreference,
+			powerPreference: this.renderCoordinator.budget.powerPreference,
 			eventMode: "none",
 			eventFeatures: {
 				move: false,
@@ -327,12 +341,7 @@ class PetRenderer {
 			return;
 		}
 		this.app = initializedApp;
-		this.performanceController = new PetPerformanceController({
-			ticker: this.app.ticker,
-			isHidden: () => this.isHidden(),
-			onTierChange: (tier, reason) => this.applyFpsTier(tier, reason),
-			idleThresholdMs: IDLE_THRESHOLD_MS,
-		});
+		this.renderCoordinator.initialize(this.app.ticker);
 
 		if ("eventMode" in this.app.stage) {
 			(this.app.stage as PIXI.Container & { eventMode?: string }).eventMode =
@@ -420,7 +429,7 @@ class PetRenderer {
 					() => reusableRuntime.cancelPendingLoad?.(),
 				);
 				if (loadGeneration !== this.modelLoadRecovery.generation) return;
-				reusableRuntime.setCompanionIdleProfile?.(this.companionIdleProfile);
+				reusableRuntime.setCompanionIdleProfile?.(this.modelInteraction.companionIdleProfile);
 				this.applyRuntimePerformancePolicy();
 				this.publishAvatarCapabilities();
 				this.reportState(true);
@@ -475,7 +484,7 @@ class PetRenderer {
 				if (loadGeneration !== this.modelLoadRecovery.generation) {
 					return;
 				}
-				runtime.setCompanionIdleProfile?.(this.companionIdleProfile);
+				runtime.setCompanionIdleProfile?.(this.modelInteraction.companionIdleProfile);
 				this.applyRuntimePerformancePolicy();
 				this.publishAvatarCapabilities();
 				this.reportState(true);
@@ -538,7 +547,7 @@ class PetRenderer {
 			if (loadGeneration !== this.modelLoadRecovery.generation) {
 				return;
 			}
-			this.live2dRuntime.setCompanionIdleProfile(this.companionIdleProfile);
+			this.live2dRuntime.setCompanionIdleProfile(this.modelInteraction.companionIdleProfile);
 			this.scheduleLive2DVisualCalibration();
 			this.publishAvatarCapabilities();
 			console.info("[PetRenderer] model loaded:", modelPath);
@@ -608,68 +617,23 @@ class PetRenderer {
 	}
 
 	playMotion(group: string, index = 0): void {
-		if (this.config.modelType !== "live2d") {
-			return;
-		}
-
-		this.live2dRuntime?.triggerMotion?.(group, index);
-		this.markActivity(`motion:${group}`);
+		this.modelInteraction.playMotion(group, index);
 	}
 
 	playRandomMotion(): void {
-		if (this.config.modelType !== "live2d") {
-			return;
-		}
-
-		this.live2dRuntime?.triggerRandomMotion?.();
-		const groups = resolveLive2DMotionGroups(this.config.modelManifest);
-		const group = groups[Math.floor(Math.random() * groups.length)] ?? "Idle";
-		this.markActivity(`motion:${group}`);
+		this.modelInteraction.playRandomMotion();
 	}
 
 	setExpression(name: string): void {
-		if (this.config.modelType !== "live2d") {
-			return;
-		}
-
-		this.live2dRuntime?.triggerExpression?.(name);
-		this.markActivity(`expression:${name}`);
+		this.modelInteraction.setExpression(name);
 	}
 
 	setExpressionMix(payload: PetExpressionMixPayload): void {
-		this.applyPetControlDirective({
-			expressionMix: payload.expressions ?? [],
-			parameterOverrides: payload.parameterOverrides ?? [],
-			...(payload.motion ? { motion: payload.motion } : {}),
-			intensity: payload.intensity ?? 1,
-			durationMs: payload.durationMs ?? 1800,
-		});
+		this.modelInteraction.setExpressionMix(payload);
 	}
 
 	applyPetControlDirective(directive: PetControlDirective): void {
-		if (this.config.modelType !== "live2d") {
-			return;
-		}
-
-		const normalizedDirective = this.config.modelManifest
-			? this.normalizePetControlDirective(directive)
-			: directive;
-
-		if (normalizedDirective.motion) {
-			this.live2dRuntime?.triggerMotion?.(
-				normalizedDirective.motion.group,
-				normalizedDirective.motion.index,
-			);
-		}
-
-		const normalizedPayload: PetExpressionMixPayload = {
-			expressions: normalizedDirective.expressionMix,
-			parameterOverrides: normalizedDirective.parameterOverrides,
-			intensity: normalizedDirective.intensity,
-			durationMs: normalizedDirective.durationMs,
-		};
-		this.live2dRuntime?.triggerExpressionMix?.(normalizedPayload);
-		this.markActivity("pet-control-directive");
+		this.modelInteraction.applyPetControlDirective(directive);
 	}
 
 	/** Apply an already-normalized Agent avatar command in browser mode. */
@@ -677,75 +641,16 @@ class PetRenderer {
 		this.avatarCommandController.executeAvatarCommand(command);
 	}
 
-	private normalizePetControlDirective(
-		directive: PetControlDirective,
-	): PetControlDirective {
-		if (!this.config.modelManifest) {
-			return directive;
-		}
-		const validation = validatePetControlDirective(
-			directive,
-			this.config.modelManifest,
-		);
-		if (!validation.valid || validation.warnings.length > 0) {
-			console.debug("[PetRenderer] pet_control validation", {
-				errors: validation.errors,
-				warnings: validation.warnings,
-				fallbackExpression: validation.fallbackExpression,
-			});
-		}
-		return validation.directive;
-	}
-
 	triggerEmotion(trigger: PetResolvedEmotionTrigger): void {
-		if (this.config.modelType === "live2d") {
-			this.live2dRuntime?.triggerEmotion(trigger);
-		}
+		this.modelInteraction.triggerEmotion(trigger);
 	}
 
 	setBehaviorState(state: Live2DBehaviorState, durationMs = 0): void {
-		this.embodiment.requestBehavior(state, durationMs);
-		this.emitPetEvent("onEmotionChanged", {
-			state,
-			durationMs,
-			source: "renderer",
-		});
-	}
-
-	private applyResolvedBehavior(state: PetEmbodimentBehavior): void {
-		if (this.config.modelType === "live2d") {
-			this.live2dRuntime?.setBehaviorState(state);
-			return;
-		}
-		let behavior: Extract<AvatarAction, { type: "behavior" }>['behavior'];
-		switch (state) {
-			case "speaking":
-				behavior = "speak";
-				break;
-			case "thinking":
-			case "focused":
-				behavior = "think";
-				break;
-			case "reacting":
-			case "interrupted":
-				behavior = "react";
-				break;
-			case "curious":
-				behavior = "backchannel";
-				break;
-			case "waiting":
-				behavior = "listen";
-				break;
-			default:
-				behavior = "idle";
-		}
-		this.vrmRuntime?.executeAvatarAction({ type: "behavior", behavior });
+		this.modelInteraction.setBehaviorState(state, durationMs);
 	}
 
 	setCompanionIdleProfile(profile: PetCompanionIdleProfile): void {
-		this.companionIdleProfile = { ...profile };
-		this.live2dRuntime?.setCompanionIdleProfile(profile);
-		this.vrmRuntime?.setCompanionIdleProfile?.(profile);
+		this.modelInteraction.setCompanionIdleProfile(profile);
 	}
 
 	private setAttentionFromClientPoint(
@@ -753,125 +658,23 @@ class PetRenderer {
 		strength: number,
 		durationMs: number,
 	): void {
-		if (!clientPoint) {
-			return;
-		}
-
-		const { width, height } = this.getViewportSize();
-		const target: Live2DAttentionTarget = {
-			x: clamp((clientPoint.x / width) * 2 - 1, -1, 1),
-			y: clamp(1 - (clientPoint.y / height) * 2, -1, 1),
-			strength: clamp(strength, 0, 1),
-			durationMs,
-		};
-		this.live2dRuntime?.setAttentionTarget(target);
-		this.vrmRuntime?.setAttentionTarget(target);
+		this.modelInteraction.setAttentionFromClientPoint(clientPoint, strength, durationMs);
 	}
 
 	async startLipSync(audioUrl: string, requestId?: string): Promise<void> {
-		if (this.config.modelType !== "live2d" || !audioUrl.trim()) {
-			if (requestId) {
-				window.live2dApi?.pet.reportLipSyncReady?.({ requestId, ready: false });
-			}
-			return;
-		}
-		let readyReported = false;
-		let speechStarted = false;
-		const announceSpeechStart = () => {
-			if (speechStarted) return;
-			speechStarted = true;
-			this.emitPetEvent("onSpeechStart", { audioUrl });
-			this.markActivity("tts-lipsync-start");
-		};
-		const reportReady = (ready: boolean) => {
-			if (!requestId || readyReported) return;
-			readyReported = true;
-			window.live2dApi?.pet.reportLipSyncReady?.({ requestId, ready });
-		};
-		const runtime = this.live2dRuntime;
-		if (!runtime) {
-			reportReady(false);
-			return;
-		}
-		// Speech start is the request boundary. The analyzer may still be
-		// loading/resuming, but the panel must be able to align its audio clock
-		// without waiting for an HTMLAudioElement promise to settle.
-		announceSpeechStart();
-		this.embodiment.requestBehavior("speaking");
-		try {
-			await runtime.startLipSync(audioUrl, () => reportReady(true));
-		} finally {
-			// A failed or interrupted analyzer still needs to release the main
-			// process waiter; the request boundary was already announced above.
-			reportReady(true);
-		}
+		await this.modelInteraction.startLipSync(audioUrl, requestId);
 	}
 
 	stopLipSync(options: { interrupted?: boolean } = {}): void {
-		this.live2dRuntime?.stopLipSync();
-		this.embodiment.clearBehavior("speaking");
-		this.setBehaviorState(options.interrupted ? "interrupted" : "waiting", 900);
-		this.emitPetEvent("onSpeechEnd", {
-			interrupted: options.interrupted === true,
-		});
-		this.markActivity("tts-lipsync-stop");
+		this.modelInteraction.stopLipSync(options);
 	}
 
 	setExternalLipSync(payload: PetLipSyncLevelPayload): void {
-		const active = payload.active === true;
-		const level = active ? clamp(Number(payload.level) || 0, 0, 1) : 0;
-		if (
-			!active &&
-			this.externalLipSyncSource !== null &&
-			this.externalLipSyncSource !== payload.source
-		) {
-			return;
-		}
-
-		this.live2dRuntime?.setLipSyncLevel(level, active);
-		this.vrmRuntime?.setLipSyncLevel(level, active);
-		if (active) {
-			this.embodiment.requestBehavior("speaking");
-		} else {
-			this.embodiment.clearBehavior("speaking");
-		}
-
-		if (active && this.externalLipSyncSource !== payload.source) {
-			if (this.externalLipSyncSource !== null) {
-				this.emitPetEvent("onSpeechEnd", {
-					interrupted: true,
-					source: this.externalLipSyncSource,
-				});
-			}
-			this.externalLipSyncSource = payload.source;
-			this.emitPetEvent("onSpeechStart", { source: payload.source });
-			this.markActivity(`${payload.source}-lipsync-start`);
-		} else if (!active && this.externalLipSyncSource === payload.source) {
-			this.externalLipSyncSource = null;
-			this.emitPetEvent("onSpeechEnd", {
-				interrupted: false,
-				source: payload.source,
-			});
-			this.markActivity(`${payload.source}-lipsync-stop`);
-		}
+		this.modelInteraction.setExternalLipSync(payload);
 	}
 
 	setExternalViseme(payload: PetLipSyncVisemePayload): void {
-		if (payload.active) {
-			this.embodiment.beginTransient("viseme");
-		} else {
-			this.embodiment.endTransient("viseme");
-		}
-		this.vrmRuntime?.setLipSyncViseme(
-			payload.viseme,
-			clamp(Number(payload.weight) || 0, 0, 1),
-			payload.active === true,
-		);
-		this.live2dRuntime?.setLipSyncViseme(
-			payload.viseme,
-			clamp(Number(payload.weight) || 0, 0, 1),
-			payload.active === true,
-		);
+		this.modelInteraction.setExternalViseme(payload);
 	}
 
 	setScale(scale: number, report = true): void {
@@ -1342,10 +1145,7 @@ class PetRenderer {
 				y: fallbackClientPoint.y,
 			};
 
-			this.isDraggingWindow = true;
-			this.dragLastScreen = screenPoint;
-			this.dragLastClient = fallbackClientPoint;
-			this.noteDragActivity();
+			this.windowDrag.begin(screenPoint, fallbackClientPoint);
 			this.requestMousePassthrough(false, "drag-lock", true);
 			this.canvas?.setPointerCapture?.(event.pointerId);
 			this.updateCursor(true);
@@ -1441,44 +1241,6 @@ class PetRenderer {
 		this.mouseCapture.requestMousePassthrough(ignore, reason, immediate, force);
 	}
 
-	/**
-	 * Watchdog for the window drag. While a drag is active the renderer holds
-	 * mouse capture over the whole work area, so a lost pointerup would leave the
-	 * desktop unable to receive clicks. Movement refreshes the deadline; once the
-	 * drag goes quiet the gesture is finished and passthrough is re-asserted.
-	 */
-	private noteDragActivity(): void {
-		this.dragLastMoveAt = Date.now();
-		if (this.dragFailsafeTimer === null) {
-			this.scheduleDragFailsafe();
-		}
-	}
-
-	private scheduleDragFailsafe(): void {
-		this.dragFailsafeTimer = window.setTimeout(() => {
-			this.dragFailsafeTimer = null;
-			if (!this.isDraggingWindow) {
-				return;
-			}
-			if (Date.now() - this.dragLastMoveAt < DRAG_FAILSAFE_MS) {
-				this.scheduleDragFailsafe();
-				return;
-			}
-			logger.warn("[PetRenderer] window drag stalled; restoring mouse passthrough");
-			this.finishWindowDrag();
-			if (!this.interactMode) {
-				this.requestMousePassthrough(true, "drag-failsafe", true, true);
-			}
-		}, DRAG_FAILSAFE_MS);
-	}
-
-	private clearDragFailsafe(): void {
-		if (this.dragFailsafeTimer !== null) {
-			window.clearTimeout(this.dragFailsafeTimer);
-			this.dragFailsafeTimer = null;
-		}
-	}
-
 	private syncMouseCaptureFromPoint(clientX: number, clientY: number, reason: string): void {
 		this.mouseCapture.syncMouseCaptureFromPoint(clientX, clientY, reason);
 	}
@@ -1493,66 +1255,28 @@ class PetRenderer {
 
 	private startPerformanceController(): void {
 		if (this.destroyed) return;
-		this.performanceController?.start();
+		this.renderCoordinator.start();
 	}
 
 	private stopPerformanceController(): void {
-		this.performanceController?.stop();
+		this.renderCoordinator.stop();
 	}
 
 	private syncVisibilityPerformance(): void {
 		if (this.destroyed) return;
-		this.performanceController?.syncVisibility();
-		if (this.isHidden()) this.app?.ticker.stop();
-		this.applyRuntimePerformancePolicy();
+		this.renderCoordinator.syncVisibility();
 	}
 
 	private markActivity(reason: string): void {
-		this.performanceController?.markActivity(reason);
-	}
-
-	private applyFpsTier(tier: PetFpsTier, reason: string): void {
-		if (!this.app) {
-			return;
-		}
-
-		this.currentFpsTier = tier;
-		const targetFps = tier === "active" ? ACTIVE_FPS : IDLE_FPS;
-		this.app.ticker.maxFPS = targetFps;
-		this.app.ticker.minFPS = Math.min(targetFps, IDLE_FPS);
-		this.applyRuntimePerformancePolicy();
-		if (tier === "idle") {
-			this.setBehaviorState("sleepy", 5200);
-			this.emitPetEvent("onPetIdle", { reason });
-		}
-		logPetRendererDebug("[PetRenderer][perf] fps-tier switched", {
-			tier,
-			fps: targetFps,
-			reason,
-		});
+		this.renderCoordinator.markActivity(reason);
 	}
 
 	private applyRuntimePerformancePolicy(): void {
-		this.vrmRuntime?.setRenderPolicy({
-			targetFps: this.currentFpsTier === "active" ? ACTIVE_FPS : IDLE_FPS,
-			paused: this.isHidden(),
-		});
+		this.renderCoordinator.applyRuntimePerformancePolicy();
 	}
 
 	private reportRendererMetrics(reason: string): void {
-		if (!this.app) {
-			return;
-		}
-
-		logPetRendererDebug("[PetRenderer][perf] metrics", {
-			reason,
-			dprCap: this.renderBudget.dprCap,
-			antialias: this.renderBudget.antialias,
-			powerPreference: this.renderBudget.powerPreference,
-			resolution: this.app.renderer.resolution,
-			renderWidth: this.app.renderer.width,
-			renderHeight: this.app.renderer.height,
-		});
+		this.renderCoordinator.reportMetrics(reason);
 	}
 
 	private setupIPCListeners(): void {
@@ -1654,17 +1378,10 @@ class PetRenderer {
 
 		if (this.isDraggingWindow && this.dragLastScreen && !this.config.locked) {
 			this.setAttentionFromClientPoint(this.lastMouseClientPoint, 0.24, 520);
-			const dragDelta = resolveMouseMove(
-				{
-					isDraggingWindow: this.isDraggingWindow,
-					dragLastScreen: this.dragLastScreen,
-					dragLastClient: this.dragLastClient,
-				},
-				event,
-			);
+			const dragDelta = this.windowDrag.getMove(event);
 
 			if (dragDelta) {
-				const wasMoved = this.dragMoved;
+				const wasMoved = this.windowDrag.moved;
 				const visualBounds = this.getLive2DVisualBounds();
 				const currentAnchor = {
 					x:
@@ -1689,12 +1406,7 @@ class PetRenderer {
 				this.config.placement = "free";
 				this.applyModelTransform();
 				this.schedulePersistPosition();
-				this.dragLastScreen = dragDelta.nextScreen;
-				this.dragLastClient = dragDelta.nextClient;
-				this.dragMoved =
-					this.dragMoved ||
-					Math.abs(dragDelta.deltaX) > 0 ||
-					Math.abs(dragDelta.deltaY) > 0;
+				this.windowDrag.commitMove(dragDelta);
 				if (!wasMoved) {
 					this.setBehaviorState("focused", 1100);
 					this.emitPetEvent("onPetDragged", {
@@ -1705,7 +1417,7 @@ class PetRenderer {
 				}
 			}
 
-			this.noteDragActivity();
+			this.windowDrag.noteActivity();
 			this.markActivity("window-drag");
 			return;
 		}
@@ -1952,20 +1664,10 @@ class PetRenderer {
 	};
 
 	private finishWindowDrag(): void {
-		const result = resolveDragEnd(this.isDraggingWindow, Date.now());
-		if (!result.shouldFinish) {
-			return;
-		}
-
-		this.clearDragFailsafe();
-		this.isDraggingWindow = false;
-		this.dragLastScreen = null;
-		this.dragLastClient = null;
-		this.dragCooldownUntil = result.nextDragCooldownUntil;
+		const result = this.windowDrag.finish(Date.now());
+		if (!result.shouldFinish) return;
 		window.live2dApi?.pet.endWindowDrag?.();
-		this.markActivity("window-drag-end");
-		this.dragMoved = result.nextDragMoved;
-		this.modelHovering = result.nextModelHovering;
+		this.modelHovering = false;
 		this.syncMouseCaptureFromLastPoint("drag-end", true);
 	}
 
@@ -2031,14 +1733,13 @@ class PetRenderer {
 		this.adjustmentController?.destroy();
 
 		this.mouseCapture.destroy();
-		this.clearDragFailsafe();
+		this.windowDrag.clearFailsafe();
 
 		this.placementPersistence.destroy();
 
 		this.quickMenu.destroy();
 
 		this.stopPerformanceController();
-		this.performanceController = null;
 		this.setupGlobalListeners(false);
 
 		if (this.model) {
