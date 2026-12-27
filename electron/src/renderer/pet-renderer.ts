@@ -8,7 +8,6 @@ import {
 	PET_SCALE_DEFAULT,
 	PET_SCALE_MIN,
 	PET_SCALE_MAX,
-	normalizePetLipSyncProfile,
 	type AvatarManifest,
 	type PetCompanionIdleProfile,
 	type PetControlConfigPatch,
@@ -42,6 +41,7 @@ import {
 	PetRendererWindowInteraction,
 	type PetRendererWindowInteractionState,
 } from "./pet-renderer-window-interaction";
+import { applyPetRendererConfig } from "./pet-renderer-config";
 import { PetPluginEventDispatcher } from "./pet-event-dispatcher";
 import { PetRenderCoordinator } from "./pet-render-coordinator";
 import { PetEmbodimentCoordinator } from "./pet-embodiment-coordinator";
@@ -728,137 +728,26 @@ class PetRenderer {
 	}
 
 	private applyConfig(patch: PetControlConfigPatch, report = true): void {
-		let nextModelPath: string | null = null;
-		const previousModelType = this.config.modelType;
-		const previousModelId = this.config.modelId;
-		if (patch.modelType === "live2d" || patch.modelType === "vrm") {
-			this.config.modelType = patch.modelType;
-		}
-
-		if (typeof patch.modelId === "string" || patch.modelId === null) {
-			this.config.modelId = patch.modelId;
-		}
-
-		if (
-			typeof patch.modelPath === "string" &&
-			patch.modelPath.trim().length > 0
-		) {
-			const resolvedModelPath =
-				/^https?:\/\//i.test(patch.modelPath) ||
-				patch.modelPath.startsWith("file:")
-					? patch.modelPath
-					: resolveRendererAsset(patch.modelPath);
-
-			if (resolvedModelPath !== this.config.modelPath) {
-				this.config.modelPath = resolvedModelPath;
-				nextModelPath = resolvedModelPath;
-			}
-		}
-
-		const modelIdentityChanged = previousModelType !== this.config.modelType || previousModelId !== this.config.modelId;
-		if (modelIdentityChanged) {
-			this.avatarCommandController.clearCapabilities();
-			if (!nextModelPath && this.config.modelPath) {
-				nextModelPath = this.config.modelPath;
-			}
-		}
-
-		if (typeof patch.scale === "number" && Number.isFinite(patch.scale)) {
-			this.config.scale = clamp(patch.scale, MIN_SCALE, this.browserMode ? BROWSER_MAX_SCALE : MAX_SCALE);
-		}
-
-		if (typeof patch.interactMode === "boolean") {
-			this.interactMode = patch.interactMode;
-		}
-
-		if (typeof patch.clickThrough === "boolean") {
-			this.config.clickThrough = patch.clickThrough;
-			if (this.config.clickThrough) {
-				this.finishWindowDrag();
-				this.requestMousePassthrough(true, "click-through-config", true);
-			}
-		}
-
-		if (patch.modelManifest !== undefined) {
-			this.config.modelManifest = patch.modelManifest ?? null;
-		}
-		if (Array.isArray(patch.emotionPresets)) {
-			this.config.emotionPresets = patch.emotionPresets.filter((preset) => (
-				preset && typeof preset.id === "string" && Array.isArray(preset.expressions) && Array.isArray(preset.motions)
-			));
-		}
-		if (Array.isArray(patch.animationPaths)) {
-			this.config.animationPaths = patch.animationPaths
-				.filter((animationPath): animationPath is string => typeof animationPath === "string")
-				.map((animationPath) => animationPath.trim())
-				.filter(Boolean);
-		}
-
-		if (patch.lipSyncProfile) {
-			this.config.lipSyncProfile = normalizePetLipSyncProfile(
-				patch.lipSyncProfile,
-				this.config.lipSyncProfile,
-			);
-		}
-
-		if (typeof patch.locked === "boolean") {
-			this.config.locked = patch.locked;
-			if (this.config.locked) {
-				this.finishWindowDrag();
-				this.requestMousePassthrough(false, "locked-state", true);
-			}
-		}
-
-		if (typeof patch.opacity === "number" && Number.isFinite(patch.opacity)) {
-			document.body.style.opacity = `${clamp(patch.opacity, 0.1, 1)}`;
-		}
-
-		if (
-			patch.placement === "bottom-right" ||
-			patch.placement === "bottom-left" ||
-			patch.placement === "top-right" ||
-			patch.placement === "top-left" ||
-			patch.placement === "center" ||
-			patch.placement === "free"
-		) {
-			this.config.placement = patch.placement;
-		}
-
-		if (typeof patch.positionX === "number") {
-			this.config.positionX = patch.positionX;
-		} else if (patch.positionX === null) {
-			this.config.positionX = null;
-		}
-
-		if (typeof patch.positionY === "number") {
-			this.config.positionY = patch.positionY;
-		} else if (patch.positionY === null) {
-			this.config.positionY = null;
-		}
-
-		if (nextModelPath) {
-			void this.loadModel(nextModelPath);
-			return;
-		}
-
-		this.live2dRuntime?.applyConfig({
-			modelManifest: this.config.modelManifest,
-			emotionPresets: this.config.emotionPresets,
-			lipSyncProfile: this.config.lipSyncProfile,
-		});
-		this.vrmRuntime?.applyConfig({
-			lipSyncProfile: this.config.lipSyncProfile,
-		});
-		if (modelIdentityChanged) {
-			this.publishAvatarCapabilities();
-		}
-		this.applyModelTransform();
-
-		if (report) {
-			this.reportState(true);
-		}
+		applyPetRendererConfig(
+			patch,
+			{
+				getConfig: () => this.config,
+				setInteractMode: (enabled) => { this.interactMode = enabled; },
+				resolveModelPath: (modelPath) => resolveRendererAsset(modelPath),
+				clampScale: (scale) => clamp(scale, MIN_SCALE, this.browserMode ? BROWSER_MAX_SCALE : MAX_SCALE),
+				clearAvatarCapabilities: () => this.avatarCommandController.clearCapabilities(),
+				finishWindowDrag: () => this.finishWindowDrag(),
+				requestMousePassthrough: (ignore, reason, immediate, force) => this.requestMousePassthrough(ignore, reason, immediate, force),
+				loadModel: (modelPath) => { void this.loadModel(modelPath); },
+				applyLive2DConfig: (config) => this.live2dRuntime?.applyConfig(config),
+				applyVrmConfig: (config) => this.vrmRuntime?.applyConfig(config),
+				publishAvatarCapabilities: () => this.publishAvatarCapabilities(),
+				applyModelTransform: () => this.applyModelTransform(),
+				reportState: (force) => this.reportState(force),
+			},
+			report,
+		);
 	}
-
 	/** Pause an embedded stage without unloading its model. Standalone windows stay active by default. */
 	setEmbeddedActive(active: boolean): void {
 		if (this.destroyed || this.embeddedActive === active) return;
