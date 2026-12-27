@@ -30,6 +30,11 @@ from .mcp_inventory import (
     inventory_from_manifest,
 )
 from .mcp_presets import preset_definitions
+from .mcp_sse import (
+    SSE_READY_TIMEOUT_SECONDS as SSE_READY_TIMEOUT_SECONDS,  # noqa: PLC0414
+)
+from .mcp_sse import SSEMixin
+from .mcp_stdio import StdioMixin
 from .mcp_streamable_http import StreamableHTTPMixin
 from .models import (
     MCPHistoryEntry,
@@ -52,7 +57,6 @@ def _coerce_pointer_generation(value: Any) -> int:
         return 0
     return max(generation, 0)
 
-SSE_READY_TIMEOUT_SECONDS = 10.0
 SSE_TOOL_TIMEOUT_SECONDS = 60.0
 MCP_STATUS_REFRESH_TIMEOUT_SECONDS = 3.0
 MCP_PROTOCOL_VERSION = "2025-06-18"
@@ -81,7 +85,7 @@ def _log_task_exception(task: asyncio.Task[object]) -> None:
         logger.warning("Background MCP task failed (%s)", _safe_exception_code(exc))
 
 
-class MCPManager(StreamableHTTPMixin):
+class MCPManager(StreamableHTTPMixin, StdioMixin, SSEMixin):
     def __init__(self, store_file: str | Path | None = None) -> None:
         self._store_file = Path(store_file) if store_file is not None else data_dir_from_env() / "mcp_servers.json"
         self._vault_url = os.getenv("YUIZAKI_MCP_VAULT_URL", "").strip().rstrip("/")
@@ -117,10 +121,6 @@ class MCPManager(StreamableHTTPMixin):
     def _project_root(self) -> Path:
         return Path(__file__).resolve().parents[3]
 
-    @property
-    def _streamable_http_protocol_version(self) -> str:
-        return MCP_PROTOCOL_VERSION
-
     _npx_command = staticmethod(mcp_config.npx_command)
     _npm_global_command = staticmethod(mcp_config.npm_global_command)
     _command_from_env = staticmethod(mcp_config.command_from_env)
@@ -128,6 +128,26 @@ class MCPManager(StreamableHTTPMixin):
     _browser_mcp_url_from_env = staticmethod(mcp_config.browser_mcp_url_from_env)
     _resolve_template_value = staticmethod(mcp_config.resolve_template_value)
     _resolved_mapping = staticmethod(mcp_config.resolved_mapping)
+
+    @property
+    def _streamable_http_protocol_version(self) -> str:
+        # Resolve the manager constant at call time to preserve its patch point.
+        return MCP_PROTOCOL_VERSION
+
+    @property
+    def _stdio_protocol_version(self) -> str:
+        return MCP_PROTOCOL_VERSION
+
+    @property
+    def _mcp_tool_timeout_seconds(self) -> float:
+        return SSE_TOOL_TIMEOUT_SECONDS
+
+    @property
+    def _transport_logger(self) -> logging.Logger:
+        return logger
+
+    def _log_transport_task_exception(self, task: asyncio.Task[object]) -> None:
+        _log_task_exception(task)
 
     def _stdio_process_env(self, server: MCPServerConfig) -> dict[str, str]:
         inherited = {
@@ -1161,476 +1181,6 @@ class MCPManager(StreamableHTTPMixin):
                 return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(code), **telemetry}
 
         return {"enabled": True, "ok": False, "message": f"unsupported transport: {server.transport}", "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
-
-    async def _fetch_stdio_inventory(self, server: MCPServerConfig) -> dict[str, Any]:
-        session = await self._get_or_create_stdio_session(server)
-        if session.get("protocol") != "mcp-jsonrpc":
-            raise MCPToolError(
-                "legacy stdio protocol is unsupported; migrate the server to MCP JSON-RPC stdio"
-            )
-
-        async with session["lock"]:
-            tools_result = await self._stdio_jsonrpc_request_locked(session, "tools/list", {}, timeout=8.0)
-            resources_result = await self._stdio_optional_list_locked(session, "resources/list")
-            prompts_result = await self._stdio_optional_list_locked(session, "prompts/list")
-
-        return self._inventory_from_manifest({
-            "tools": tools_result.get("tools") if isinstance(tools_result, dict) else [],
-            "resources": resources_result.get("resources") if isinstance(resources_result, dict) else [],
-            "prompts": prompts_result.get("prompts") if isinstance(prompts_result, dict) else [],
-        })
-
-    async def _stdio_optional_list_locked(self, session: dict[str, Any], method: str) -> dict[str, Any]:
-        try:
-            result = await self._stdio_jsonrpc_request_locked(session, method, {}, timeout=5.0)
-            return result if isinstance(result, dict) else {}
-        except MCPToolError:
-            return {}
-
-    async def _stdio_jsonrpc_request_locked(
-        self,
-        session: dict[str, Any],
-        method: str,
-        params: dict[str, Any] | None = None,
-        *,
-        timeout: float = 15.0,
-    ) -> dict[str, Any]:
-        request_id = f"yuizaki_{uuid.uuid4().hex[:10]}"
-        process = session["process"]
-        stdin = process.stdin
-        stdout = process.stdout
-        if stdin is None or stdout is None:
-            raise MCPToolError("stdio MCP pipes are unavailable")
-
-        payload = {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": method,
-            "params": params or {},
-        }
-        stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        await stdin.drain()
-
-        while True:
-            line = await self._stdio_readline(process, timeout=timeout)
-            try:
-                data = json.loads(line.decode("utf-8", errors="ignore").strip() or "{}")
-            except (ValueError, TypeError):
-                raise MCPToolError("mcp_error:invalid_json") from None
-
-            if not isinstance(data, dict):
-                continue
-            if "ok" in data and "jsonrpc" not in data:
-                raise MCPToolError("legacy stdio MCP protocol detected")
-            if str(data.get("id") or "") != request_id:
-                continue
-            if data.get("error"):
-                raise MCPToolError("mcp_error:jsonrpc_error")
-            result = data.get("result")
-            return result if isinstance(result, dict) else {"value": result}
-
-    async def _stdio_notification_locked(self, session: dict[str, Any], method: str, params: dict[str, Any] | None = None) -> None:
-        process = session["process"]
-        stdin = process.stdin
-        if stdin is None:
-            raise MCPToolError("stdio MCP stdin is unavailable")
-        payload = {
-            "jsonrpc": "2.0",
-            "method": method,
-            "params": params or {},
-        }
-        stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
-        await stdin.drain()
-
-    async def _stdio_readline(self, process: Any, *, timeout: float) -> bytes:
-        stdout = process.stdout
-        if stdout is None:
-            raise MCPToolError("stdio MCP stdout is unavailable")
-        try:
-            line = await asyncio.wait_for(stdout.readline(), timeout=timeout)
-        except TimeoutError as exc:
-            raise MCPToolError("stdio MCP response timed out") from exc
-        if line:
-            return line
-        raise MCPToolError("mcp_error:stdio_process_exit")
-
-    def _format_stdio_tool_result(self, result: dict[str, Any]) -> str:
-        if result.get("isError"):
-            raise MCPToolError("mcp_error:tool_error")
-        structured = result.get("structuredContent")
-        content = result.get("content")
-        parts: list[str] = []
-        if isinstance(content, list):
-            for item in content:
-                if not isinstance(item, dict):
-                    parts.append(str(item))
-                    continue
-                if item.get("type") == "text":
-                    parts.append(str(item.get("text") or ""))
-                elif item.get("type") == "resource":
-                    parts.append(json.dumps(item.get("resource"), ensure_ascii=False))
-                else:
-                    parts.append(json.dumps(item, ensure_ascii=False))
-        if structured is not None:
-            parts.append(json.dumps(structured, ensure_ascii=False))
-        output = "\n".join(part for part in parts if part)
-        return output or json.dumps(result, ensure_ascii=False)
-
-    async def _call_stdio_tool(self, server: MCPServerConfig, tool_name: str, args: dict[str, Any]) -> str:
-        if not server.command:
-            raise MCPToolError("MCP stdio transport missing command")
-        session = await self._get_or_create_stdio_session(server)
-        process = session["process"]
-        if session.get("protocol") == "mcp-jsonrpc":
-            async with session["lock"]:
-                result = await self._stdio_jsonrpc_request_locked(
-                    session,
-                    "tools/call",
-                    {"name": tool_name, "arguments": args},
-                    timeout=SSE_TOOL_TIMEOUT_SECONDS,
-                )
-            return self._format_stdio_tool_result(result)
-
-        payload = json.dumps({"name": tool_name, "args": args}, ensure_ascii=False) + "\n"
-        async with session["lock"]:
-            stdin = process.stdin
-            stdout = process.stdout
-            if stdin is None or stdout is None:
-                raise MCPToolError("stdio MCP pipes are unavailable")
-            stdin.write(payload.encode("utf-8"))
-            await stdin.drain()
-            try:
-                line = await self._stdio_readline(process, timeout=SSE_TOOL_TIMEOUT_SECONDS)
-            except MCPToolError:
-                if self._stdio_sessions.get(server.name) is session:
-                    self._stdio_sessions.pop(server.name, None)
-                await self._close_stdio_session(session)
-                raise
-        if process.returncode not in {None}:
-            if self._stdio_sessions.get(server.name) is session:
-                self._stdio_sessions.pop(server.name, None)
-            raise MCPToolError("mcp_error:stdio_process_exit")
-        try:
-            data = json.loads(line.decode("utf-8", errors="ignore").strip() or "{}")
-        except (ValueError, TypeError):
-            raise MCPToolError("mcp_error:invalid_json") from None
-        if not data.get("ok", False):
-            raise MCPToolError("mcp_error:legacy_tool_error")
-        return str(data.get("output", ""))
-
-    async def _get_or_create_stdio_session(self, server: MCPServerConfig) -> dict[str, Any]:
-        existing_session = self._stdio_sessions.get(server.name)
-        process = existing_session.get("process") if existing_session else None
-        if existing_session and process is not None and process.returncode is None:
-            return existing_session
-
-        if not server.command:
-            raise MCPToolError(f"stdio MCP command missing for server {server.name}")
-        if not self._stdio_launch_allowed(server):
-            raise MCPToolError("Custom stdio MCP launch is disabled; install a preset or set YUIZAKI_ALLOW_CUSTOM_MCP_STDIO=true")
-
-        cwd = str(Path(__file__).resolve().parents[3] / "node-mcp") if server.command == "node" else None
-        process_env = self._stdio_process_env(server)
-        process = await asyncio.create_subprocess_exec(
-            server.command,
-            *(server.args or []),
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=cwd,
-            env=process_env,
-        )
-        session: dict[str, Any] = {
-            "session_id": f"stdio_{uuid.uuid4().hex[:8]}",
-            "server_name": server.name,
-            "process": process,
-            "lock": asyncio.Lock(),
-            "protocol": "legacy",
-        }
-        try:
-            async with session["lock"]:
-                initialize_result = await self._stdio_jsonrpc_request_locked(
-                    session,
-                    "initialize",
-                    {
-                        "protocolVersion": MCP_PROTOCOL_VERSION,
-                        "capabilities": {
-                            "tools": {},
-                            "resources": {},
-                            "prompts": {},
-                        },
-                        "clientInfo": {
-                            "name": "yuizaki",
-                            "version": "0.1.0",
-                        },
-                    },
-                    timeout=8.0,
-                )
-                await self._stdio_notification_locked(session, "notifications/initialized", {})
-            session["protocol"] = "mcp-jsonrpc"
-            session["server_info"] = initialize_result.get("serverInfo") if isinstance(initialize_result, dict) else None
-        except asyncio.CancelledError:
-            # Initialization owns the child until the session is registered.
-            try:
-                process.kill()
-                await asyncio.wait_for(process.wait(), timeout=3.0)
-            except (OSError, TimeoutError) as exc:
-                logger.warning(
-                    "Cancelled MCP stdio initialization cleanup failed (%s)",
-                    self._safe_exception_code(exc),
-                )
-            raise
-        except Exception as exc:
-            session["protocol"] = "legacy"
-            session["initialization_error"] = self._safe_exception_code(exc)
-        self._stdio_sessions[server.name] = session
-        telemetry = self._ensure_telemetry(server.name)
-        telemetry["session_id"] = session["session_id"]
-        self._append_history(
-            server.name,
-            "stdio_connected",
-            f"{session['session_id']} ({session['protocol']})",
-            status="ok",
-            transport="stdio",
-            session_id=str(session["session_id"]),
-        )
-        return session
-
-    async def _close_stdio_session(self, session: dict[str, Any]) -> None:
-        process = session.get("process")
-        if process is None or process.returncode is not None:
-            return
-        self._append_history(
-            str(session.get("server_name") or "unknown"),
-            "stdio_closing",
-            str(session.get("session_id") or ""),
-            status="closing",
-            transport="stdio",
-            session_id=str(session.get("session_id") or ""),
-        )
-        try:
-            process.terminate()
-            await asyncio.wait_for(process.wait(), timeout=3.0)
-        except ProcessLookupError:
-            return
-        except (OSError, TimeoutError):
-            try:
-                process.kill()
-                await asyncio.wait_for(process.wait(), timeout=3.0)
-            except ProcessLookupError:
-                return
-            except (OSError, TimeoutError) as exc:
-                logger.warning(
-                    "MCP stdio session cleanup failed (%s)",
-                    self._safe_exception_code(exc),
-                )
-
-    async def _call_sse_tool(self, server: MCPServerConfig, tool_name: str, args: dict[str, Any], request_id: str, args_keys: list[str]) -> str:
-        session = await self._get_or_create_sse_session(server)
-        future = asyncio.get_running_loop().create_future()
-        session["pending"][request_id] = {
-            "future": future,
-            "created_at": asyncio.get_running_loop().time(),
-        }
-        self._append_history(
-            server.name,
-            "sse_request_queued",
-            f"{tool_name} queued for SSE result",
-            status="pending",
-            transport="sse",
-            tool=tool_name,
-            request_id=request_id,
-            pending_requests=len(session["pending"]),
-            args_keys=args_keys,
-        )
-        try:
-            try:
-                async with httpx.AsyncClient(timeout=60.0) as client:
-                    headers = self._request_headers(server)
-                    if headers:
-                        resp = await client.post(
-                            f"{server.base_url.rstrip('/')}/tools",
-                            json={"name": tool_name, "args": args, "requestId": request_id},
-                            headers=headers,
-                        )
-                    else:
-                        resp = await client.post(
-                            f"{server.base_url.rstrip('/')}/tools",
-                            json={"name": tool_name, "args": args, "requestId": request_id},
-                        )
-                resp.raise_for_status()
-            except Exception as exc:
-                session["pending"].pop(request_id, None)
-                self._append_history(
-                    server.name,
-                    "sse_request_dispatch_failed",
-                    f"{tool_name} dispatch failed",
-                    status="error",
-                    transport="sse",
-                    tool=tool_name,
-                    request_id=request_id,
-                    error=self._safe_exception_code(exc),
-                    pending_requests=len(session["pending"]),
-                    args_keys=args_keys,
-                )
-                raise MCPToolError(self._safe_exception_code(exc)) from None
-            try:
-                data = await asyncio.wait_for(asyncio.shield(future), timeout=SSE_TOOL_TIMEOUT_SECONDS)
-            except TimeoutError as exc:
-                reason = "MCP SSE request timed out waiting for event"
-                raise MCPToolError(reason) from exc
-        finally:
-            session["pending"].pop(request_id, None)
-            if not future.done():
-                future.cancel()
-            elif not future.cancelled():
-                # The listener can fail this future while HTTP dispatch is still in flight.
-                future.exception()
-        if not data.get("ok", False):
-            raise MCPToolError("mcp_error:sse_tool_error")
-        return str(data.get("output", ""))
-
-    async def _wait_for_sse_ready(self, server_name: str, session: dict[str, Any], timeout_seconds: float = SSE_READY_TIMEOUT_SECONDS) -> None:
-        ready = session.get("ready")
-        if not isinstance(ready, asyncio.Event) or ready.is_set():
-            return
-        try:
-            await asyncio.wait_for(ready.wait(), timeout=timeout_seconds)
-        except TimeoutError as exc:
-            raise MCPToolError(f"MCP SSE session did not become ready for server {server_name}") from exc
-
-    async def _get_or_create_sse_session(self, server: MCPServerConfig) -> dict[str, Any]:
-        existing_session = self._sse_sessions.get(server.name)
-        task = existing_session.get("task") if existing_session else None
-        if existing_session and task is not None and not task.done():
-            await self._wait_for_sse_ready(server.name, existing_session)
-            return existing_session
-
-        session: dict[str, Any] = {
-            "session_id": f"sse_{uuid.uuid4().hex[:8]}",
-            "pending": {},
-            "stop": asyncio.Event(),
-            "ready": asyncio.Event(),
-            "backoff_seconds": 1.0,
-        }
-        task = asyncio.create_task(self._run_sse_listener(server, session), name=f"mcp-sse-listener-{server.name}")
-        task.add_done_callback(_log_task_exception)
-        session["task"] = task
-        session["server_name"] = server.name
-        self._sse_sessions[server.name] = session
-        telemetry = self._ensure_telemetry(server.name)
-        telemetry["session_id"] = session["session_id"]
-        await self._wait_for_sse_ready(server.name, session)
-        return session
-
-    async def _run_sse_listener(self, server: MCPServerConfig, session: dict[str, Any]) -> None:
-        server_name = server.name
-        url = f"{server.base_url.rstrip('/')}/events"
-        telemetry = self._ensure_telemetry(server_name)
-        try:
-            while not session["stop"].is_set():
-                try:
-                    async with httpx.AsyncClient(timeout=None) as client:
-                        async with client.stream("GET", url, headers=self._request_headers(server, {"Accept": "text/event-stream"})) as response:
-                            response.raise_for_status()
-                            session["backoff_seconds"] = 1.0
-                            event_name = "message"
-                            data_lines: list[str] = []
-                            async for raw_line in response.aiter_lines():
-                                if session["stop"].is_set():
-                                    break
-                                self._cleanup_stale_pending(session)
-                                line = raw_line.strip()
-                                if not line:
-                                    if data_lines:
-                                        payload = "\n".join(data_lines)
-                                        if event_name == "ready":
-                                            ready = session.get("ready")
-                                            if isinstance(ready, asyncio.Event) and not ready.is_set():
-                                                ready.set()
-                                                self._append_history(
-                                                    server_name,
-                                                    "sse_connected",
-                                                    str(session.get("session_id") or ""),
-                                                    status="ok",
-                                                    transport="sse",
-                                                    session_id=str(session.get("session_id") or ""),
-                                                    pending_requests=len(session["pending"]),
-                                                )
-                                        elif event_name == "tool-result":
-                                            try:
-                                                parsed = json.loads(payload)
-                                                request_id = str(parsed.get("requestId") or "")
-                                                pending = session["pending"].get(request_id)
-                                                future = pending.get("future") if pending else None
-                                                if future and not future.done():
-                                                    future.set_result(parsed)
-                                            except Exception as exc:
-                                                self._append_history(server_name, "sse_event_parse_failed", "invalid tool-result payload", status="error", transport="sse", error=self._safe_exception_code(exc))
-                                    event_name = "message"
-                                    data_lines = []
-                                    continue
-                                if line.startswith("event:"):
-                                    event_name = line.split(":", 1)[1].strip() or "message"
-                                elif line.startswith("data:"):
-                                    data_lines.append(line.split(":", 1)[1].lstrip())
-                except Exception as exc:
-                    code = self._safe_exception_code(exc)
-                    telemetry["last_error"] = code
-                    telemetry["reconnect_count"] += 1
-                    self._append_history(server_name, "sse_reconnect", "SSE reconnect failed", status="error", transport="sse", error=code, pending_requests=len(session["pending"]))
-                    self._fail_pending(session, f"MCP SSE listener error: {code}", only_stale=False)
-                    await asyncio.sleep(session["backoff_seconds"])
-                    session["backoff_seconds"] = min(session["backoff_seconds"] * 2, 15.0)
-        finally:
-            session_id = str(session["session_id"])
-            self._append_history(server_name, "sse_closed", "session closed", status="closed", transport="sse", session_id=session_id, pending_requests=len(session["pending"]))
-            self._fail_pending(session, "MCP SSE session closed", only_stale=False)
-            if telemetry.get("session_id") == session_id:
-                telemetry["session_id"] = None
-            if self._sse_sessions.get(server_name) is session:
-                self._sse_sessions.pop(server_name, None)
-
-    def _cleanup_stale_pending(self, session: dict[str, Any], *, ttl_seconds: float = 65.0) -> None:
-        self._fail_pending(session, "MCP SSE request timed out waiting for event", only_stale=True, ttl_seconds=ttl_seconds)
-
-    def _fail_pending(self, session: dict[str, Any], reason: str, *, only_stale: bool, ttl_seconds: float = 65.0) -> None:
-        now = asyncio.get_running_loop().time()
-        for request_id, pending in list(session["pending"].items()):
-            created_at = pending.get("created_at", now)
-            if only_stale and (now - created_at) < ttl_seconds:
-                continue
-            future = pending.get("future")
-            if future and not future.done():
-                future.set_exception(MCPToolError(reason))
-            server_name = session.get("server_name")
-            session["pending"].pop(request_id, None)
-            if server_name:
-                self._append_history(
-                    server_name,
-                    "pending_failed",
-                    reason,
-                    status="error",
-                    transport="sse",
-                    request_id=str(request_id),
-                    error=reason,
-                    session_id=session.get("session_id"),
-                    pending_requests=len(session["pending"]),
-                )
-
-    async def _close_sse_session(self, session: dict[str, Any]) -> None:
-        session["stop"].set()
-        task = session.get("task")
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                closing_task = asyncio.current_task()
-                if closing_task is not None and closing_task.cancelling():
-                    raise
-            except Exception:
-                pass
 
     def _safe_tool_segment(self, value: str) -> str:
         segment = re.sub(r"[^A-Za-z0-9_]+", "_", value).strip("_")
