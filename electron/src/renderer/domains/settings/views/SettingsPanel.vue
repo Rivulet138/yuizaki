@@ -476,6 +476,7 @@ import type { ManagedModelResourceId, ModelResourceStatusPayload, ResumableResou
 import { DEFAULT_VAD_MIN_SILENCE_MS } from '@/../shared/runtime-defaults'
 import { findKeyboardBindingConflicts, keyboardEventToAccelerator, normalizeKeyboardAccelerator, type InputBindingSettingsPatch, type KeyboardShortcutAction, type MouseSideButton } from '@/../shared/input-bindings'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
+import { useSettingsRuntimeStatus } from '../composables/useSettingsRuntimeStatus'
 import { createSectionRefreshCoordinator } from '../composables/sectionRefreshCoordinator'
 import { useResourceProgressPolling } from '../composables/useResourceProgressPolling'
 import { useSettingsResourceActions } from '../composables/useSettingsResourceActions'
@@ -2530,50 +2531,25 @@ const hydrateForm = (s = settings.value) => {
   suppressModelDiscovery.value = false
 }
 
-const runtimeFailedSections = computed(() => Object.entries(runtimeReload.value?.sections || {})
-  .filter(([, status]) => status.state === 'failed' || status.state === 'unavailable').map(([section]) => section))
-let runtimeStatusTimer: ReturnType<typeof setTimeout> | null = null
 let settingsActive = true
 let initialActivation = true
 const isSectionVisible = (section: SettingSectionId) => settingsActive && !unmounted && !document.hidden && activeSection.value === section
 
-const stopRuntimeStatusPoll = () => {
-  if (runtimeStatusTimer !== null) clearTimeout(runtimeStatusTimer)
-  runtimeStatusTimer = null
-}
-const observedServiceTargets = new Map<string, number>()
-const refreshedServiceTargets = new Map<string, number>()
-const syncRuntimeReloadDisplay = () => {
-  for (const section of ['llm', 'tts']) {
-    const status = runtimeReload.value?.sections[section]
-    if (!status) continue
-    if (observedServiceTargets.get(section) !== status.target_revision) {
-      observedServiceTargets.set(section, status.target_revision)
-      if (section === 'llm') { llmStatusRequest.reset(); llmStatus.value = null }
-      else { ttsStatusRequest.reset(); ttsStatus.value = null }
-    }
-    if (isSectionVisible(section === 'llm' ? 'llm' : 'voice') && status.state === 'applied' && status.applied_revision === status.target_revision && refreshedServiceTargets.get(section) !== status.target_revision) {
-      refreshedServiceTargets.set(section, status.target_revision)
-      if (section === 'llm') void loadLlmStatus()
-      else void loadTtsStatus()
-    }
-  }
-  const entries = Object.entries(runtimeReload.value?.sections || {})
-  lastApplied.value = entries.filter(([, status]) => status.state === 'applied' && status.applied_revision === status.target_revision).map(([section]) => section)
-  lastRuntimePending.value = entries.filter(([, status]) => status.state === 'pending' || status.state === 'applying').map(([section]) => section)
-}
-const scheduleRuntimeStatusPoll = () => {
-  stopRuntimeStatusPoll()
-  if (!settingsActive || unmounted || document.hidden || !lastRuntimePending.value.length || runtimeStatusRequest.error) return
-  runtimeStatusTimer = setTimeout(() => void refreshRuntimeApplication(), 1000)
-}
-const refreshRuntimeApplication = async () => {
-  if (!settingsActive || unmounted || document.hidden || runtimeStatusRequest.loading || runtimeRetryRequest.loading) return
-  await loadRuntimeStatus()
-  if (unmounted) return
-  syncRuntimeReloadDisplay()
-  scheduleRuntimeStatusPoll()
-}
+const {
+  runtimeFailedSections,
+  syncRuntimeReloadDisplay,
+  stopRuntimeStatusPoll,
+  scheduleRuntimeStatusPoll,
+  refreshRuntimeApplication,
+  retryRuntimeApplication,
+} = useSettingsRuntimeStatus({
+  runtimeReload, runtimeStatusRequest, runtimeRetryRequest, loadRuntimeStatus, retryRuntime,
+  llmStatus, llmStatusRequest, loadLlmStatus, ttsStatus, ttsStatusRequest, loadTtsStatus,
+  lastApplied, lastRuntimePending,
+  isActive: () => settingsActive,
+  isUnmounted: () => unmounted,
+  isSectionVisible,
+})
 
 const { loadSettingsAdmin, rollbackSettings, clearSettingsHistory } = createSettingsAdminActions({
   client: settingsClient,
@@ -2662,18 +2638,6 @@ watch(saveQueue.completion, (result) => {
   recordSettingsSaved(result)
 }, { flush: 'sync' })
 
-const retryRuntimeApplication = async (targets: Record<string, number>) => {
-  // Freeze target revisions in the feedback component; the backend rejects stale retries.
-  const result = await retryRuntime({ ...targets })
-  if (!result || unmounted) return
-  syncRuntimeReloadDisplay()
-  scheduleRuntimeStatusPoll()
-}
-
-watch(runtimeReload, () => {
-  syncRuntimeReloadDisplay()
-  scheduleRuntimeStatusPoll()
-})
 onActivated(() => {
   settingsActive = true
   if (initialActivation) {
