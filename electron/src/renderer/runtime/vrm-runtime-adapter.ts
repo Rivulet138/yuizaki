@@ -23,7 +23,7 @@ import {
 import type { PetRuntimeAdapter, PetRuntimeRenderPolicy } from './pet-runtime-adapter'
 import { resolvePetRenderBudget } from '../pet-render-budget'
 import { resolveViewportAnchorOffset } from '../pet-renderer-transform'
-import { resolveVrmBehaviorProfile, type VrmBehaviorProfile } from './vrm-behavior-profile'
+import { clampUnit, resolveVrmBehaviorProfile, type VrmBehaviorProfile } from './vrm-behavior-profile'
 export { resolveVrmBehaviorProfile, type VrmBehaviorProfile } from './vrm-behavior-profile'
 
 const VRM_BASE_SCENE_Y = -1.35

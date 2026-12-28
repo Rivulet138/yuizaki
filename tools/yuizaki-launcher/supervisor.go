@@ -39,68 +39,74 @@ type supervisorState struct {
 
 func (r *commandRunner) Run(ctx context.Context) error {
 	cfg := r.cfg
-	cfg.logger.Log("launcher", "正在启动 Yuizaki")
-
+	started := time.Now()
+	cfg.logger.Log("launcher", "结崎 · Yuizaki")
+	if cfg.logger.file != nil {
+		cfg.logger.Log("launcher", "详细日志："+cfg.logger.file.Name())
+	}
+	cfg.logger.Log("launcher", "[1/4] 检查环境与依赖")
 	if err := r.ensureFirstRun(ctx); err != nil {
-		return err
+		return fmt.Errorf("环境准备与依赖校验: %w", err)
 	}
 	if err := r.preflight(ctx); err != nil {
-		return err
+		return fmt.Errorf("启动预检: %w", err)
 	}
 	if cfg.checkOnly {
-		cfg.logger.Log("launcher", "启动预检查通过")
+		cfg.logger.Log("launcher", "启动预检查通过（未构建界面、未迁移数据库、未启动服务）")
 		return nil
 	}
+	cfg.logger.Log("launcher", "[2/4] 准备工作台")
 	if err := r.selectControlAndRendererPorts(ctx); err != nil {
-		return err
+		return fmt.Errorf("控制服务或渲染器端口: %w", err)
 	}
 	if err := r.buildElectron(ctx); err != nil {
-		return err
+		return fmt.Errorf("界面构建: %w", err)
 	}
 	r.prepareModelCaches()
 	if !cfg.noQdrant {
 		if err := r.ensureQdrant(ctx); err != nil {
-			return err
+			return fmt.Errorf("Qdrant 启动: %w", err)
 		}
 	}
 	backendAlreadyRunning, err := r.selectAndCheckBackend(ctx)
 	if err != nil {
-		return err
+		return fmt.Errorf("后端端口: %w", err)
 	}
 	if cfg.devRenderer {
 		if err := r.ensureRenderer(ctx); err != nil {
-			return err
+			return fmt.Errorf("Vite 渲染器: %w", err)
 		}
 	}
 	if err := r.startElectron(ctx); err != nil {
-		return err
+		return fmt.Errorf("Electron 进程启动: %w", err)
 	}
 	if err := r.waitHTTP(ctx, "control", cfg.controlURL+"/api/health", nil, 240*time.Second); err != nil {
-		return err
+		return fmt.Errorf("Electron 控制服务未就绪: %w", err)
 	}
+	cfg.logger.Log("launcher", "[3/4] 启动对话服务并检查连接")
 	if cfg.withMCP {
 		if err := r.ensureMCP(ctx); err != nil {
-			cfg.logger.Log("mcp", "MCP 启动失败 · "+err.Error())
+			cfg.logger.Detail("mcp", err.Error())
+			cfg.logger.Log("mcp", "可选的浏览器工具未启动，其余功能继续启动。")
 			cfg.withMCP = false
 		}
 	}
 	if !backendAlreadyRunning {
-		r.checkDatabaseMigrations(ctx)
 		if err := r.startBackend(ctx); err != nil {
-			return err
+			return fmt.Errorf("数据库初始化或 Python 后端启动: %w", err)
 		}
 		if err := r.waitHTTP(ctx, "backend", cfg.backendURL+"/api/ping", nil, 120*time.Second); err != nil {
-			return err
+			return fmt.Errorf("Python 后端未就绪: %w", err)
 		}
 	} else {
-		cfg.logger.Log("launcher", "已连接现有后端 "+cfg.backendURL)
+		cfg.logger.Detail("launcher", "已连接现有后端 "+cfg.backendURL)
 	}
 	if err := r.verifyControlBackend(ctx); err != nil {
-		return err
+		return fmt.Errorf("控制服务到后端的连接: %w", err)
 	}
 	if cfg.smoke {
 		if err := r.smoke(ctx); err != nil {
-			return err
+			return fmt.Errorf("接口冒烟验证: %w", err)
 		}
 	}
 	if !cfg.noShowPet && !cfg.browserOnly {
@@ -109,16 +115,17 @@ func (r *commandRunner) Run(ctx context.Context) error {
 		}
 		if cfg.smoke {
 			if err := r.waitPetReady(ctx, 30*time.Second); err != nil {
-				return err
+				return fmt.Errorf("桌宠渲染器未就绪: %w", err)
 			}
 		}
 	}
+	r.persistState()
+
+	cfg.logger.Log("launcher", fmt.Sprintf("[4/4] 已就绪（用时 %.1f 秒）· 工作台：%s", time.Since(started).Seconds(), cfg.rendererURL))
+	cfg.logger.Log("launcher", "按 Ctrl+C 停止服务。")
 	if !cfg.noOpen {
 		r.openPanel()
 	}
-	r.persistState()
-
-	cfg.logger.Log("launcher", "已启动 "+cfg.rendererURL+"（Ctrl+C 退出）")
 
 	return r.monitor(ctx)
 }
@@ -144,14 +151,6 @@ func (r *commandRunner) ensureQdrant(ctx context.Context) error {
 		return nil
 	}
 	return r.runLogged(ctx, "qdrant", r.cfg.rootDir, "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", filepath.Join(r.cfg.scriptsDir, "ensure_qdrant_docker.ps1"), "-ProjectRoot", r.cfg.rootDir, "-SettingsPath", filepath.Join(r.cfg.pythonDir, "config", "settings.json"), "-EnvPath", filepath.Join(r.cfg.pythonDir, ".env"))
-}
-
-func (r *commandRunner) checkDatabaseMigrations(ctx context.Context) {
-	pythonExe := pythonExecutable(r.cfg.pythonDir)
-	err := r.runLogged(ctx, "migration-check", r.cfg.pythonDir, pythonExe, "migration_check.py")
-	if err != nil {
-		r.cfg.logger.Log("migration-check", "schema is not at Alembic head; backend runner will auto-migrate on startup")
-	}
 }
 
 func (r *commandRunner) startBackend(ctx context.Context) error {
@@ -189,22 +188,23 @@ func (r *commandRunner) startElectron(ctx context.Context) error {
 
 func (r *commandRunner) openPanel() {
 	if err := openURL(r.cfg.panelOpenURL); err != nil {
-		r.cfg.logger.Log("launcher", "打开面板失败 · "+err.Error())
+		r.cfg.logger.Detail("launcher", "打开面板失败 · "+err.Error())
+		r.cfg.logger.Log("launcher", "未能自动打开浏览器，请手动访问上方工作台地址。")
 	}
 }
 
 func (r *commandRunner) monitor(ctx context.Context) error {
-	done := make(chan string)
 	r.mu.Lock()
 	services := append([]*serviceProcess(nil), r.services...)
 	r.mu.Unlock()
+	done := make(chan string, len(services))
 	for _, svc := range services {
 		go func(service *serviceProcess) {
 			err := <-service.done
 			if err != nil {
-				r.cfg.logger.Log(service.name, "进程退出 · "+err.Error())
+				r.cfg.logger.Detail(service.name, "进程退出 · "+err.Error())
 			} else {
-				r.cfg.logger.Log(service.name, "进程已退出")
+				r.cfg.logger.Detail(service.name, "进程已退出")
 			}
 			done <- service.name
 		}(svc)
@@ -215,7 +215,10 @@ func (r *commandRunner) monitor(ctx context.Context) error {
 			return nil
 		case name := <-done:
 			if name == "electron" || name == "backend" || name == "renderer" {
-				r.cfg.logger.Log("launcher", name+" 已停止，正在关闭服务")
+				if ctx.Err() != nil {
+					return nil
+				}
+				r.cfg.logger.Log("launcher", serviceLabels[name]+"已停止，其余服务也将关闭。详情请查看日志。")
 				r.StopAll()
 				return nil
 			}
@@ -244,7 +247,7 @@ func (r *commandRunner) startService(ctx context.Context, name, workdir, exe str
 	r.mu.Lock()
 	r.services = append(r.services, svc)
 	r.mu.Unlock()
-	r.cfg.logger.Log(name, "已启动")
+	r.cfg.logger.Detail(name, "进程已启动（等待就绪检查）")
 	r.persistState()
 	go r.stream(name, stdout)
 	go r.stream(name, stderr)
@@ -262,7 +265,7 @@ func (r *commandRunner) runLogged(ctx context.Context, name, workdir, exe string
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		if detail := strings.TrimSpace(string(output)); detail != "" {
-			r.cfg.logger.Log(name, detail)
+			r.cfg.logger.Detail(name, detail)
 		}
 		return fmt.Errorf("%s failed: %w", name, err)
 	}
@@ -285,7 +288,7 @@ func (r *commandRunner) runCapture(ctx context.Context, name, workdir, exe strin
 	cmd.Stdout = &output
 	cmd.Stderr = &output
 	if err := cmd.Run(); err != nil {
-		r.cfg.logger.Log(name, strings.TrimSpace(output.String()))
+		r.cfg.logger.Detail(name, strings.TrimSpace(output.String()))
 		return output.String(), fmt.Errorf("%s failed: %w", name, err)
 	}
 	return output.String(), nil

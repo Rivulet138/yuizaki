@@ -1,78 +1,79 @@
 <template>
   <div class="yuizaki-bg" :class="{ 'browser-mode': !isElectronPanel }" :style="browserWallpaperStyle">
-    <div v-if="pendingNavigation" class="navigation-progress" role="status" aria-live="polite">{{ t('ui.loading') }}</div>
-    <keep-alive :max="1">
-      <BrowserStageView
-        v-if="activeTab === 'chat'"
-        :key="activeWorkspace.id"
-        :current-wallpaper="currentWallpaper"
-        :menus="menus"
-        :active-workspace="activeWorkspace"
-        @open-workspace-settings="dialogStore.openWorkspaceDrawer"
-      >
-        <template #status>
-          <div v-if="workspaceSaveError || workspaceStore.syncError" role="status" aria-live="polite" class="workspace-save-status">
-            <span>{{ workspaceSaveError || workspaceStore.syncError }}</span>
-            <button v-if="['conflict', 'failed'].includes(workspaceStore.contextSaveStatus[activeWorkspace.id] || '')" type="button" @click="workspaceStore.retryContextSave(activeWorkspace.id)">{{ t('settings.status.retrySave') }}</button>
-          </div>
-        </template>
-      </BrowserStageView>
-    </keep-alive>
-
-    <div v-if="panelShellMounted" v-show="activeTab !== 'chat'" class="shell cherry-shell">
-      <AppSidebar
-        v-if="activeTab !== 'chat'"
-        :active-workspace-id="activeWorkspace.id"
-        :menus="menus"
-        @open-workspace-settings="dialogStore.openWorkspaceDrawer"
-      />
-
-      <section class="main" :class="{ 'wallpaper-on': wallpaperMode }">
-        <div class="wallpaper-layer" :style="{ backgroundImage: `url(${currentWallpaper})` }"></div>
-        <div class="wallpaper-blur" :style="{ backgroundImage: `url(${currentWallpaper})` }"></div>
-        <div class="wallpaper-mask"></div>
-        <div class="content-frame">
-          <AppTopbar
-            :active-workspace="activeWorkspace"
-            :companion-id="activeWorkspace.companion_profile_id || companionStore.activeCompanionId"
-            :companions="companionOptions"
-            :title="activeModuleTitle"
-            :companion-state="companionRuntime.presentationState.value"
-            :companion-state-label="companionStateLabel"
-            :is-electron-panel="windowControlsCapability.available"
-            :notification-count="notifications.length"
-            :theme="resolvedTheme"
-            @toggle-theme="toggleTheme"
-            @change-locale="handleLocaleChange"
-            @toggle-notifications="showNotifPanel = !showNotifPanel"
-            @minimize="minimize"
-            @maximize="maximize"
-            @close="close"
-            @change-companion="handleCompanionChange"
-          />
-
-          <div v-if="workspaceSaveError || workspaceStore.syncError" role="status" aria-live="polite" class="workspace-save-status">
-            <span>{{ workspaceSaveError || workspaceStore.syncError }}</span>
-            <button v-if="['conflict', 'failed'].includes(workspaceStore.contextSaveStatus[activeWorkspace.id] || '')" type="button" @click="workspaceStore.retryContextSave(activeWorkspace.id)">{{ t('settings.status.retrySave') }}</button>
-          </div>
-          <main class="app-main panel-mode">
-            <div
-              class="view-host"
-              data-testid="route-view"
-              :data-route-name="activeTab"
-            >
-              <router-view v-slot="{ Component, route }">
-                <keep-alive :max="12">
-                  <component :is="Component" v-if="Component && route.name !== 'chat'" :key="`${route.params.workspaceId || 'default'}:${String(route.name)}`" class="view-component" />
-                </keep-alive>
-              </router-view>
+    <div v-if="orchestrator.failedWorkspaceRoute.value" class="navigation-progress" role="alert">
+      {{ t(orchestrator.failedWorkspaceReason.value === 'session-not-found'
+        ? 'dialogs.workspace.sessionNotFound'
+        : orchestrator.failedWorkspaceReason.value === 'sessions' ? 'chat.feedback.loadSessionFailed' : 'dialogs.workspace.switchFailed') }}
+      <button type="button" @click="orchestrator.retryWorkspaceNavigation">{{ t('ui.retry') }}</button>
+      <router-link v-if="orchestrator.failedWorkspaceReason.value !== 'activation'" :to="`/w/${encodeURIComponent(activeWorkspace.id)}/chat`">
+        {{ t('navigation.chat.title') }}
+      </router-link>
+      <router-link v-else-if="!orchestrator.workspaceRouteReady.value && activeTab !== 'settings'" :to="`/w/${encodeURIComponent(activeWorkspace.id)}/settings`">
+        {{ t('navigation.settings.title') }}
+      </router-link>
+    </div>
+    <div v-else-if="pendingNavigation || !orchestrator.workspaceRouteReady.value" class="navigation-progress" role="status" aria-live="polite">{{ t('ui.loading') }}</div>
+    <AppSidebar :workspace-ready="orchestrator.workspaceRouteReady.value" />
+    <div class="shell-content">
+      <keep-alive :max="1">
+        <BrowserStageView
+          v-if="activeTab === 'chat' && orchestrator.workspaceRouteReady.value"
+          :key="activeWorkspace.id"
+          :current-wallpaper="currentWallpaper"
+        >
+          <template #status>
+            <div v-if="workspaceSaveError || workspaceSyncError" role="status" aria-live="polite" class="workspace-save-status">
+              <span>{{ workspaceSaveError || workspaceSyncError }}</span>
+              <button v-if="['conflict', 'failed'].includes(workspaceStore.contextSaveStatus[activeWorkspace.id] || '')" type="button" @click="workspaceStore.retryContextSave(activeWorkspace.id)">{{ t('settings.status.retrySave') }}</button>
             </div>
-          </main>
-        </div>
-      </section>
+          </template>
+        </BrowserStageView>
+      </keep-alive>
+
+      <div v-if="panelShellMounted" v-show="activeTab !== 'chat'" class="shell cherry-shell">
+        <section class="main" :class="{ 'wallpaper-on': wallpaperMode }">
+          <div class="wallpaper-layer" :style="{ backgroundImage: `url(${currentWallpaper})` }"></div>
+          <div class="wallpaper-blur" :style="{ backgroundImage: `url(${currentWallpaper})` }"></div>
+          <div class="wallpaper-mask"></div>
+          <div class="content-frame">
+            <AppTopbar
+              :companion-id="activeWorkspace.companion_profile_id || companionStore.activeCompanionId"
+              :companions="orchestrator.workspaceRouteReady.value ? companionOptions : []"
+              :title="activeModuleTitle"
+              :companion-state="companionRuntime.presentationState.value"
+              :companion-state-label="companionStateLabel"
+              :is-electron-panel="windowControlsCapability.available"
+              :notification-count="notifications.length"
+              @toggle-notifications="showNotifPanel = !showNotifPanel"
+              @minimize="minimize"
+              @maximize="maximize"
+              @close="close"
+              @change-companion="handleCompanionChange"
+            />
+
+            <div v-if="workspaceSaveError || workspaceSyncError" role="status" aria-live="polite" class="workspace-save-status">
+              <span>{{ workspaceSaveError || workspaceSyncError }}</span>
+              <button v-if="['conflict', 'failed'].includes(workspaceStore.contextSaveStatus[activeWorkspace.id] || '')" type="button" @click="workspaceStore.retryContextSave(activeWorkspace.id)">{{ t('settings.status.retrySave') }}</button>
+            </div>
+            <main class="app-main panel-mode">
+              <div
+                class="view-host"
+                data-testid="route-view"
+                :data-route-name="activeTab"
+              >
+                <router-view v-slot="{ Component, route }">
+                  <keep-alive :max="12">
+                    <component :is="Component" v-if="Component && route.name !== 'chat' && (orchestrator.workspaceRouteReady.value || canOpenRecoveryPanel)" :key="`${route.params.workspaceId || 'default'}:${String(route.name)}`" class="view-component" />
+                  </keep-alive>
+                </router-view>
+              </div>
+            </main>
+          </div>
+        </section>
+      </div>
     </div>
 
-    <GlobalDialogs />
+    <GlobalDialogs :workspace-ready="orchestrator.workspaceRouteReady.value" />
 
     <Teleport to="body">
       <div v-if="showShortcuts" class="shortcuts-overlay" @click="showShortcuts = false">
@@ -115,9 +116,10 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSettingsStore } from '@/state/settingsStore'
 import { useInputBindingsStore } from '@/state/inputBindingsStore'
 import { acceleratorMatchesKeyboardEvent, type KeyboardShortcutAction } from '@/../shared/input-bindings'
-import { setLocale, syncLocaleFromSettings, t } from '@/i18n'
+import { syncLocaleFromSettings, t } from '@/i18n'
 import { logger } from '@/logger'
-import { adminNavigationModules, isPanelKey, primaryNavigationModules, type NavigationModuleId } from '@/navigation/modules'
+import { describeFailure } from '@/shared/errors/describe-error'
+import { enabledNavigationModules, isPanelKey, type NavigationModuleId } from '@/navigation/modules'
 import AppSidebar from './AppSidebar.vue'
 import AppTopbar from './AppTopbar.vue'
 import BrowserStageView from './BrowserStageView.vue'
@@ -171,15 +173,21 @@ const panelShellMounted = ref(activeTab.value !== 'chat')
 watch(activeTab, (tab) => { if (tab !== 'chat') panelShellMounted.value = true })
 
 const activeWorkspace = computed(() => workspaceStore.activeWorkspace)
+// Keep global recovery controls reachable without mounting another workspace's panels.
+const canOpenRecoveryPanel = computed(() => Boolean(orchestrator.failedWorkspaceRoute.value)
+  && (activeTab.value === 'settings' || activeTab.value === 'infrastructure')
+  && String(route.params.workspaceId || 'default') === activeWorkspace.value.id)
 const workspaceSaveError = computed(() => {
   const status = workspaceStore.contextSaveStatus[activeWorkspace.value.id]
   if (status !== 'conflict' && status !== 'failed') return ''
   const labels = { conflict: t('shell.workspaceSave.conflict'), failed: t('shell.workspaceSave.failed') }
-  return [labels[status], workspaceStore.contextSaveError[activeWorkspace.value.id]].filter(Boolean).join(' · ')
+  return describeFailure(workspaceStore.contextSaveError[activeWorkspace.value.id], labels[status])
 })
+const workspaceSyncError = computed(() => workspaceStore.syncError
+  ? describeFailure(workspaceStore.syncError, t('dialogs.workspace.saveFailed'))
+  : '')
 const wallpaperMode = ref(true)
 const currentWallpaper = ref(yuizakiConfig.slides[0] || '')
-const localMenus = computed(() => [...primaryNavigationModules(), ...adminNavigationModules()])
 const activeVisionSettings = computed(() => workspaceStore.activeWorkspace.context.vision ?? {
   enabled: false,
   displayIndex: 0,
@@ -263,19 +271,6 @@ const applyTheme = () => {
   document.documentElement.style.colorScheme = theme
 }
 
-const resolvedTheme = computed(() => resolveTheme())
-
-const toggleTheme = async () => {
-  const nextTheme = resolveTheme() === 'dark' ? 'light' : 'dark'
-  settingsStore.state.system.theme = nextTheme
-  applyTheme()
-  try {
-    await settingsStore.saveSettings({ system: { ...settingsStore.state.system, theme: nextTheme } })
-  } catch {
-    ElMessage.warning(t('common.localOnly'))
-  }
-}
-
 const shortcuts = computed(() => [
   { key: '?', desc: t('shell.shortcuts.toggle') },
   { key: inputBindingsStore.state.settings.keyboard.interact || t('common.disabled'), desc: t('shell.shortcuts.dragMode') },
@@ -285,19 +280,8 @@ const shortcuts = computed(() => [
   { key: inputBindingsStore.pushToTalkLabel.value, desc: t('shell.shortcuts.voice') },
 ])
 
-const menus = computed(() => {
-  const orderMap = new Map((activeWorkspace.value.context?.menuOrder || []).map((id, index) => [id, index]))
-  return [...localMenus.value]
-    .filter((module) => module.enabled !== false)
-    .sort((left, right) => {
-      const leftOrder = orderMap.get(left.id) ?? Number.MAX_SAFE_INTEGER
-      const rightOrder = orderMap.get(right.id) ?? Number.MAX_SAFE_INTEGER
-      return leftOrder - rightOrder || (left.order ?? 0) - (right.order ?? 0)
-    })
-})
-
 const activeModuleTitle = computed(() => {
-  const module = localMenus.value.find((item) => item.id === activeTab.value)
+  const module = enabledNavigationModules().find((item) => item.id === activeTab.value)
   return module?.title || yuizakiConfig.heroTitle
 })
 const companionStateLabel = computed(() => t(`companion.home.state.${companionRuntime.presentationState.value}`))
@@ -407,15 +391,6 @@ const close = () => callWindowAction('close')
 const handleDocumentVisibilityChange = (): void => {
   syncBrowserPetLayer(activeTab.value)
 }
-const handleLocaleChange = async (locale: string) => {
-  try {
-    await setLocale(locale)
-    ElMessage.success(t('language.changed'))
-  } catch {
-    ElMessage.warning(t('common.localOnly'))
-  }
-}
-
 const handlePermissionRequest = (data: unknown) => {
   if (!isPermissionRequestPayload(data)) return
   void publishCompanionRuntimeEvent({ source: 'permission', permission: 'waiting', requestId: data.request_id })
@@ -494,10 +469,6 @@ onMounted(() => {
   systemStore.setVisualPerceptionEnabled(activeVisionSettings.value.enabled)
 
   companionRuntime.startCompanionRuntime(() => systemStore.controlRunning && systemStore.pythonRunning)
-  const restoredTab = activeWorkspace.value.context.activeTab
-  if (activeTab.value === 'chat' && restoredTab && isPanelKey(restoredTab) && restoredTab !== 'chat') {
-    void router.replace(`/w/${encodeURIComponent(activeWorkspace.value.id)}/${restoredTab}`)
-  }
 })
 
 onUnmounted(() => {
@@ -515,7 +486,8 @@ watch(() => settingsStore.state.system.language, (language) => syncLocaleFromSet
 watch([isElectronPanel, activeTab], ([electronPanel, tab]) => {
   if (!electronPanel) syncBrowserPetLayer(tab)
 }, { immediate: true })
-watch(activeTab, (tab) => {
+watch([activeTab, orchestrator.workspaceRouteReady], ([tab, ready]) => {
+  if (!ready) return
   const context = activeWorkspace.value.context
   const recentTabs = [tab, ...(context.recentTabs ?? []).filter((item) => item !== tab)].slice(0, 8)
   workspaceStore.updateWorkspaceContext(activeWorkspace.value.id, { activeTab: tab, recentTabs })
@@ -543,11 +515,18 @@ watch(
 <style scoped>
 .yuizaki-bg {
   position: relative;
+  display: flex;
   width: 100%;
   height: 100%;
   overflow: hidden;
   background: var(--yui-app-bg);
   color: var(--yui-text);
+}
+
+.shell-content {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
 }
 
 .shell {
@@ -669,6 +648,13 @@ watch(
   color: var(--yui-text);
   box-shadow: var(--yui-panel-shadow);
   pointer-events: none;
+}
+
+.navigation-progress[role='alert'] {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .view-host {

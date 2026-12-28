@@ -368,9 +368,11 @@ class ActivityFrameService:
 
     def feedback(self, workspace_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
         allowed = {"feedbackId", "jobId", "requestId", "sourceKind", "kind"}
-        unknown = set(payload) - allowed
-        if unknown or set(payload) != allowed:
-            raise ValueError("feedback requires only feedbackId, jobId, requestId, sourceKind, and kind")
+        if not allowed <= set(payload) <= allowed | {"latestDelivered"}:
+            raise ValueError("feedback requires feedbackId, jobId, requestId, sourceKind, and kind")
+        latest_delivered = payload.get("latestDelivered", False)
+        if not isinstance(latest_delivered, bool):
+            raise ValueError("latestDelivered must be a boolean")
         if payload["sourceKind"] != SOURCE_KIND:
             raise ValueError("unknown proactive sourceKind")
         created, source_kind, cancelled = self.store.record_feedback(
@@ -380,6 +382,7 @@ class ActivityFrameService:
             request_id=str(payload["requestId"]),
             source_kind=str(payload["sourceKind"]),
             kind=str(payload["kind"]),
+            latest_delivered=latest_delivered,
         )
         if payload["kind"] == "never_source":
             self._cancel_source_pending(
@@ -402,6 +405,12 @@ class ActivityFrameService:
             "recordedAt": recorded_at,
             "behavioral": payload["kind"] in BEHAVIOR_FEEDBACK_KINDS,
             "cancelledPending": len(cancelled),
+        }
+
+    def feedback_opportunity(self, workspace_id: str) -> dict[str, Any]:
+        return {
+            "workspaceId": workspace_id,
+            "opportunity": self.store.latest_delivered_opportunity(workspace_id),
         }
 
     def feedback_summary(self, workspace_id: str) -> dict[str, Any]:

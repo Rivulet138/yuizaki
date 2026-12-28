@@ -60,6 +60,7 @@ vi.mock("element-plus/es/components/select/style/css", () => ({}));
 vi.mock("element-plus/es/components/input-number/style/css", () => ({}));
 vi.mock("element-plus/es/components/tag/style/css", () => ({}));
 import ToolStreamPanel from "./ToolStreamPanel.vue";
+import ToolStreamRecovery from "./ToolStreamRecovery.vue";
 
 afterEach(() => {
   controls.length = 0;
@@ -172,12 +173,15 @@ function makePanel(overrides: Record<string, unknown> = {}) {
   panel.streamEventId = (event: { eventId?: string }) => event.eventId ?? "";
   return reactive(Object.assign(panel, overrides));
 }
-async function render(panel: ReturnType<typeof makePanel>) {
+async function render(panel: ReturnType<typeof makePanel>, auditError?: string) {
   controls.length = 0;
   return renderToString(
     createSSRApp(
       defineComponent({
-        render: () => h(ToolStreamPanel, { panel: panel as never }),
+        render: () => [
+          h(ToolStreamRecovery, { panel: panel as never, auditError, onRetryAudit: panel.loadStreamActions }),
+          h(ToolStreamPanel, { panel: panel as never }),
+        ],
       }),
     ),
   );
@@ -360,11 +364,14 @@ describe("ToolStreamPanel behavior", () => {
         },
       ],
     });
-    const html = await render(panel);
+    const html = await render(panel, "audit unavailable");
     expect(html).toContain("tools.recovery.unknown");
+    expect(html).toContain("audit unavailable");
+    expect(html).not.toContain("tools.recovery.queryOriginal");
     expect(html).toContain("generation failed");
     for (const [label, method] of [
-      ["tools.recovery.queryOriginal", "reconcileStreamExecution"],
+      ["tools.recovery.queryAuthority", "reconcileStreamExecution"],
+      ["tools.recovery.retryAudit", "loadStreamActions"],
       ["tools.stream.disconnectIrc", "disconnectTwitch"],
       ["tools.stream.markReconfigured", "reconfigureTwitch"],
       ["tools.stream.regenerate", "retryStreamDraft"],

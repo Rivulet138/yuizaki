@@ -5,41 +5,39 @@
   min-width: 0;
 }
 
-.settings-workspace {
+.settings-section-nav {
   display: grid;
-  grid-template-columns: 144px minmax(0, 1fr);
-  align-items: start;
-  gap: 14px;
-  min-width: 0;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 
-.settings-section-nav {
-  position: sticky;
-  top: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
+.settings-system-controls {
+  display: grid;
+  gap: 12px;
   min-width: 0;
-  padding: 8px 10px 8px 0;
-  border-right: 1px solid var(--yui-border);
 }
 
 .settings-section-group {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.settings-section-group-label {
-  padding: 0 9px 4px;
-  color: var(--yui-muted);
-  font-size: 11px;
-  font-weight: 700;
+.settings-advanced {
+  display: grid;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--yui-border);
+  border-radius: var(--yui-radius-card);
+  background: var(--yui-surface-muted);
+}
+
+.settings-advanced-toggle {
+  margin-inline-start: auto;
 }
 
 .settings-section-button {
-  width: 100%;
-  min-height: 34px;
+  min-height: 44px;
   padding: 0 9px;
   border: 1px solid transparent;
   border-radius: 7px;
@@ -60,10 +58,28 @@
   outline: none;
 }
 
-.settings-section-button.active {
+.settings-section-button.active,
+.settings-advanced-toggle[aria-expanded="true"] {
   border-color: color-mix(in srgb, var(--yui-accent) 34%, var(--yui-border));
   color: var(--yui-accent-strong, var(--yui-accent));
   background: var(--yui-accent-soft);
+}
+
+.settings-content-tabs :deep(.settings-disclosure) {
+  margin-block-start: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--yui-border);
+  border-radius: 8px;
+}
+
+.settings-content-tabs :deep(.settings-disclosure > summary) {
+  color: var(--yui-text);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.settings-content-tabs :deep(.settings-disclosure[open] > summary) {
+  margin-block-end: 12px;
 }
 
 .settings-content-tabs {
@@ -76,38 +92,6 @@
 
 .settings-content-tabs :deep(.el-tabs__content) {
   padding: 0;
-}
-
-.runtime-guide-section {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 18px;
-  border: 1px solid var(--yui-border);
-  border-radius: var(--yui-radius-card);
-  background: var(--yui-surface-raised, #fff);
-}
-
-.runtime-guide-section h2 {
-  margin: 0;
-  color: var(--yui-text);
-  font-size: 16px;
-}
-
-.runtime-guide-section p {
-  max-width: 65ch;
-  margin: 6px 0 0;
-  color: var(--yui-muted);
-  font-size: 13px;
-  line-height: 1.5;
-}
-
-@media (max-width: 680px) {
-  .runtime-guide-section {
-    align-items: stretch;
-    flex-direction: column;
-  }
 }
 
 .card-header,
@@ -301,11 +285,6 @@
   color: var(--yui-muted);
 }
 
-.profile-reset-button {
-  width: 100%;
-  justify-content: center;
-}
-
 .llm-main-form,
 .voice-main-form {
   min-width: 0;
@@ -349,10 +328,6 @@
 
 .field-hint.error {
   color: #dc2626;
-}
-
-.settings-admin-card {
-  margin-top: 16px;
 }
 
 .settings-json,
@@ -450,34 +425,6 @@
 }
 
 @media (max-width: 960px) {
-  .settings-workspace {
-    grid-template-columns: 1fr;
-  }
-
-  .settings-section-nav {
-    position: static;
-    flex-direction: row;
-    gap: 6px;
-    overflow-x: auto;
-    padding: 0 0 8px;
-    border-right: 0;
-    border-bottom: 1px solid var(--yui-border);
-  }
-
-  .settings-section-group {
-    flex-direction: row;
-    flex: 0 0 auto;
-  }
-
-  .settings-section-group-label {
-    display: none;
-  }
-
-  .settings-section-button {
-    width: auto;
-    min-width: max-content;
-  }
-
   .form-grid,
   .form-grid.three,
   .llm-workspace,

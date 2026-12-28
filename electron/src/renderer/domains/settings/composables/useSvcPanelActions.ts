@@ -21,11 +21,9 @@ export interface SvcConversionContext {
 
 export interface SvcPanelActionState {
   selectedFile: Ref<File | null>
-  svcCheckState: Ref<'idle' | 'checking' | 'ready' | 'error'>
   isConverting: Ref<boolean>
   resultAudioUrl: Ref<string>
   conversionError: Ref<string>
-  svcCheckError: Ref<string>
   conversionContext: Ref<SvcConversionContext | null>
 }
 
@@ -37,7 +35,6 @@ export interface SvcPanelActionNotifier {
 
 export interface SvcPanelActionServices {
   loadSettings: typeof settingsClient.load
-  testSvc: typeof settingsClient.testSvc
   requestJson: typeof requestJson
   apiOrigin: string
   resolveBackendUrl: typeof resolveBackendUrl
@@ -49,10 +46,8 @@ export interface SvcPanelActionServices {
 interface SvcPanelActionDependencies {
   state: SvcPanelActionState
   getConfig: () => SettingsResponse['svc']
-  getActiveConfig: () => SettingsResponse['svc']
   getReadinessMessage: () => string
-  beforeAction?: () => boolean | Promise<boolean>
-  applySettings: (settings: SettingsResponse) => void
+  beforeAction: () => boolean | Promise<boolean>
   isUnmounted: () => boolean
   services?: Partial<SvcPanelActionServices>
 }
@@ -70,15 +65,12 @@ const conversionRequestTimeoutMs = (configuredSeconds: number | undefined): numb
 export function useSvcPanelActions({
   state,
   getConfig,
-  getActiveConfig,
   getReadinessMessage,
   beforeAction,
-  applySettings,
   isUnmounted,
   services,
 }: SvcPanelActionDependencies) {
   const loadSettingsRequest = services?.loadSettings ?? settingsClient.load
-  const testSvcRequest = services?.testSvc ?? settingsClient.testSvc
   const sendRequest = services?.requestJson ?? requestJson
   const apiOrigin = services?.apiOrigin ?? API_ORIGIN
   const resolveAudioUrl = services?.resolveBackendUrl ?? resolveBackendUrl
@@ -94,58 +86,6 @@ export function useSvcPanelActions({
     if (audioUrl.startsWith('http://') || audioUrl.startsWith('https://')) return audioUrl
     return resolveAudioUrl(audioUrl)
   }
-  let serviceCheckSequence = 0
-  let settingsLoadSequence = 0
-
-  const runBeforeAction = async () => {
-    if (!beforeAction) return true
-    try {
-      return await beforeAction()
-    } catch (error) {
-      state.conversionError.value = formatFailure(error, translate('svcPanel.saveFailed'))
-      return false
-    }
-  }
-
-  const loadSettings = async () => {
-    const requestId = ++settingsLoadSequence
-    try {
-      const settings = await loadSettingsRequest()
-      if (isUnmounted() || requestId !== settingsLoadSequence) return
-      applySettings(settings)
-    } catch (error) {
-      if (isUnmounted() || requestId !== settingsLoadSequence) return
-      notify.error(formatFailure(error, translate('svcPanel.loadFailed')))
-    }
-  }
-
-  const testService = async () => {
-    const svcSettings = { ...getConfig() }
-    if (svcSettings.provider === 'disabled' || !svcSettings.base_url.trim()) {
-      state.svcCheckError.value = getReadinessMessage() || translate('svcPanel.configureEndpointFirst')
-      return
-    }
-    const requestId = ++serviceCheckSequence
-    state.svcCheckState.value = 'checking'
-    state.svcCheckError.value = ''
-    try {
-      if (!(await runBeforeAction())) throw new Error(state.conversionError.value || translate('svcPanel.saveFailed'))
-      const saved = await loadSettingsRequest()
-      if (isUnmounted() || requestId !== serviceCheckSequence) return
-      if (!sameConfig(svcSettings, saved.svc)) throw new Error(translate('svcPanel.saveFailed'))
-      const result = await testSvcRequest()
-      if (isUnmounted() || requestId !== serviceCheckSequence || !sameConfig(svcSettings, getActiveConfig())) return
-      const ready = result.ok === true && result.ready === true && result.reachable === true
-      state.svcCheckState.value = ready ? 'ready' : 'error'
-      if (ready) notify.success(result.message || translate('svcPanel.serviceReachable'))
-      else state.svcCheckError.value = result.message || translate('svcPanel.serviceUnavailable')
-    } catch (error) {
-      if (isUnmounted() || requestId !== serviceCheckSequence) return
-      state.svcCheckState.value = 'error'
-      state.svcCheckError.value = formatFailure(error, translate('svcPanel.serviceUnavailable'))
-    }
-  }
-
   const startConversion = async () => {
     if (state.isConverting.value) return
     const file = state.selectedFile.value
@@ -154,8 +94,9 @@ export function useSvcPanelActions({
       return
     }
     const svcSettings = { ...getConfig() }
-    if (svcSettings.provider === 'disabled' || !svcSettings.base_url.trim()) {
-      notify.warning(getReadinessMessage() || translate('svcPanel.waitingService'))
+    const readinessMessage = getReadinessMessage()
+    if (readinessMessage) {
+      notify.warning(readinessMessage)
       return
     }
     state.isConverting.value = true
@@ -169,10 +110,11 @@ export function useSvcPanelActions({
     }
     state.conversionContext.value = context
     try {
-      if (!(await runBeforeAction())) throw new Error(state.conversionError.value || translate('svcPanel.saveFailed'))
+      if (!(await beforeAction())) throw new Error(translate('svcPanel.saveFailed'))
+      if (isUnmounted()) return
       const saved = await loadSettingsRequest()
       if (isUnmounted()) return
-      if (!sameConfig(svcSettings, saved.svc) || !sameConfig(svcSettings, getActiveConfig())) {
+      if (!sameConfig(svcSettings, saved.svc) || !sameConfig(svcSettings, getConfig())) {
         throw new Error(translate('svcPanel.saveFailed'))
       }
       const formData = new FormData()
@@ -201,21 +143,5 @@ export function useSvcPanelActions({
     }
   }
 
-  const invalidateServiceCheck = () => {
-    serviceCheckSequence += 1
-    state.svcCheckState.value = 'idle'
-  }
-
-  const invalidate = () => {
-    settingsLoadSequence += 1
-    invalidateServiceCheck()
-  }
-
-  return {
-    loadSettings,
-    testService,
-    startConversion,
-    invalidate,
-    invalidateServiceCheck,
-  }
+  return { startConversion }
 }

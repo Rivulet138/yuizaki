@@ -12,7 +12,7 @@
       <el-table-column prop="startedAt" :label="t('pluginPanel.columnStartedAt')" min-width="160" />
       <el-table-column prop="status" :label="t('pluginPanel.columnStatus')" min-width="210">
         <template #default="scope">
-          <el-tag size="small" type="info">{{ cancellationStates[scope.row.invocationId] && scope.row.status !== 'cancelled' ? ('Cancellation accepted; awaiting final state') : executionStatusLabel(scope.row.status) }}</el-tag>
+          <el-tag size="small" type="info">{{ cancellationStates[scope.row.invocationId] && scope.row.status === 'running' ? t('pluginPanel.cancelAwaiting') : executionStatusLabel(scope.row.status) }}</el-tag>
         </template>
       </el-table-column>
       <el-table-column :label="t('pluginPanel.columnActions')" width="100">
@@ -60,6 +60,6 @@ const executionStatusLabel = (status: PluginExecutionStatus) => {
     cancelled: t('pluginPanel.executionCancelled'),
     timed_out: t('pluginPanel.executionTimedOut'),
   }
-  return labels[status]
+  return Object.hasOwn(labels, status) ? labels[status] : t('pluginPanel.statusUnknown')
 }
 </script>

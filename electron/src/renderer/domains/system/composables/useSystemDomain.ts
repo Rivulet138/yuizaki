@@ -135,17 +135,13 @@ export function useSystemDomain() {
 
   const revokePermission = async (toolName: string) => {
     const result = await revokePermissionRequest.execute(() => systemClient.revokePermission(toolName))
-    if (result && revokePermissionRequest.isCurrent(result)) {
-      permissions.value = { remembered: result.remembered, audit: result.audit }
-    }
+    if (result && revokePermissionRequest.isCurrent(result)) await loadPermissions()
     return result
   }
 
   const clearPermissions = async () => {
     const result = await clearPermissionsRequest.execute(() => systemClient.clearPermissions())
-    if (result && clearPermissionsRequest.isCurrent(result)) {
-      permissions.value = { remembered: result.remembered, audit: result.audit }
-    }
+    if (result && clearPermissionsRequest.isCurrent(result)) await loadPermissions()
     return result
   }
 

@@ -3,7 +3,9 @@ import { definePanelMessages } from './definePanelMessages'
 export const memoryAdvancedToolsMessages = definePanelMessages({
   'zh-CN': {
     'memoryView.searchStatusTitle': '搜索状态',
-    'memoryView.indexCount': '已建立索引',
+    'memoryView.rebuildFailed': '搜索索引重建失败，请查看技术详情。',
+    'memoryView.rebuildMonitorFailed': '无法继续跟踪索引重建，请查看技术详情。',
+    'memoryView.technicalDetails': '技术详情',
     'memoryView.rebuildIndexRecoverable': '重新建立搜索索引',
     'memoryView.rebuildIndex': '重建搜索索引',
     'memoryView.cancelRebuild': '取消重建',
@@ -81,7 +83,9 @@ export const memoryAdvancedToolsMessages = definePanelMessages({
   },
   'en-US': {
     'memoryView.searchStatusTitle': 'Search status',
-    'memoryView.indexCount': 'Indexed',
+    'memoryView.rebuildFailed': 'The search index could not be rebuilt. Check the technical details.',
+    'memoryView.rebuildMonitorFailed': 'Index rebuild progress could not be tracked. Check the technical details.',
+    'memoryView.technicalDetails': 'Technical details',
     'memoryView.rebuildIndexRecoverable': 'Rebuild the search index again',
     'memoryView.rebuildIndex': 'Rebuild search index',
     'memoryView.cancelRebuild': 'Cancel rebuild',
@@ -159,7 +163,9 @@ export const memoryAdvancedToolsMessages = definePanelMessages({
   },
   'ja-JP': {
     'memoryView.searchStatusTitle': '検索状態',
-    'memoryView.indexCount': 'インデックス済み',
+    'memoryView.rebuildFailed': '検索インデックスを再構築できませんでした。技術情報を確認してください。',
+    'memoryView.rebuildMonitorFailed': 'インデックス再構築の進行状況を追跡できませんでした。技術情報を確認してください。',
+    'memoryView.technicalDetails': '技術情報',
     'memoryView.rebuildIndexRecoverable': '検索インデックスを再構築',
     'memoryView.rebuildIndex': '検索インデックスを再構築',
     'memoryView.cancelRebuild': '再構築を中止',

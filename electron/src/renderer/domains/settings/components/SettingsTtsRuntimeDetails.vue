@@ -11,12 +11,16 @@
         <strong>{{ item.value }}</strong>
         <small v-if="item.detail">{{ item.detail }}</small>
       </div>
+      <div v-if="runtimeError" class="tts-runtime-error">
+        <span>{{ t('settingsPanel.ttsRuntimeError') }}</span>
+        <pre>{{ runtimeError }}</pre>
+      </div>
     </div>
   </details>
   <el-alert
     v-if="runtimeError"
     class="tts-runtime-alert"
-    :title="runtimeError || ''"
+    :title="t('settings.tts.status.error')"
     type="error"
     show-icon
     :closable="false"
@@ -85,6 +89,25 @@ defineProps<{
   line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tts-runtime-error {
+  display: grid;
+  grid-column: 1 / -1;
+  gap: 4px;
+  min-width: 0;
+  color: var(--yui-muted);
+  font-size: 11px;
+}
+
+.tts-runtime-error pre {
+  max-height: 180px;
+  margin: 0;
+  overflow: auto;
+  color: var(--yui-text);
+  font: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .tts-runtime-alert {

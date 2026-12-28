@@ -14,7 +14,7 @@ const frame = (workspaceId = 'A'): ActivityFrameSummary => ({
 })
 const opportunity: ProactiveOpportunityIdentity = {
   jobId: 'job', requestId: 'request', frameId: 'frame', sourceKind: 'completed_turn_followup',
-  sourceId: 'source', triggerReason: 'completed_turn_followup', expiresAt: 100,
+  sourceId: 'source', triggerReason: 'completed_turn_followup', expiresAt: Date.now() / 1_000 + 3600,
 }
 const summary = (workspaceId = 'A'): ProactiveFeedbackSummary => ({
   schemaVersion: 'yuizaki.proactive-feedback-summary.v1', workspaceId, sourceKind: null,
@@ -39,9 +39,16 @@ describe('workspace proactive requests', () => {
     await controls.updateSettings({ dnd: true }); expect(api.updateSettings).toHaveBeenCalledWith({ dnd: true }, 2, 'A')
     await controls.deleteFrame('frame'); expect(api.deleteFrame).toHaveBeenCalledWith('frame', 'A')
     await controls.rebuildFrames(); expect(api.rebuildFrames).toHaveBeenCalledWith(1000, 'A')
-    await controls.submitFeedback(opportunity, 'useful')
-    expect(api.feedback).toHaveBeenCalledWith(expect.objectContaining({ feedback: 'useful' }), 'A')
-    expect(api.feedbackSummary).toHaveBeenCalledWith('A')
+    await controls.submitFeedback(opportunity, 'useful', 'A')
+    expect(api.feedback).toHaveBeenCalledWith(expect.objectContaining({ feedback: 'useful', latestDelivered: true }), 'A')
+    expect(api.feedbackSummary).not.toHaveBeenCalled()
+  })
+  it('rejects feedback for a previous workspace or expired opportunity before sending', async () => {
+    const { api, controls, switchTo } = setup()
+    switchTo('B')
+    expect(await controls.submitFeedback(opportunity, 'useful', 'A')).toBe(false)
+    expect(await controls.submitFeedback({ ...opportunity, expiresAt: 100 }, 'useful', 'B')).toBe(false)
+    expect(api.feedback).not.toHaveBeenCalled()
   })
   it('preserves pending save when background authorization loads', async () => {
     const { api, controls } = setup(); await controls.load()
@@ -82,26 +89,32 @@ describe('workspace proactive requests', () => {
     first.resolve(settings()); expect(await a).toBe(false); expect(controls.loading.value).toBe(true)
     second.resolve(settings()); expect(await b).toBe(true); expect(controls.loading.value).toBe(false)
   })
-  it('commits main data without waiting for optional summary', async () => {
+  it('loads authorization data without requesting or waiting for feedback statistics', async () => {
     const { api, controls } = setup(); const pending = Promise.withResolvers<ProactiveFeedbackSummary>()
     api.feedbackSummary.mockReturnValueOnce(pending.promise)
     expect(await controls.load()).toBe(true); expect(controls.loading.value).toBe(false)
     expect(controls.loaded.value).toBe(true); expect(controls.frames.value).toHaveLength(1)
+    expect(api.feedbackSummary).not.toHaveBeenCalled()
+    const read = controls.loadFeedbackSummary()
+    expect(api.feedbackSummary).toHaveBeenCalledWith('A')
+    expect(await controls.load()).toBe(true)
+    expect(api.feedbackSummary).toHaveBeenCalledTimes(1)
     expect(controls.feedbackSummary.value).toBeNull()
-    pending.resolve(summary()); await Promise.resolve(); await Promise.resolve()
+    pending.resolve(summary()); await read
     expect(controls.feedbackSummary.value?.workspaceId).toBe('A')
   })
   it('ignores previous workspace summary', async () => {
     const { api, controls, switchTo } = setup(); const pending = Promise.withResolvers<ProactiveFeedbackSummary>()
     api.feedbackSummary.mockReturnValueOnce(pending.promise)
-    await controls.load(); switchTo('B'); await controls.load()
-    pending.resolve(summary('A')); await Promise.resolve(); await Promise.resolve()
+    const read = controls.loadFeedbackSummary()
+    switchTo('B'); await controls.loadFeedbackSummary()
+    pending.resolve(summary('A')); await read
     expect(controls.feedbackSummary.value?.workspaceId).toBe('B')
   })
   it('does not apply old never_source feedback to the new workspace', async () => {
     const { api, controls, switchTo } = setup(); await controls.load()
     const pending = Promise.withResolvers<{ ok: boolean }>(); api.feedback.mockReturnValueOnce(pending.promise)
-    const task = controls.submitFeedback(opportunity, 'never_source')
+    const task = controls.submitFeedback(opportunity, 'never_source', 'A')
     switchTo('B'); await controls.load(); pending.resolve({ ok: true })
     expect(await task).toBe(false); expect(controls.settings.value.sourceEnabled.completed_turn_followup).toBe(true)
     expect(controls.acknowledgedFeedback.value.size).toBe(0)
@@ -132,7 +145,7 @@ describe('workspace proactive requests', () => {
     expect(controls.settings.value.workspaceId).toBe('B')
   })
   it('clears private snapshots on invalidation and rejects mismatched settings', async () => {
-    const { api, controls } = setup(); await controls.load(); controls.invalidate()
+    const { api, controls } = setup(); await controls.load(); await controls.loadFeedbackSummary(); controls.invalidate()
     expect(controls.frames.value).toEqual([]); expect(controls.feedbackSummary.value).toBeNull()
     api.settings.mockResolvedValueOnce(settings('B')); expect(await controls.load()).toBe(false)
     expect(controls.loaded.value).toBe(false)
@@ -157,12 +170,12 @@ describe('workspace proactive requests', () => {
     const pending = Promise.withResolvers<ReturnType<typeof settings>>()
     api.updateSettings.mockReturnValueOnce(pending.promise)
     const save = controls.updateSettings({ dnd: true })
-    expect(await controls.submitFeedback(opportunity, 'never_source')).toBe(false)
+    expect(await controls.submitFeedback(opportunity, 'never_source', 'A')).toBe(false)
     expect(api.feedback).not.toHaveBeenCalled()
     pending.resolve({ ...settings('A', 3), dnd: true }); await save
     const feedback = Promise.withResolvers<{ ok: boolean }>()
     api.feedback.mockReturnValueOnce(feedback.promise)
-    const submitted = controls.submitFeedback(opportunity, 'never_source')
+    const submitted = controls.submitFeedback(opportunity, 'never_source', 'A')
     expect(await controls.updateSettings({ dailyBudget: 3 })).toBe(false)
     api.settings.mockResolvedValueOnce({ ...settings('A', 4), sourceEnabled: { completed_turn_followup: false } })
     feedback.resolve({ ok: true }); expect(await submitted).toBe(true)
@@ -176,7 +189,7 @@ describe('workspace proactive requests', () => {
     api.settings.mockReturnValueOnce(snapshot.promise)
     const refresh = controls.load()
     api.feedback.mockReturnValueOnce(feedback.promise)
-    const submitted = controls.submitFeedback(opportunity, 'never_source')
+    const submitted = controls.submitFeedback(opportunity, 'never_source', 'A')
     snapshot.resolve(settings())
     expect(await refresh).toBe(false)
     expect(controls.policyClosed.value).toBe(true)

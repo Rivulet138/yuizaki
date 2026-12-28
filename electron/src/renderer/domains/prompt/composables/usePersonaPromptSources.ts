@@ -2,7 +2,6 @@ import { ElMessage } from "element-plus";
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from "vue";
 import { useCompanionRuntimeBridge } from "@/app/composables/useCompanionRuntimeBridge";
 import { t } from "@/i18n";
-import { describeFailure } from "@/shared/errors/describe-error";
 import { useCompanionStore } from "@/stores/companionStore";
 import type { useWorkspaceStore } from "@/stores/workspaceStore";
 
@@ -13,8 +12,7 @@ interface PromptDraft {
 
 interface RuntimeApplication {
   prompt: string;
-  status: "pending" | "applied" | "failed";
-  error?: string;
+  status: "pending" | "selectionChanged" | "applied" | "failed";
 }
 
 export function usePersonaPromptSources(
@@ -182,26 +180,19 @@ export function usePersonaPromptSources(
         workspaceId !== activeWorkspace.value.id ||
         application.prompt !== (activeCompanion.value.persona_prompt || "")
       ) {
-        application.status = "pending";
-        application.error = t("promptPanel.persona.selectionChanged");
+        application.status = "selectionChanged";
         return;
       }
       application.status = "applied";
-      application.error = undefined;
       ElMessage.success(t("promptPanel.persona.personaApplied"));
     } catch (error) {
+      console.warn("[PromptPanel] Saved persona could not be applied:", error);
       application.status = "failed";
-      application.error = describeFailure(
-        error,
-        t("promptPanel.persona.runtimeFailed"),
-      );
       if (
         companion.id === activeCompanion.value?.id &&
         workspaceId === activeWorkspace.value.id
       )
-        ElMessage.warning(
-          t("promptPanel.persona.personaSavedPrefix") + application.error,
-        );
+        ElMessage.warning(t("promptPanel.persona.runtimeFailed"));
     } finally {
       runtimePending[key] = false;
     }

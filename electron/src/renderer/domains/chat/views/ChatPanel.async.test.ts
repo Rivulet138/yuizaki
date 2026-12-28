@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
 import { createRenderer, h, nextTick, reactive, ref, ssrContextKey, type Ref } from 'vue'
 import type { ChatAttachment, ChatMessage } from '../../../../shared/types'
 import ChatPanel from './ChatPanel.vue'
@@ -61,6 +62,7 @@ interface PanelState {
   isHoldActive: Ref<boolean>
   beginHoldToTalk: () => Promise<void>
   endHoldToTalk: () => void
+  voiceInputTool: Ref<{ active?: boolean; disabled?: boolean; run: () => void }>
   messagesContainer: Ref<HTMLElement | null>
   showScrollBtn: Ref<boolean>
   checkScrollPosition: () => void
@@ -135,7 +137,7 @@ describe('chat panel asynchronous composer ownership', () => {
       sessions: [{ id: 'a', workspace_id: 'workspace' }, { id: 'b', workspace_id: 'workspace' }],
       setActiveSession: (id: string) => { session.activeSessionId = id },
     })
-    mocks.domain = { chatState, inputText: ref(''), startMic: vi.fn(async () => undefined), stopMic: vi.fn(), isRecording: ref(false), socketDomain: { isConnected: ref(true) } }
+    mocks.domain = { chatState, inputText: ref(''), startMic: vi.fn(async () => undefined), stopMic: vi.fn(), toggleMic: vi.fn(), isRecording: ref(false), socketDomain: { isConnected: ref(true) } }
     mocks.store = {
       chatOptions: reactive({ translation_target: 'en', max_tokens: 256 }), setPromptProfile: vi.fn(), setChatOptions: vi.fn(),
       translateText: mocks.translate, sendChat: mocks.send,
@@ -157,6 +159,14 @@ describe('chat panel asynchronous composer ownership', () => {
     vi.clearAllTimers()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+  it('offers recording directly without opening the voice controls', () => {
+    expect(state.voiceInputTool.value).toMatchObject({ active: false, disabled: false })
+    state.voiceInputTool.value.run()
+    expect(mocks.domain.toggleMic).toHaveBeenCalledOnce()
+    ;(mocks.domain.isRecording as Ref<boolean>).value = true
+    ;(mocks.domain.socketDomain as { isConnected: Ref<boolean> }).isConnected.value = false
+    expect(state.voiceInputTool.value).toMatchObject({ active: true, disabled: false })
   })
   it.each(['currentText', 'asrPartialText', 'messages'] as const)('preserves history reading position during %s updates', async (field) => {
     const container = { scrollTop: 100, scrollHeight: 1000, clientHeight: 200 } as HTMLElement
@@ -332,17 +342,18 @@ describe('chat panel asynchronous composer ownership', () => {
     expect(mocks.replace).toHaveBeenCalledTimes(1)
   })
 
-  it('syncs a selected session workspace before routing and loading history', async () => {
+  it('leaves cross-workspace activation and history to the route owner', async () => {
     mocks.session.sessions[1] = { id: 'b', workspace_id: 'other' }
     const syncWorkspace = vi.fn(async (id: string) => { mocks.workspace.activeWorkspaceId = id })
     const reloadSessions = vi.fn(async () => undefined)
     mocks.workspace.setActiveWorkspaceSynced = syncWorkspace
     mocks.session.loadSessions = reloadSessions
     await state.handleSelectSession('b')
-    expect(syncWorkspace).toHaveBeenCalledExactlyOnceWith('other')
-    expect(reloadSessions).toHaveBeenCalledOnce()
+    expect(syncWorkspace).not.toHaveBeenCalled()
+    expect(reloadSessions).not.toHaveBeenCalled()
+    expect(session.activeSessionId).toBe('a')
     expect(mocks.replace).toHaveBeenCalledExactlyOnceWith('/w/other/chat/b')
-    expect(mocks.store.loadHistory).toHaveBeenCalledExactlyOnceWith('b', 'other')
+    expect(mocks.store.loadHistory).not.toHaveBeenCalled()
   })
 
   it('discards history loading when a session selection loses ownership during routing', async () => {
@@ -500,6 +511,18 @@ describe('chat panel asynchronous composer ownership', () => {
     expect(state.expandedComposerVisible.value).toBe(false)
     expect(state.expandedComposerText.value).toBe('')
     await nextTick()
+  })
+
+  it('routes the expanded editor through More and keeps interruption on the active controls', () => {
+    const menu = readFileSync(new URL('../components/ChatActionsMenu.vue', import.meta.url), 'utf8')
+    const panel = readFileSync(new URL('./ChatPanel.vue', import.meta.url), 'utf8')
+    expect(menu).toContain('command="open-expanded-composer"')
+    expect(menu).toMatch(/case 'open-expanded-composer':\s+emit\('open-expanded-composer'\)/)
+    expect(menu).not.toContain('command="interrupt"')
+    expect(panel).toContain('@open-expanded-composer="openExpandedComposer"')
+    expect(panel).toMatch(/<button v-if="chatState\.isGenerating"[^>]*@click="handleInterrupt"/)
+    expect(panel).toMatch(/<ChatPlaybackBar[^>]*@interrupt="handleInterrupt"/)
+    expect(panel).toMatch(/<ChatVoiceStatus[^>]*@interrupt="handleInterrupt"/)
   })
 
   it('persists custom phrases and applies a filtered slash entry without its trigger', async () => {

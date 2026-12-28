@@ -84,7 +84,7 @@ class HeartbeatOpportunityMixin:
         with self._opportunity_lock:
             existing = self._opportunities.get(job_id)
             if existing is not None:
-                matches = existing.get('request_id') == request_id
+                matches = existing.get('request_id') == request_id and existing.get('workspace_id') == resolved_workspace_id
                 if matches:
                     self._publish_proactive_behavior(existing)
                 return matches
@@ -94,6 +94,7 @@ class HeartbeatOpportunityMixin:
             priority=self._goal_priority(event),
             expires_at=None,
             payload={'trigger_reason': event.get('trigger_reason')},
+            workspace_id=resolved_workspace_id,
         )
         if not goal_id:
             logger.warning('Heartbeat opportunity skipped because the goal queue is at capacity')
@@ -179,6 +180,7 @@ class HeartbeatOpportunityMixin:
             return
         behavior = {
             'type': 'completed_turn_followup',
+            'workspace_id': pending['workspace_id'],
             'tick': pending.get('tick', 0),
             'at': str(pending.get('at') or ''),
             'job_id': job_id,

@@ -341,7 +341,7 @@ def build_llm_request_handler(
                 await server._emit_latency(sid, gen.latency_snapshot())
 
             if terminal_requested and tts_enabled and server.tts_client and server._generation_is_current(gen):
-                await server._run_tts_for_generation(session_id, sid)
+                await server._run_tts_for_generation(session_id, sid, workspace_id=workspace_id)
 
         gen.llm_task = asyncio.create_task(
             _run_llm_and_tts(),

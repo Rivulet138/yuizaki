@@ -111,7 +111,7 @@ async def test_streaming_tts_reports_language_lookup_failure(
             server._generation_is_current = lambda generation: False
         return f"translated {text}"
 
-    async def synthesize(adapter, generation, text, sequence):
+    async def synthesize(adapter, generation, text, sequence, *, voice):
         segments.append((text, sequence))
         await adapter.send_json({"type": "tts_audio", "audio_url": "audio", "is_final": False})
         return scenario != "rejected"
@@ -121,7 +121,7 @@ async def test_streaming_tts_reports_language_lookup_failure(
         await adapter.send_json({"type": "tts_complete"})
 
     monkeypatch.setattr(agent_chat, "_translate_tts_text", translate)
-    monkeypatch.setattr(agent_chat, "_tts_language_name", lambda client: (
+    monkeypatch.setattr("socket_server_tts._tts_language_name", lambda client, voice: (
         fail_status_snapshot() if scenario == "language_error" else "Japanese"
     ))
     server.tts_client = SimpleNamespace(synthesize_stream_segment=synthesize, complete_stream=complete)

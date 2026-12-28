@@ -3,7 +3,7 @@
     <template #header>
       <SettingsSectionHeader :title="t('settings.svc.service')">
         <template #status>
-          <el-tag :type="statusType" size="small" :title="testResult?.message || undefined">
+          <el-tag :type="statusType" size="small" role="status">
             {{ statusLabel }}
           </el-tag>
         </template>
@@ -34,6 +34,13 @@
       </SettingsSectionHeader>
     </template>
 
+    <div v-if="testResult?.message && !testResult.ready" class="discovery-error" role="status">
+      <p>{{ t(testResult.reachable ? 'settings.svc.reachableNotReady' : 'settings.svc.checkFailed') }}</p>
+      <details>
+        <summary>{{ t('settings.svc.technicalDetails') }}</summary>
+        <pre>{{ testResult.message }}</pre>
+      </details>
+    </div>
     <el-alert
       v-if="discoveryError"
       class="discovery-error"
@@ -81,13 +88,10 @@
       <el-button text @click="$emit('open-service', 'asr')">{{ t('settings.tabs.asr') }}</el-button>
     </div>
 
-    <SVCPanel
-      embedded
-      :show-check-button="false"
+    <SvcConversion
       :config="modelValue"
       :before-action="beforeAction"
-      :test-loading="testLoading"
-      :test-result="testResult"
+      :endpoint-error="endpointError"
     />
   </el-card>
 </template>
@@ -116,7 +120,7 @@ import { Connection, RefreshLeft } from '@element-plus/icons-vue'
 
 import { t } from '@/i18n'
 import SettingsSectionHeader from './SettingsSectionHeader.vue'
-import SVCPanel from '@/domains/tools/views/SVCPanel.vue'
+import SvcConversion from './SvcConversion.vue'
 import type { SettingsResponse } from '@/api/clients/settings-client'
 
 export type SvcSettings = Required<SettingsResponse['svc']>
@@ -126,9 +130,10 @@ const props = defineProps<{
   discoveryLoading: boolean
   discoveryError?: string | null
   testLoading: boolean
-  beforeAction?: () => boolean | Promise<boolean>
+  beforeAction: () => boolean | Promise<boolean>
   testResult?: {
-    ok: boolean
+    ready: boolean
+    reachable: boolean
     message?: string
   } | null
 }>()
@@ -158,13 +163,17 @@ const statusLabel = computed(() => {
   if (props.modelValue.provider === 'disabled') return t('svcPanel.svcDisabled')
   if (endpointError.value) return t('settings.svc.invalidBaseUrl')
   if (props.testLoading) return t('svcPanel.checkingService')
-  if (props.testResult) return props.testResult.ok ? t('svcPanel.serviceReachable') : t('svcPanel.serviceUnavailable')
+  if (props.testResult?.ready) return t('settings.svc.modelReady')
+  if (props.testResult?.reachable) return t('settings.svc.reachableNotReady')
+  if (props.testResult) return t('svcPanel.serviceUnavailable')
   return hasEndpoint.value ? t('settings.svc.notTested') : t('svcPanel.endpointMissing')
 })
 const statusType = computed(() => {
   if (props.modelValue.provider === 'disabled') return 'info'
   if (props.testLoading) return 'warning'
-  if (props.testResult) return props.testResult.ok ? 'success' : 'danger'
+  if (props.testResult?.ready) return 'success'
+  if (props.testResult?.reachable) return 'warning'
+  if (props.testResult) return 'danger'
   return hasEndpoint.value && !endpointError.value ? 'info' : 'warning'
 })
 

@@ -12,9 +12,8 @@ import { petControlFeedbackMessages } from './petControlFeedbackMessages'
 
 export const petControlPanelMessages = definePanelMessages({
   'zh-CN': {
-    'petControl.displayUnavailable': '显示器不可用：{error}；模型列表仍可使用。',
-    'petControl.catalogLoadFailed': '模型列表读取失败',
-    'petControl.displayLoadFailed': '显示器读取失败',
+    'petControl.displayUnavailable': '暂时无法读取屏幕列表。请确认屏幕已连接，再点击刷新。',
+    'petControl.catalogLoadFailed': '暂时无法读取模型列表。请点击刷新重试。',
     'petControl.actionResponseMismatch': '动作响应身份不匹配；结果未知，请同步模型状态。',
     'petControl.operationCompleted': '{message} · 已完成',
     'petControl.actionAccepted': '动作请求已接受；渲染完成以舞台反馈为准。',
@@ -27,9 +26,9 @@ export const petControlPanelMessages = definePanelMessages({
     'petControl.appearance.sizePresetAria': '尺寸预设',
     'petControl.appearance.opacity': '透明度 {value}',
 
-    'petControl.capability.title': '模型能力与诊断',
+    'petControl.capability.title': '模型支持的动作',
     'petControl.capability.synced': '能力已同步',
-    'petControl.capability.pending': '等待渲染器',
+    'petControl.capability.pending': '正在准备',
     'petControl.capability.noModel': '未选择模型',
     'petControl.capability.status': '状态：{value}',
     'petControl.capability.actionsAria': '模型动作能力',
@@ -117,9 +116,8 @@ export const petControlPanelMessages = definePanelMessages({
     ...petControlFeedbackMessages['zh-CN'],
   },
   'en-US': {
-    'petControl.displayUnavailable': 'Displays unavailable: {error}. The model list remains available.',
-    'petControl.catalogLoadFailed': 'Failed to load the model list',
-    'petControl.displayLoadFailed': 'Failed to load displays',
+    'petControl.displayUnavailable': 'Could not load the display list. Check that your displays are connected, then click Refresh.',
+    'petControl.catalogLoadFailed': 'Could not load the model list. Click Refresh to try again.',
     'petControl.actionResponseMismatch': 'Action response identity mismatch. The result is unknown. Sync model state.',
     'petControl.operationCompleted': '{message} · Completed',
     'petControl.actionAccepted': 'Action request accepted. Check the stage feedback for rendering completion.',
@@ -132,9 +130,9 @@ export const petControlPanelMessages = definePanelMessages({
     'petControl.appearance.sizePresetAria': 'Size presets',
     'petControl.appearance.opacity': 'Opacity {value}',
 
-    'petControl.capability.title': 'Model capabilities and diagnostics',
+    'petControl.capability.title': 'Actions this model supports',
     'petControl.capability.synced': 'Capabilities synced',
-    'petControl.capability.pending': 'Waiting for renderer',
+    'petControl.capability.pending': 'Preparing',
     'petControl.capability.noModel': 'No model selected',
     'petControl.capability.status': 'Status: {value}',
     'petControl.capability.actionsAria': 'Model action capabilities',
@@ -222,9 +220,8 @@ export const petControlPanelMessages = definePanelMessages({
     ...petControlFeedbackMessages['en-US'],
   },
   'ja-JP': {
-    'petControl.displayUnavailable': 'ディスプレイを利用できません：{error}。モデル一覧は引き続き利用できます。',
-    'petControl.catalogLoadFailed': 'モデル一覧を読み込めませんでした',
-    'petControl.displayLoadFailed': 'ディスプレイを読み込めませんでした',
+    'petControl.displayUnavailable': 'ディスプレイ一覧を読み込めませんでした。接続を確認してから更新してください。',
+    'petControl.catalogLoadFailed': 'モデル一覧を読み込めませんでした。更新してもう一度試してください。',
     'petControl.actionResponseMismatch': '動作応答の識別情報が一致しません。結果は不明です。モデルの状態を同期してください。',
     'petControl.operationCompleted': '{message} · 完了',
     'petControl.actionAccepted': '動作リクエストを受け付けました。描画の完了はステージのフィードバックで確認してください。',
@@ -237,9 +234,9 @@ export const petControlPanelMessages = definePanelMessages({
     'petControl.appearance.sizePresetAria': 'サイズプリセット',
     'petControl.appearance.opacity': '不透明度 {value}',
 
-    'petControl.capability.title': 'モデル機能と診断',
+    'petControl.capability.title': 'モデルで使える動作',
     'petControl.capability.synced': '機能を同期済み',
-    'petControl.capability.pending': 'レンダラー待機中',
+    'petControl.capability.pending': '準備中',
     'petControl.capability.noModel': 'モデル未選択',
     'petControl.capability.status': '状態：{value}',
     'petControl.capability.actionsAria': 'モデル動作の機能',

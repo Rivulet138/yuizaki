@@ -25,7 +25,7 @@ vi.mock('@/domains/deploy/views/DeployPanel.vue', () => ({ default: {} }))
 vi.mock('@/utils/petControl', () => ({ petControl: {} }))
 vi.mock('@/i18n', () => ({ t: (key: string) => key, currentLocale: 'zh-CN' }))
 vi.mock('@/api/client', () => ({ systemClient: {
-  diagnostics: vi.fn(), backupTargets: vi.fn(), logs: vi.fn(), systemStatus: vi.fn(), databaseStats: vi.fn(), statistics: vi.fn(), models: vi.fn(), effectivePreset: vi.fn(), updateStatistics: vi.fn(),
+  diagnostics: vi.fn(), backupTargets: vi.fn(), logs: vi.fn(), systemStatus: vi.fn(), databaseStats: vi.fn(), statistics: vi.fn(), models: vi.fn(), effectivePreset: vi.fn(), updateStatistics: vi.fn(), exportData: vi.fn(),
 } }))
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -84,6 +84,30 @@ beforeEach(() => {
   app.mount(node())
 })
 afterEach(() => { app.unmount(); vi.unstubAllGlobals() })
+
+it('revalidates the main diagnostics when returning to the cached panel', async () => {
+  await vi.waitFor(() => expect(state.diagnosticsRequest.loading).toBe(false))
+  expect(systemClient.diagnostics).toHaveBeenCalledOnce()
+  await show(false)
+  vi.mocked(systemClient.diagnostics).mockResolvedValueOnce({ status: 'new snapshot' } as any)
+  await show(true)
+  await vi.waitFor(() => expect(state.diagnostics.value?.status).toBe('new snapshot'))
+  expect(systemClient.diagnostics).toHaveBeenCalledTimes(2)
+  expect(setups).toBe(1)
+})
+
+it('scopes workspace statistics and chat export to the workspace shown by this window', async () => {
+  const click = vi.fn()
+  vi.stubGlobal('document', { createElement: () => ({ click }) })
+  vi.mocked(systemClient.exportData).mockResolvedValueOnce(new Blob(['{}']))
+  state.workspaceStore.activeWorkspace.id = 'beta'
+  await state.loadApiGaps()
+  await state.downloadExport('json')
+  expect(systemClient.statistics).toHaveBeenLastCalledWith('beta')
+  expect(systemClient.effectivePreset).toHaveBeenLastCalledWith('beta')
+  expect(systemClient.exportData).toHaveBeenCalledWith('json', undefined, 'beta')
+  expect(click).toHaveBeenCalledOnce()
+})
 
 it('does not clear a new workspace snapshot spinner or inject an old statistics error', async () => {
   await state.loadApiGaps()

@@ -24,9 +24,11 @@ export function useSettingsDomain() {
   let runtimeSequence = 0
 
   const reconcileRuntimeStatus = (status: RuntimeReloadStatusResponse) => {
-    runtimeReload.value = status
+    // An empty/partial response provides no evidence that any change was applied.
+    const sections = status.sections ?? {}
+    runtimeReload.value = { sections }
     runtimeRetryFailures.value = runtimeRetryFailures.value.filter(({ service, revision }) => {
-      const section = status.sections[service]
+      const section = sections[service]
       // Missing services and older/unresolved revisions cannot acknowledge this failure.
       return !section || !(section.target_revision > revision
         || (section.applied_revision !== null && section.applied_revision >= revision))
@@ -65,6 +67,9 @@ export function useSettingsDomain() {
 
   const loadSettings = async () => {
     const requestId = ++settingsSequence
+    // A runtime GET tied to the previous settings read is no longer usable.
+    // Release its loading state so activation can immediately request fresh status.
+    runtimeStatusRequest.reset()
     invalidateTtsStatusRead()
     const result = await settingsRequest.execute(() => settingsClient.load(true))
     if (!result || requestId !== settingsSequence) return null

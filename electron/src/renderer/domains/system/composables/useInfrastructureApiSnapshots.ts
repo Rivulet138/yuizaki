@@ -33,7 +33,7 @@ export function useInfrastructureApiSnapshots(workspaceStore: ReturnType<typeof 
     effectivePreset.value = null
     const results = await Promise.allSettled([
       systemClient.systemStatus(), systemClient.databaseStats(),
-      systemClient.statistics(), systemClient.models(), systemClient.effectivePreset(workspaceId),
+      systemClient.statistics(workspaceId), systemClient.models(), systemClient.effectivePreset(workspaceId),
     ])
     if (!panelActive || sequence !== apiSnapshotSequence || workspaceId !== workspaceStore.activeWorkspace.id) return
     const targets = [systemStatus, databaseStats, statistics, models, effectivePreset]
@@ -41,7 +41,10 @@ export function useInfrastructureApiSnapshots(workspaceStore: ReturnType<typeof 
     const errors: string[] = []
     results.forEach((result, index) => {
       if (result.status === 'fulfilled') targets[index].value = result.value
-      else errors.push(labels[index] + ': ' + describeFailure(result.reason, t('infrastructure.apiSnapshotFailed')))
+      else {
+        targets[index].value = null
+        errors.push(labels[index] + ': ' + describeFailure(result.reason, t('infrastructure.apiSnapshotFailed')))
+      }
     })
     apiGapError.value = errors.join(' · ')
     apiGapLoaded.value = true
@@ -57,7 +60,7 @@ export function useInfrastructureApiSnapshots(workspaceStore: ReturnType<typeof 
     apiGapError.value = ''
     exportingKind.value = kind
     try {
-      const blob = await systemClient.exportData(kind)
+      const blob = await systemClient.exportData(kind, undefined, workspaceStore.activeWorkspace.id)
       const url = URL.createObjectURL(blob)
       const anchor = document.createElement('a')
       anchor.href = url

@@ -4,8 +4,11 @@ import type { WorkspaceApiRecord, WorkspacePatchPayload } from '@/api/clients/wo
 import { useWorkspaceStore } from './workspaceStore'
 import { cloneRoleCard, createEmptyRoleCard, exportCharacterCard, getRoleCardGreeting, parseCharacterCard } from '../domains/prompt/character-card'
 
-const mocks = vi.hoisted(() => ({ update: vi.fn<(id: string, patch: WorkspacePatchPayload) => Promise<WorkspaceApiRecord>>() }))
-vi.mock('@/api/clients/workspace-client', () => ({ workspaceClient: { update: mocks.update } }))
+const mocks = vi.hoisted(() => ({
+  update: vi.fn<(id: string, patch: WorkspacePatchPayload) => Promise<WorkspaceApiRecord>>(),
+  setActive: vi.fn<(id: string) => Promise<{ ok: boolean; workspace_id: string }>>(),
+}))
+vi.mock('@/api/clients/workspace-client', () => ({ workspaceClient: { update: mocks.update, setActive: mocks.setActive } }))
 vi.mock('./companionStore', () => ({ useCompanionStore: () => ({ activeCompanionId: 'companion' }) }))
 vi.mock('@/i18n', async () => {
   const { ref } = await import('vue')
@@ -22,6 +25,7 @@ describe('workspace save concurrency', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     mocks.update.mockReset()
+    mocks.setActive.mockReset()
     pinia = createPinia()
     setActivePinia(pinia)
     const storage = new Map<string, string>()
@@ -31,6 +35,36 @@ describe('workspace save concurrency', () => {
     })
   })
   afterEach(() => { disposePinia(pinia); vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals() })
+
+  it('keeps the current workspace and recents if activation is rejected', async () => {
+    const store = useWorkspaceStore()
+    store.createWorkspace('Second')
+    const currentId = store.activeWorkspaceId
+    const recents = [...store.recentWorkspaceIds]
+    const reject = new Error('activation rejected')
+    mocks.setActive.mockRejectedValueOnce(reject)
+    await expect(store.setActiveWorkspaceSynced('default')).rejects.toBe(reject)
+    expect(store.activeWorkspaceId).toBe(currentId)
+    expect(store.recentWorkspaceIds).toEqual(recents)
+  })
+
+  it('orders backend activation writes even when a later route is chosen before the first reply', async () => {
+    const store = useWorkspaceStore()
+    store.createWorkspace('Second')
+    const secondId = store.activeWorkspaceId
+    let finish!: () => void
+    mocks.setActive.mockImplementationOnce(id => new Promise(resolve => {
+      finish = () => resolve({ ok: true, workspace_id: id })
+    })).mockResolvedValueOnce({ ok: true, workspace_id: secondId })
+    const older = store.setActiveWorkspaceSynced('default')
+    const newer = store.setActiveWorkspaceSynced(secondId)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(store.activeWorkspaceId).toBe(secondId)
+    expect(mocks.setActive.mock.calls).toEqual([['default']])
+    finish()
+    await Promise.all([older, newer])
+    expect(mocks.setActive.mock.calls).toEqual([['default'], [secondId]])
+  })
 
   it('rebases all coalesced edits once and preserves unrelated server fields', async () => {
     mocks.update.mockRejectedValueOnce(conflict(3)).mockImplementation(async (_id, patch) => response(patch, 4))

@@ -343,12 +343,10 @@ export const useChatStore = defineStore('chat', () => {
     const messages = state.messages
     const message = messages[index]
     if (!message) return 0
-    const trailingMessages = state.messages.slice(index + 1)
-    const persistedRemoved = trailingMessages.filter((item) => item.id !== undefined && item.id !== null).length
     const hasPersistedBoundary = message.id !== undefined && message.id !== null && String(message.id).trim()
-    if (hasPersistedBoundary) {
-      await requestJson<{ status: string; deleted_count: number }>(withWorkspaceQuery(`${CONTROL_ORIGIN}/api/messages/${encodeURIComponent(String(message.id))}/after`, workspaceId), { method: 'DELETE' })
-    }
+    const persistedRemoved = hasPersistedBoundary
+      ? (await requestJson<{ deleted_count: number }>(withWorkspaceQuery(`${CONTROL_ORIGIN}/api/messages/${encodeURIComponent(String(message.id))}/after`, workspaceId), { method: 'DELETE' })).deleted_count
+      : 0
     if (state.messages !== messages) return persistedRemoved
     const currentIndex = messages.indexOf(message)
     if (currentIndex < 0) return persistedRemoved
@@ -362,12 +360,11 @@ export const useChatStore = defineStore('chat', () => {
   const regenerateFromMessage = async (index: number, workspaceId?: string) => {
     const messages = state.messages
     const message = messages[index]
-    if (!message || message.role !== 'user') return 0
+    if (!message || message.role !== 'user') return { removed: 0, sent: false }
     const persistedRemoved = await trimMessagesAfter(index, workspaceId)
-    if (state.messages === messages && messages.includes(message)) {
-      stream.sendChat(message.content, { appendUser: false })
-    }
-    return persistedRemoved
+    const sent = state.messages === messages && messages.includes(message)
+      && stream.sendChat(message.content, { appendUser: false })
+    return { removed: persistedRemoved, sent }
   }
 
   const clearConversationMessages = async (workspaceId?: string) => {

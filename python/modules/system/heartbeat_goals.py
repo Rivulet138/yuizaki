@@ -31,6 +31,7 @@ class HeartbeatGoalMixin:
         cooldown_seconds: float = 0.0,
         expires_at: float | None = None,
         payload: dict[str, Any] | None = None,
+        workspace_id: str | None = None,
     ) -> str:
         now = time.time()
         goal_id = f"heartbeatgoal_{uuid.uuid4().hex[:12]}"
@@ -53,6 +54,7 @@ class HeartbeatGoalMixin:
             'created_at': now,
             'updated_at': now,
             'payload': dict(payload or {}),
+            **({'workspace_id': workspace_id} if workspace_id else {}),
         }
         snapshot: list[dict[str, Any]] = []
         with self._goal_lock:

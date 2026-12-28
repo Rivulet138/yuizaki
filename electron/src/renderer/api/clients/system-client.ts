@@ -38,6 +38,16 @@ import type { OrchestrationSnapshot } from '@/../shared/orchestration'
 const SYSTEM_MAINTENANCE_TIMEOUT_MS = 30 * 60 * 1000
 const MCP_OPERATION_TIMEOUT_MS = 2 * 60 * 1000
 
+type ScopedHeartbeatEvent<Event> = Event & { workspace_id: string; companion_id?: string | null }
+
+export interface WorkspaceHeartbeatSnapshot extends Omit<HeartbeatSnapshot, 'active_workspace_id' | 'persona' | 'events' | 'behavior_events'> {
+  workspace_id: string
+  active_workspace_id: string
+  persona: { mood: string | null; energy: number | null; affinity: number | null } | null
+  events: ScopedHeartbeatEvent<HeartbeatSnapshot['events'][number]>[]
+  behavior_events: ScopedHeartbeatEvent<HeartbeatSnapshot['behavior_events'][number]>[]
+}
+
 type RawConnectorDelivery = {
   delivery_key?: unknown
   idempotency_key?: unknown
@@ -148,7 +158,6 @@ export const systemClient = {
   controlHealth: async () => {
     return requestJson(`${CONTROL_ORIGIN}/api/health`)
   },
-  startPython: async () => window.petApi?.python?.start?.(),
   stopPython: async () => window.petApi?.python?.stop?.(),
   openExternal: async (url: string) => {
     if (window.petApi?.shell?.openExternal) {
@@ -159,7 +168,7 @@ export const systemClient = {
   diagnostics: async () => requestJson<DiagnosticsSnapshot>(`${CONTROL_ORIGIN}/api/system/diagnostics`),
   systemStatus: async () => requestJson<Record<string, unknown>>(`${CONTROL_ORIGIN}/system/status`),
   databaseStats: async () => requestJson<Record<string, unknown>>(`${CONTROL_ORIGIN}/api/database/stats`),
-  statistics: async () => requestJson<Record<string, unknown>>(`${CONTROL_ORIGIN}/api/statistics`),
+  statistics: async (workspaceId: string) => requestJson<Record<string, unknown>>(`${CONTROL_ORIGIN}/api/statistics?workspace_id=${encodeURIComponent(workspaceId)}`),
   models: async () => requestJson<Record<string, unknown>>(`${CONTROL_ORIGIN}/v1/models`, { method: 'POST' }),
   updateStatistics: async () => requestJson<{ status: string }>(`${CONTROL_ORIGIN}/api/statistics/update`, { method: 'POST' }),
   effectivePreset: async (workspaceId: string) => requestJson<Record<string, unknown>>(`${CONTROL_ORIGIN}/api/workspaces/${encodeURIComponent(workspaceId)}/effective-preset`),
@@ -207,7 +216,7 @@ export const systemClient = {
     body: JSON.stringify({ backupDir, dryRun, planId }),
     timeoutMs: SYSTEM_MAINTENANCE_TIMEOUT_MS,
   }),
-  heartbeat: async () => requestJson<HeartbeatSnapshot>(`${CONTROL_ORIGIN}/api/system/heartbeat`),
+  heartbeat: async (workspaceId: string) => requestJson<WorkspaceHeartbeatSnapshot>(`${CONTROL_ORIGIN}/api/system/heartbeat?workspace_id=${encodeURIComponent(workspaceId)}`),
   companionRuntime: async (limit = 8) => requestJson<CompanionRuntimeSnapshot>(`${CONTROL_ORIGIN}/api/system/companion-runtime?limit=${encodeURIComponent(String(limit))}`),
   resolveCompanionOpportunity: async (jobId: string, payload: { request_id: string; outcome: 'delivered' | 'suppressed' | 'expired' | 'cancelled' | 'failed'; reason?: string }) => requestJson<{ ok: boolean }>(`${CONTROL_ORIGIN}/api/system/companion-runtime/opportunities/outcome/${encodeURIComponent(jobId)}`, {
     method: 'POST',
@@ -409,5 +418,4 @@ export const systemClient = {
   importedSkills: async () => requestJson<SkillCatalogSnapshot>(`${CONTROL_ORIGIN}/api/system/skills/imported`),
   saveImportedSkills: async (items: SkillCatalogItem[]) => requestJson<SkillCatalogSnapshot>(`${CONTROL_ORIGIN}/api/system/skills/imported`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items }) }),
   removeImportedSkills: async (ids: string[]) => requestJson<SkillCatalogSnapshot & { ok: boolean; removed: number }>(`${CONTROL_ORIGIN}/api/system/skills/imported`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }),
-  setActiveWorkspace: async (workspaceId: string) => requestJson<{ ok: boolean; workspace_id: string; companion?: HeartbeatSnapshot['active_companion'] }>(`${CONTROL_ORIGIN}/api/system/active-workspace`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ workspace_id: workspaceId }) }),
 }

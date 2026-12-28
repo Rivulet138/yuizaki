@@ -6,13 +6,11 @@ import type {
   MCPInventoryItem,
   PermissionAuditRecord,
 } from '@/../shared/agent'
+import { isMcpErrored, type McpHealthStatus } from './mcpProjections'
 
 type Translator = (key: string, params?: Record<string, string | number | boolean | null | undefined>) => string
 
-type McpPresentationRow = {
-  enabled?: boolean | null
-  connected?: boolean | null
-  inventory_error?: string | null
+type McpPresentationRow = McpHealthStatus & {
   transport: string
   command?: string | null
   args?: string[] | null
@@ -28,6 +26,29 @@ export function createGovernancePresentation(t: Translator) {
       uninstalled: t('governance.state.uninstalled'),
     }
     return labels[state]
+  }
+
+  const connectorKindLabel = (kind: string) => {
+    const labels: Record<string, string> = {
+      external_message: t('governance.connectorKind.externalMessage'),
+      game_adapter: t('governance.connectorKind.gameAdapter'),
+      mcp: t('governance.connectorKind.mcp'),
+      agent_plugin: t('governance.connectorKind.agentPlugin'),
+    }
+    return labels[kind] || kind
+  }
+
+  const connectorPermissionScopeLabel = (scope: string) => {
+    const separator = scope.indexOf(':')
+    if (separator < 0) return scope
+    const scopeType = scope.slice(0, separator)
+    const labels: Record<string, string> = {
+      connector: t('governance.permissionScope.connector'),
+      mcp: t('governance.permissionScope.mcp'),
+      plugin: t('governance.permissionScope.plugin'),
+    }
+    const label = labels[scopeType]
+    return label ? `${label}: ${scope.slice(separator + 1)}` : scope
   }
 
   const connectorReadinessLabel = (readiness: ConnectorStatus['readiness']) => {
@@ -140,14 +161,12 @@ export function createGovernancePresentation(t: Translator) {
   const mcpRowTagType = (row: McpPresentationRow): 'success' | 'warning' | 'danger' | 'info' => {
     if (!row.enabled) return 'info'
     if (row.connected) return 'success'
-    if (row.inventory_error) return 'warning'
-    return 'danger'
+    return isMcpErrored(row) ? 'danger' : 'warning'
   }
 
   const mcpRowStatusLabel = (row: McpPresentationRow) => {
     if (!row.enabled) return t('governance.mcpRow.disabled')
     if (row.connected) return t('governance.mcpRow.connected')
-    if (row.inventory_error) return t('governance.inventoryError')
     return t('governance.mcpRow.offline')
   }
 
@@ -155,18 +174,18 @@ export function createGovernancePresentation(t: Translator) {
     ? `${row.command || 'stdio'} ${(row.args || []).join(' ')}`.trim()
     : row.base_url
 
-  const contributionCategoryLabel = (category: 'ui' | 'capability' | 'event' | 'policy') => {
-    const labels: Record<typeof category, string> = {
-      ui: t('governance.contribution.ui'),
-      capability: t('governance.contribution.capability'),
-      event: t('governance.contribution.event'),
-      policy: t('governance.contribution.policy'),
+  const riskLabel = (risk?: string | null) => {
+    switch (risk) {
+      case 'safe':
+      case 'low':
+      case 'medium':
+      case 'high':
+      case 'critical':
+        return t(`governance.riskLevel.${risk}`)
+      default:
+        return t('governance.riskUnknown')
     }
-    return labels[category]
   }
-
-  const capabilityLabel = (type: string, kind: string) => `${type || 'tool'} / ${kind || 'tool'}`
-  const riskLabel = (risk?: string | null) => risk || t('governance.riskUnknown')
 
   const decisionLabel = (decision: string) => {
     const labels: Record<string, string> = {
@@ -180,13 +199,15 @@ export function createGovernancePresentation(t: Translator) {
       revoked: t('governance.decision.revoked'),
       cleared: t('governance.decision.cleared'),
     }
-    return labels[decision] || decision
+    return Object.hasOwn(labels, decision) ? labels[decision] : t('governance.decision.unknown')
   }
 
   const permissionAuditTitle = (item: Pick<PermissionAuditRecord, 'capability_id' | 'tool_name' | 'capability_kind'>) => item.capability_id || item.tool_name || item.capability_kind || t('governance.unnamedCapability')
 
   return {
     connectorStateLabel,
+    connectorKindLabel,
+    connectorPermissionScopeLabel,
     connectorReadinessLabel,
     connectorDisplayName,
     connectorTagType,
@@ -205,8 +226,6 @@ export function createGovernancePresentation(t: Translator) {
     mcpRowTagType,
     mcpRowStatusLabel,
     mcpEndpointLabel,
-    contributionCategoryLabel,
-    capabilityLabel,
     riskLabel,
     decisionLabel,
     permissionAuditTitle,

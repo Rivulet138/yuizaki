@@ -28,6 +28,7 @@ class ActivityFeedbackMixin:
         request_id: str,
         source_kind: str,
         kind: str,
+        latest_delivered: bool = False,
         now: float | None = None,
     ) -> tuple[bool, str, list[tuple[str, str]]]:
         workspace = _bounded_id(workspace_id, "workspaceId")
@@ -51,11 +52,18 @@ class ActivityFeedbackMixin:
                 if not same:
                     raise ValueError("feedbackId is already bound to another feedback record")
                 return False, str(existing["source_kind"]), []
-            opportunity = conn.execute(
-                """SELECT source_kind FROM proactive_opportunities
-                   WHERE workspace_id = ? AND job_id = ? AND request_id = ? AND source_kind = ?""",
-                (workspace, job_id, request_id, source_kind),
-            ).fetchone()
+            if latest_delivered:
+                opportunity = self._latest_delivered_locked(conn, workspace, current)
+                if opportunity is None or (
+                    opportunity["job_id"], opportunity["request_id"], opportunity["source_kind"]
+                ) != (job_id, request_id, source_kind):
+                    raise LookupError("delivered proactive opportunity is no longer available")
+            else:
+                opportunity = conn.execute(
+                    """SELECT source_kind FROM proactive_opportunities
+                       WHERE workspace_id = ? AND job_id = ? AND request_id = ? AND source_kind = ?""",
+                    (workspace, job_id, request_id, source_kind),
+                ).fetchone()
             if opportunity is None:
                 raise LookupError("proactive opportunity was not found")
             source_kind = str(opportunity["source_kind"])

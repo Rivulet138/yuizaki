@@ -20,6 +20,7 @@ What happened, and what did you expect? Do not include secrets or private chat c
 ## 环境 / Environment
 
 - Yuizaki 提交或版本 / Yuizaki commit or version：
+- 启动入口（源码启动器或已安装应用） / Entry point (source launcher or installed app)：
 - 操作系统和桌面会话 / OS and desktop session：
 - Python 版本 / Python version：
 - Node.js 版本 / Node.js version：
@@ -34,6 +35,7 @@ Add redacted logs, error messages, or screenshots only when safe. Never include 
 
 ## 已尝试的检查 / Checks tried
 
-- [ ] 启动器检查 / `YuizakiLauncher.exe --check` or `./YuizakiLauncher --check`
-- [ ] 健康检查接口 / `/api/ping` and `/health`
+- [ ] 源码启动器预检（未启动服务） / Source launcher preflight: `start --check`
+- [ ] 实际运行 `start`，记录失败阶段、退出码及脱敏后的 `logs` 摘录 / Run `start` and record the failing stage, exit code and redacted `logs` excerpt
+- [ ] 健康探测 / Electron `/api/health` and Python `/api/ping`
 - [ ] 相关测试或冒烟命令 / Relevant test or smoke command

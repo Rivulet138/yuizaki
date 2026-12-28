@@ -45,8 +45,8 @@
   background: var(--yui-accent-soft);
 }
 
-.tool-view-stack {
+.tool-management-links {
   display: flex;
-  flex-direction: column;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 8px 16px;
 }

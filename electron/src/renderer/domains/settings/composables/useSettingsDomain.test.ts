@@ -70,6 +70,13 @@ describe('runtime reload status', () => {
   const failed = { sections: { llm: { state: 'failed' as const, target_revision: 3, applied_revision: null, error: 'runtime_reload_failed' } } }
   const pending = { sections: { llm: { state: 'pending' as const, target_revision: 4, applied_revision: null } } }
 
+  it('does not publish a missing section map as a confirmed runtime revision', async () => {
+    vi.mocked(settingsClient.runtimeStatus).mockResolvedValue({} as RuntimeReloadStatusResponse)
+    const domain = useSettingsDomain()
+    await domain.loadRuntimeStatus()
+    expect(domain.runtimeReload.value).toEqual({ sections: {} })
+  })
+
   it('retains saved runtime state when normalized readback fails', async () => {
     const logging = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     vi.mocked(settingsClient.save).mockResolvedValue({ status: 'ok', runtime_reload: pending })
@@ -90,6 +97,20 @@ describe('runtime reload status', () => {
     domain.acceptRuntimeStatus(pending)
     older.resolve(failed)
     expect(await loading).toBeNull()
+    expect(domain.runtimeReload.value).toEqual(pending)
+  })
+
+  it('does not let an invalidated runtime read block a refresh after loading settings', async () => {
+    const older = deferred<typeof failed>()
+    vi.mocked(settingsClient.runtimeStatus).mockReturnValueOnce(older.promise).mockResolvedValueOnce(pending)
+    vi.mocked(settingsClient.load).mockResolvedValue({ llm: {} } as Awaited<ReturnType<typeof settingsClient.load>>)
+    const domain = useSettingsDomain()
+    const oldRead = domain.loadRuntimeStatus()
+    await domain.loadSettings()
+    expect(domain.runtimeStatusRequest.loading).toBe(false)
+    await domain.loadRuntimeStatus()
+    older.resolve(failed)
+    expect(await oldRead).toBeNull()
     expect(domain.runtimeReload.value).toEqual(pending)
   })
 

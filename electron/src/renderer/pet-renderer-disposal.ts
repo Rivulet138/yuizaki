@@ -27,7 +27,7 @@ export interface PetRendererDisposalDeps {
   getLive2dRuntime: () => Live2DRuntimeAdapter | null;
   setLive2dRuntime: (runtime: Live2DRuntimeAdapter | null) => void;
   getVrmRuntime: () => PetRuntimeAdapter | null;
-  setVrmRuntime: (runtime: PetRuntimeAdapter | null) => void;
+  clearVrmRuntime: () => void;
   setApp: (app: CompatiblePixiApp | null) => void;
 }
 
@@ -71,7 +71,7 @@ export const disposePetRenderer = (deps: PetRendererDisposalDeps): void => {
   const vrmRuntime = deps.getVrmRuntime();
   if (vrmRuntime) {
     vrmRuntime.destroy();
-    deps.setVrmRuntime(null);
+    deps.clearVrmRuntime();
   }
 
   if (app) {

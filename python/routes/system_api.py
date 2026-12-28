@@ -12,9 +12,9 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-_ActivityWorkspaceId = Annotated[
-    str, Query(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$")
-]
+_WORKSPACE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+_ActivityWorkspaceId = Annotated[str, Query(min_length=1, max_length=160, pattern=_WORKSPACE_ID_PATTERN)]
+_HeartbeatWorkspaceId = Annotated[str | None, Query(min_length=1, max_length=160, pattern=_WORKSPACE_ID_PATTERN)]
 
 
 def _custom_stdio_mcp_enabled() -> bool:
@@ -30,7 +30,7 @@ def create_system_router(
     onboarding_readiness_retry_handler: Callable[[str, list[str] | None], Any] | None = None,
     onboarding_readiness_cancel_handler: Callable[[str], Any] | None = None,
     onboarding_readiness_action_handler: Callable[[str], Any] | None = None,
-    heartbeat_status_handler: Callable[[], Any] | None = None,
+    heartbeat_status_handler: Callable[[str | None], Any] | None = None,
     companion_runtime_handler: Callable[[int], Any] | None = None,
     companion_opportunity_outcome_handler: Callable[[str, dict[str, Any]], Any] | None = None,
     heartbeat_goal_cancel_handler: Callable[[str, dict[str, Any]], Any] | None = None,
@@ -41,6 +41,7 @@ def create_system_router(
     activity_frame_delete_handler: Callable[[str, str], Any] | None = None,
     proactive_feedback_handler: Callable[[str, dict[str, Any]], Any] | None = None,
     proactive_feedback_summary_handler: Callable[[str], Any] | None = None,
+    proactive_feedback_opportunity_handler: Callable[[str], Any] | None = None,
     capabilities_state_handler: Callable[[], Any] | None = None,
     provider_registry_handler: Callable[[], Any] | None = None,
     connector_registry_handler: Callable[[], Any] | None = None,
@@ -311,8 +312,8 @@ def create_system_router(
 
     if heartbeat_status_handler is not None:
         @router.get("/api/system/heartbeat")
-        async def heartbeat_status():
-            return await _call_handler(heartbeat_status_handler, offload=True)
+        async def heartbeat_status(workspace_id: _HeartbeatWorkspaceId = None):
+            return await _call_handler(heartbeat_status_handler, workspace_id, offload=True)
 
     if companion_runtime_handler is not None:
         @router.get("/api/system/companion-runtime")
@@ -381,6 +382,11 @@ def create_system_router(
                 raise HTTPException(status_code=404, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if proactive_feedback_opportunity_handler is not None:
+        @router.get("/api/system/proactive/feedback")
+        async def proactive_feedback_opportunity(workspace_id: _ActivityWorkspaceId):
+            return await _call_handler(proactive_feedback_opportunity_handler, workspace_id, offload=True)
 
     if proactive_feedback_summary_handler is not None:
         @router.get("/api/system/proactive/feedback-summary")

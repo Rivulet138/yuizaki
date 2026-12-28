@@ -1,14 +1,17 @@
 <template>
   <PanelShell :title="t('settings.title')" tone="admin">
+    <CompanionSettingsLinks v-if="activeSection === 'system'" />
     <AsyncState :loading="settingsRequest.loading && !settings" :empty="!settings && !settingsRequest.error" :empty-text="t('settings.empty')">
       <div class="settings-panel">
         <el-alert
           v-if="settingsRequest.error"
-          :title="settingsRequest.error"
+          :title="t('settings.status.loadFailed')"
           type="error"
           show-icon
           :closable="false"
-        />
+        >
+          <el-button text :loading="settingsRequest.loading" @click="retrySettingsLoad">{{ t('settings.status.retryLoad') }}</el-button>
+        </el-alert>
         <el-alert
           v-if="(saveBusy || saveError || lastSavedAt) && !failedSavePatch"
           :title="saveStatusLabel"
@@ -42,28 +45,47 @@
         />
 
         <div class="settings-workspace">
-          <nav
-            class="settings-section-nav"
-            role="tablist"
-            :aria-label="t('settings.sectionNav')"
-          >
-            <section v-for="group in settingSectionGroups" :key="group.id" class="settings-section-group">
-              <span class="settings-section-group-label">{{ group.label }}</span>
+          <nav class="settings-section-nav" :aria-label="t('settings.sectionNav')">
+            <div class="settings-section-group">
               <button
-                v-for="item in group.items"
-                :key="item.id"
+                v-for="id in commonSettingSectionIds"
+                :key="id"
                 type="button"
                 class="settings-section-button"
-                role="tab"
-                :class="{ active: activeSection === item.id }"
-                :aria-selected="activeSection === item.id"
-                :aria-controls="`pane-${item.id}`"
-                :aria-current="activeSection === item.id ? 'page' : undefined"
-                @click="activeSection = item.id"
+                :class="{ active: activeSection === id }"
+                :aria-current="activeSection === id ? 'page' : undefined"
+                :aria-controls="`pane-${id}`"
+                @click="selectSection(id)"
               >
-                {{ item.label }}
+                {{ sectionLabel(id) }}
               </button>
-            </section>
+              <button
+                type="button"
+                class="settings-section-button settings-advanced-toggle"
+                :aria-expanded="advancedSettingsOpen"
+                aria-controls="settings-advanced"
+                @click="toggleAdvancedSettings"
+              >
+                {{ t('companion.home.advanced') }}
+              </button>
+            </div>
+            <div v-show="advancedSettingsOpen" id="settings-advanced" class="settings-advanced">
+              <div class="settings-section-group">
+                <button
+                  v-for="id in advancedSettingSectionIds"
+                  :key="id"
+                  type="button"
+                  class="settings-section-button"
+                  :class="{ active: activeSection === id }"
+                  :aria-current="activeSection === id ? 'page' : undefined"
+                  :aria-controls="`pane-${id}`"
+                  @click="selectSection(id)"
+                >
+                  {{ sectionLabel(id) }}
+                </button>
+              </div>
+              <AdvancedSettingsLinks v-if="advancedSettingsOpen" />
+            </div>
           </nav>
 
           <el-tabs v-model="activeSection" class="settings-content-tabs">
@@ -99,10 +121,6 @@
                           <el-icon><Refresh /></el-icon>
                           {{ t('settings.llm.detectModels') }}
                         </el-button>
-                        <el-button plain :loading="llmStatusRequest.loading" @click="refreshLlmStatus">
-                          <el-icon><Refresh /></el-icon>
-                          {{ t('settings.llm.refreshStatus') }}
-                        </el-button>
                         <el-button type="primary" plain :loading="testLlmRequest.loading" :disabled="!hasLlmEndpoint" @click="handleTestLlm">
                           <el-icon><Connection /></el-icon>
                           {{ t('settings.llm.test') }}
@@ -121,7 +139,6 @@
                     <el-select v-model="form.llm.profile_id" :aria-label="t('settings.llm.profileTitle')" @change="selectLlmProfile">
                       <el-option v-for="(profile, id) in llmProfiles" :key="id" :label="`${id} · ${profile.model || profile.provider}`" :value="id" />
                     </el-select>
-                    <el-button plain @click="createLlmProfile">{{ t('workspaceDrawer.capabilities.modelProfile') }}</el-button>
                     <div class="provider-stack" role="radiogroup" :aria-label="t('settings.llm.providerPreset')">
                       <button
                         v-for="option in llmProviderOptionRows"
@@ -140,23 +157,9 @@
                         </span>
                       </button>
                     </div>
-                    <el-button class="profile-reset-button" plain @click="resetCurrentLlmProfile">
-                      <el-icon><Refresh /></el-icon>
-                      {{ t('settings.llm.resetProfile') }}
-                    </el-button>
                   </aside>
 
                   <div class="llm-main-form">
-                    <div class="form-grid">
-                      <el-form-item :label="t('workspaceDrawer.capabilities.profileModel')">
-                        <el-select v-model="form.llm.fallback_profile_ids" multiple :multiple-limit="8" @change="saveLlmRouting">
-                          <el-option v-for="(profile, id) in llmProfiles" :key="id" :label="`${id} · ${profile.model || profile.provider}`" :value="id" :disabled="id === form.llm.profile_id" />
-                        </el-select>
-                      </el-form-item>
-                      <el-form-item :label="t('shell.retry')">
-                        <el-input-number v-model="form.llm.request_max_retries" :min="0" :max="3" @change="saveLlmRouting" />
-                      </el-form-item>
-                    </div>
                     <div class="subsection-title">{{ t('settings.llm.sectionConnection') }}</div>
                     <div class="form-grid">
                       <el-form-item :label="t('settings.llm.baseUrl')">
@@ -193,25 +196,53 @@
                         <el-option v-for="model in llmModelSelectOptions" :key="model" :label="model" :value="model" />
                       </el-select>
                       <p v-if="llmModelStatusLabel" class="field-hint" :class="{ error: llmModelsRequest.error }">{{ llmModelStatusLabel }}</p>
+                      <details v-if="llmModelsRequest.error" class="settings-disclosure">
+                        <summary>{{ t('settings.status.technicalDetails') }}</summary>
+                        <p>{{ llmModelsRequest.error }}</p>
+                      </details>
                     </el-form-item>
 
-                    <SettingsLlmVisionSection
-                      :api-key-stored="visionApiKeyStored"
-                      :api-key-deleting="isSensitiveDeleting('llm.vision_api_key')"
-                      @clear-api-key="clearVisionApiKey"
-                      :model-value="llmVisionSettings"
-                      :provider-options="llmProviderOptions"
-                      @update="applyLlmVisionPatch"
-                    />
+                    <details class="settings-disclosure">
+                      <summary>{{ t('companion.home.advanced') }}</summary>
+                      <div class="button-row">
+                        <el-button plain :loading="llmStatusRequest.loading" @click="refreshLlmStatus">
+                          <el-icon><Refresh /></el-icon>
+                          {{ t('settings.llm.refreshStatus') }}
+                        </el-button>
+                        <el-button plain @click="createLlmProfile">{{ t('workspaceDrawer.capabilities.modelProfile') }}</el-button>
+                        <el-button plain @click="resetCurrentLlmProfile">
+                          <el-icon><Refresh /></el-icon>
+                          {{ t('settings.llm.resetProfile') }}
+                        </el-button>
+                      </div>
+                      <div class="form-grid">
+                        <el-form-item :label="t('workspaceDrawer.capabilities.profileModel')">
+                          <el-select v-model="form.llm.fallback_profile_ids" multiple :multiple-limit="8" @change="saveLlmRouting">
+                            <el-option v-for="(profile, id) in llmProfiles" :key="id" :label="`${id} · ${profile.model || profile.provider}`" :value="id" :disabled="id === form.llm.profile_id" />
+                          </el-select>
+                        </el-form-item>
+                        <el-form-item :label="t('shell.retry')">
+                          <el-input-number v-model="form.llm.request_max_retries" :min="0" :max="3" @change="saveLlmRouting" />
+                        </el-form-item>
+                      </div>
+                      <SettingsLlmVisionSection
+                        :api-key-stored="visionApiKeyStored"
+                        :api-key-deleting="isSensitiveDeleting('llm.vision_api_key')"
+                        @clear-api-key="clearVisionApiKey"
+                        :model-value="llmVisionSettings"
+                        :provider-options="llmProviderOptions"
+                        @update="applyLlmVisionPatch"
+                      />
 
-                    <SettingsLlmGenerationSection
-                      :model-value="form.llm"
-                      :generation-capabilities="llmGenerationCapabilities"
-                      @update-parameter="updateLlmParameter"
-                      @update-limit="updateLlmLimit"
-                      @save-field="saveLlmField"
-                      @apply-recommended="applyRecommendedLlmSettings"
-                    />
+                      <SettingsLlmGenerationSection
+                        :model-value="form.llm"
+                        :generation-capabilities="llmGenerationCapabilities"
+                        @update-parameter="updateLlmParameter"
+                        @update-limit="updateLlmLimit"
+                        @save-field="saveLlmField"
+                        @apply-recommended="applyRecommendedLlmSettings"
+                      />
+                    </details>
                   </div>
                 </div>
               </el-form>
@@ -232,26 +263,6 @@
                       <el-tag v-if="ttsRuntimeError" type="danger">{{ t('settings.tts.status.error') }}</el-tag>
                     </div>
                     <div class="button-row">
-                      <el-button plain :loading="ttsStatusRequest.loading" @click="refreshTtsStatus">
-                        <el-icon><Refresh /></el-icon>
-                        {{ t('settings.tts.refreshStatus') }}
-                      </el-button>
-                      <el-button plain :loading="genieCharactersRequest.loading" @click="loadGenieCharacters">
-                        <el-icon><Connection /></el-icon>
-                        {{ t('settings.tts.detectCharacters') }}
-                      </el-button>
-                      <el-button plain :loading="warmupTtsRequest.loading" :disabled="!hasTtsVoice" @click="handleWarmupTts">
-                        <el-icon><Refresh /></el-icon>
-                        {{ t('settings.tts.warmup') }}
-                      </el-button>
-                      <el-button plain :loading="localDiscoveryRequest.loading" @click="applyLocalTtsDiscovery">
-                        <el-icon><Connection /></el-icon>
-                        {{ t('settings.discovery.detectLocal') }}
-                      </el-button>
-                      <el-button plain @click="resetCurrentTtsProfile">
-                        <el-icon><Refresh /></el-icon>
-                        {{ t('settings.tts.resetProfile') }}
-                      </el-button>
                       <el-button type="primary" plain :loading="testTtsRequest.loading" @click="handleTestTts">
                         <el-icon><Connection /></el-icon>
                         {{ t('settings.tts.test') }}
@@ -262,8 +273,6 @@
               </template>
               <el-form label-position="top" @submit.prevent>
                 <div class="voice-main-form single">
-                  <SettingsTtsRuntimeDetails :metric-items="ttsRuntimeMetricItems" :show-details="Boolean(ttsStatus || ttsStatusRequest.loading || ttsRuntimeError)" :runtime-error="ttsRuntimeError" />
-
                   <SettingsTtsForm
                     :model-value="form.tts"
                     :api-key-stored="ttsApiKeyStored"
@@ -275,9 +284,36 @@
                     @flush-save="flushTtsSave"
                     @clear-api-key="clearTtsApiKey"
                     @select-genie-character="selectGenieCharacter"
-                  />
+                  >
+                    <template #advanced>
+                      <div class="button-row">
+                        <el-button plain :loading="ttsStatusRequest.loading" @click="refreshTtsStatus">
+                          <el-icon><Refresh /></el-icon>
+                          {{ t('settings.tts.refreshStatus') }}
+                        </el-button>
+                        <el-button plain :loading="genieCharactersRequest.loading" @click="loadGenieCharacters">
+                          <el-icon><Connection /></el-icon>
+                          {{ t('settings.tts.detectCharacters') }}
+                        </el-button>
+                        <el-button plain :loading="warmupTtsRequest.loading" :disabled="!hasTtsVoice" @click="handleWarmupTts">
+                          <el-icon><Refresh /></el-icon>
+                          {{ t('settings.tts.warmup') }}
+                        </el-button>
+                        <el-button plain :loading="localDiscoveryRequest.loading" @click="applyLocalTtsDiscovery">
+                          <el-icon><Connection /></el-icon>
+                          {{ t('settings.discovery.detectLocal') }}
+                        </el-button>
+                        <el-button plain @click="resetCurrentTtsProfile">
+                          <el-icon><Refresh /></el-icon>
+                          {{ t('settings.tts.resetProfile') }}
+                        </el-button>
+                      </div>
+                      <SettingsTtsRuntimeDetails :metric-items="ttsRuntimeMetricItems" :show-details="Boolean(ttsStatus || ttsStatusRequest.loading || ttsRuntimeError)" :runtime-error="ttsRuntimeError" />
+                    </template>
+                  </SettingsTtsForm>
                 </div>
               </el-form>
+              <VoiceSelfCheck />
             </el-card>
           </el-tab-pane>
 
@@ -300,24 +336,14 @@
               :api-key-stored="memoryApiKeyStored"
               :api-key-deleting="isSensitiveDeleting('memory.qdrant_api_key')"
               :discovery-loading="localDiscoveryRequest.loading"
-              :index-status="memoryIndexStatus"
-              :index-status-loading="memoryIndexStatusLoading"
-              :index-status-error="memoryIndexStatusError"
-              @refresh-status="refreshMemoryIndexStatus"
-              :rebuild-loading="memoryIndexWorking"
-              :rebuild-job="memoryRebuildJob"
-              :rebuild-error="memoryRebuildError"
-              :rebuild-refreshing="memoryRebuildRefreshing"
-              :rebuild-cancelling="memoryRebuildCancelling"
-              @refresh-rebuild="refreshMemoryRebuild"
-              @cancel-rebuild="cancelMemoryRebuild"
+              :opening-index="openingMemoryIndex"
               :default-embedding-model="DEFAULT_EMBEDDING_MODEL"
               :default-qdrant-docker-image="DEFAULT_QDRANT_DOCKER_IMAGE"
               @change-backend="handleMemoryBackendChange"
               @update-field="saveMemoryField"
               @clear-api-key="clearMemoryApiKey"
               @discover-local="applyLocalMemoryDiscovery"
-              @rebuild="handleRebuildMemoryIndex"
+              @open-index="openMemoryIndex"
             />
           </el-tab-pane>
 
@@ -368,26 +394,29 @@
             />
           </el-tab-pane>
           <el-tab-pane :label="t('settings.tabs.system')" name="system" lazy>
-            <SettingsInterfaceSection
-              :model-value="form.system"
-              :theme-options="themeOptions"
-              :language-options="languageOptions"
-              @change-theme="handleSystemThemeChange"
-              @change-language="handleSystemLanguageChange"
-            />
+            <div class="settings-system-controls">
+              <SettingsInterfaceSection
+                :model-value="form.system"
+                :theme-options="themeOptions"
+                :language-options="languageOptions"
+                @change-theme="handleSystemThemeChange"
+                @change-language="handleSystemLanguageChange"
+              />
 
-            <SettingsDesktopInputSection
-              :state="inputBindingState"
-              @reset="resetDesktopInputBindings"
-              @set-browser-shortcuts-enabled="setBrowserShortcutsEnabled"
-              @set-push-to-talk-enabled="setPushToTalkEnabled"
-              @set-push-to-talk-mouse-button="setPushToTalkMouseButton"
-              @capture-keyboard="captureKeyboardBinding"
-              @clear-keyboard="clearKeyboardBinding"
-              @set-keyboard="setKeyboardBinding"
-              @retry="retryDesktopInputBindings"
-            />
-
+              <SettingsDesktopInputSection
+                :state="inputBindingState"
+                @reset="resetDesktopInputBindings"
+                @set-browser-shortcuts-enabled="setBrowserShortcutsEnabled"
+                @set-push-to-talk-enabled="setPushToTalkEnabled"
+                @set-push-to-talk-mouse-button="setPushToTalkMouseButton"
+                @capture-keyboard="captureKeyboardBinding"
+                @clear-keyboard="clearKeyboardBinding"
+                @set-keyboard="setKeyboardBinding"
+                @retry="retryDesktopInputBindings"
+              />
+            </div>
+          </el-tab-pane>
+          <el-tab-pane :label="t('settings.admin.title')" name="admin" lazy>
             <SettingsAdminSection
               :admin-collapse-names="adminCollapseNames"
               :settings-metadata="settingsMetadata"
@@ -416,14 +445,6 @@
               @reset="resetSettingKey"
             />
           </el-tab-pane>
-          <el-tab-pane :label="t('settings.tabs.runtimeGuide')" name="runtime-guide" lazy>
-            <section class="runtime-guide-section" aria-labelledby="runtime-guide-title">
-              <h2 id="runtime-guide-title">{{ t('settings.runtimeGuide.title') }}</h2>
-              <el-button type="primary" plain @click="openOnboarding">
-                {{ t('settings.runtimeGuide.open') }}
-              </el-button>
-            </section>
-          </el-tab-pane>
           </el-tabs>
         </div>
       </div>
@@ -444,7 +465,7 @@ import { ElCard } from 'element-plus'
 import 'element-plus/es/components/card/style/css'
 import 'element-plus/es/components/tag/style/css'
 import { computed, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElForm, ElFormItem, ElMessage, ElOption, ElSelect, ElTabPane, ElTabs } from 'element-plus'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/table-column/style/css'
@@ -471,15 +492,18 @@ import { useSettingsTtsConfiguration } from '../composables/useSettingsTtsConfig
 import { useSettingsSave } from '../composables/useSettingsSave'
 import { useSettingsBackendToken } from '../composables/useSettingsBackendToken'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
-import { useSettingsPanelLifecycle, type SettingSectionId } from '../composables/useSettingsPanelLifecycle'
+import {
+  advancedSettingSectionIds, commonSettingSectionIds, useSettingsPanelLifecycle, type SettingSectionId,
+} from '../composables/useSettingsPanelLifecycle'
+import AdvancedSettingsLinks from '@/navigation/AdvancedSettingsLinks.vue'
+import CompanionSettingsLinks from '@/navigation/CompanionSettingsLinks.vue'
 import { useSettingsResources } from '../composables/useSettingsResources'
-import { useMemoryIndexRebuild } from '../composables/useMemoryIndexRebuild'
 import { useSettingsLlmModelDiscovery } from '../composables/useSettingsLlmModelDiscovery'
 import { useSettingsLocalRuntime } from '../composables/useSettingsLocalRuntime'
 import { useSettingsRuntimeStatus } from '../composables/useSettingsRuntimeStatus'
 import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
-import { openOnboarding } from '@/domains/onboarding/onboardingEvents'
+import VoiceSelfCheck from '@/domains/onboarding/components/VoiceSelfCheck.vue'
 import SettingsAsrSection, { type AsrSettings } from '../components/SettingsAsrSection.vue'
 import SettingsTtsForm from '../components/SettingsTtsForm.vue'
 import SettingsTtsRuntimeDetails from '../components/SettingsTtsRuntimeDetails.vue'
@@ -498,6 +522,8 @@ import { defaultLlmProfile, llmProfileNeedsApiKey, sanitizeLlmProfile, type LlmP
 import { useSettingsCredentials } from '../composables/useSettingsCredentials'
 import { useSettingsAdmin } from '../composables/useSettingsAdmin'
 import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
+import { buildLlmModelSelectOptions, buildLlmRuntimePresentation, getLlmModelStatusLabel } from '../llmRuntimePresentation'
+import { runtimeSectionLabel } from '../runtimeSectionLabel'
 
 type AlertType = 'success' | 'warning' | 'info' | 'error'
 type LlmProfiles = Record<string, LlmProfile>
@@ -550,6 +576,7 @@ const genieCharactersRequest = useDomainRequest<GenieCharacterResourcesResponse>
 
 const settingsStore = useSettingsStore()
 const route = useRoute()
+const router = useRouter()
 const {
   inputBindingsStore,
   inputBindingState,
@@ -565,42 +592,19 @@ const {
 
 const form = createSettingsForm()
 
-const settingSectionGroups = computed(() => [
-  {
-    id: 'connection',
-    label: t('settings.groups.connection'),
-    items: [
-      { id: 'access' as const, label: t('settings.tabs.access') },
-      { id: 'llm' as const, label: t('settings.tabs.llm') },
-    ],
-  },
-  {
-    id: 'voice',
-    label: t('settings.groups.voice'),
-    items: [
-      { id: 'voice' as const, label: t('settings.tabs.tts') },
-      { id: 'asr' as const, label: t('settings.tabs.asr') },
-      { id: 'svc' as const, label: t('settings.tabs.svc') },
-    ],
-  },
-  {
-    id: 'memory',
-    label: t('settings.groups.memory'),
-    items: [
-      { id: 'memory' as const, label: t('settings.tabs.memory') },
-      { id: 'summary' as const, label: t('settings.tabs.summary') },
-    ],
-  },
-  {
-    id: 'application',
-    label: t('settings.groups.application'),
-    items: [
-      { id: 'resources' as const, label: t('settings.tabs.resources') },
-      { id: 'system' as const, label: t('settings.tabs.system') },
-      { id: 'runtime-guide' as const, label: t('settings.tabs.runtimeGuide') },
-    ],
-  },
-])
+const sectionLabels = {
+  system: 'settings.tabs.system',
+  llm: 'settings.llm.service',
+  voice: 'settings.groups.voice',
+  access: 'settings.tabs.access',
+  asr: 'settings.tabs.asr',
+  memory: 'settings.tabs.memory',
+  summary: 'settings.tabs.summary',
+  svc: 'settings.tabs.svc',
+  resources: 'settings.tabs.resources',
+  admin: 'settings.admin.title',
+} as const satisfies Record<SettingSectionId, string>
+const sectionLabel = (id: SettingSectionId) => t(sectionLabels[id])
 const lastSavedAt = ref('')
 const lastApplied = ref<string[]>([])
 const lastRuntimePending = ref<string[]>([])
@@ -617,7 +621,7 @@ const {
   resetBackendToken
 } = useSettingsBackendToken()
 
-const svcTestResult = ref<{ ok: boolean; message?: string } | null>(null)
+const svcTestResult = ref<{ ready: boolean; reachable: boolean; message?: string } | null>(null)
 const llmProviderPreset = ref<LlmProviderPreset>('custom')
 const llmProfiles = reactive<LlmProfiles>({})
 const llmApiKeyStored = ref(false)
@@ -832,40 +836,19 @@ const llmProviderOptionRows = computed(() => llmProviderOptions.value.map((optio
 const hasLlmEndpoint = computed(() => Boolean(form.llm.base_url.trim() && form.llm.model.trim()))
 const hasLlmApiKey = computed(() => !llmProviderNeedsApiKey.value || Boolean(form.llm.api_key.trim()) || llmApiKeyStored.value)
 const canRequestLlmModels = computed(() => Boolean(normalizeOpenAiBaseUrl(form.llm.base_url) && hasLlmApiKey.value))
-const llmModelSelectOptions = computed(() => {
-  const current = form.llm.model.trim()
-  const options = [...llmModels.value]
-  if (current && !options.includes(current)) {
-    options.unshift(current)
-  }
-  return options
-})
-
-const llmRuntimeLabel = computed(() => {
-  if (serviceApplicationHint('llm')) return serviceApplicationHint('llm')
-  if (llmStatusRequest.loading) return t('settings.llm.runtime.reading')
-  if (llmStatusRequest.error) return t('settings.llm.runtime.failed')
-  const snapshot = llmStatus.value
-  if (!snapshot) return t('settings.llm.runtime.unread')
-  if (snapshot.preconnect_running) return t('settings.llm.runtime.checking')
-  if (snapshot.available && snapshot.last_preconnect_ok !== false) return t('settings.llm.runtime.ready')
-  return t('settings.llm.runtime.offline')
-})
-
-const llmRuntimeTagType = computed<TagType>(() => {
-  const applicationTag = serviceApplicationTag('llm')
-  if (applicationTag) return applicationTag
-  if (llmStatusRequest.error || (llmStatus.value && !llmStatus.value.available)) return 'danger'
-  if (llmStatusRequest.loading || llmStatus.value?.preconnect_running) return 'warning'
-  if (llmStatus.value?.available && llmStatus.value.last_preconnect_ok !== false) return 'success'
-  return 'info'
-})
-
-const llmModelStatusLabel = computed(() => {
-  if (llmModelsRequest.loading) return t('settings.llm.modelsReading')
-  if (llmModelsRequest.error) return llmModelsRequest.error
-  return llmModelStatus.value
-})
+const llmModelSelectOptions = computed(() => buildLlmModelSelectOptions(form.llm.model, llmModels.value))
+const llmRuntimePresentation = computed(() => buildLlmRuntimePresentation({
+  applicationHint: serviceApplicationHint('llm'),
+  applicationTag: serviceApplicationTag('llm'),
+  loading: llmStatusRequest.loading,
+  error: llmStatusRequest.error || '',
+  snapshot: llmStatus.value,
+}, t))
+const llmRuntimeLabel = computed(() => llmRuntimePresentation.value.label)
+const llmRuntimeTagType = computed(() => llmRuntimePresentation.value.tagType)
+const llmModelStatusLabel = computed(() => getLlmModelStatusLabel({
+  loading: llmModelsRequest.loading, error: llmModelsRequest.error || '', status: llmModelStatus.value,
+}, t))
 
 const saveStatusType = computed<AlertType>(() => {
   if (saveBusy.value) return 'warning'
@@ -892,14 +875,15 @@ const saveStatusDetail = computed(() => {
   if (pendingSavePatch.value) return t('settings.status.pendingDetail')
   if (settingsReadbackFailed.value) return t('settings.messages.readbackFailed')
   if (failedSavePatch.value) return t('settings.status.retrySaveDetail')
-  if (saveError.value) return saveError.value
+  if (saveError.value) return t('settings.status.saveUnconfirmed')
   if (runtimeStatusRequest.error) return t('settings.status.runtimeUnknown')
-  if (runtimeFailedSections.value.length) return t('settings.status.runtimeFailed', { items: runtimeFailedSections.value.join(' / ') })
-  if (lastRuntimePending.value.length) return t('settings.status.runtimePending', { items: lastRuntimePending.value.join(' / ') })
-  if (lastApplied.value.length) return t('settings.status.serviceApplied', { items: lastApplied.value.join(' / ') })
+  if (runtimeFailedSections.value.length) return t('settings.status.runtimeFailed', { items: runtimeSectionNames(runtimeFailedSections.value) })
+  if (lastRuntimePending.value.length) return t('settings.status.runtimePending', { items: runtimeSectionNames(lastRuntimePending.value) })
+  if (lastApplied.value.length) return t('settings.status.serviceApplied', { items: runtimeSectionNames(lastApplied.value) })
   if (lastSavedAt.value) return t('settings.status.recent', { time: lastSavedAt.value })
   return ''
 })
+const runtimeSectionNames = (sections: string[]) => [...new Set(sections.map(section => runtimeSectionLabel(section, t)))].join(t('settings.status.sectionSeparator'))
 
 const recordSettingsSaved = (result: Pick<SettingsMutationResponse, 'runtime_applied' | 'runtime_changed' | 'runtime_reload'>) => {
   const applied = result.runtime_applied || []
@@ -959,31 +943,19 @@ const handleMemoryBackendChange = (value: string | number | boolean) => {
   setMemoryBackend(String(value))
 }
 
-const {
-  memoryIndexStatus,
-  memoryIndexStatusLoading,
-  memoryIndexStatusError,
-  memoryRebuildJob,
-  memoryRebuildError,
-  memoryRebuildCancelling,
-  memoryRebuildRefreshing,
-  memoryIndexWorking,
-  refreshMemoryIndexStatus,
-  stopMemoryRebuildPolling,
-  applyMemoryRebuildJob,
-  refreshMemoryRebuild,
-  cancelMemoryRebuild,
-  handleRebuildMemoryIndex,
-} = useMemoryIndexRebuild({
-  isUnmounted: () => isUnmounted(),
-  isMemorySectionVisible: () => isSectionVisible('memory'),
-  getBackend: () => form.memory.backend,
-  flushPendingSave,
-  translate: t,
-  notifySuccess: (message) => ElMessage.success(message),
-  notifyWarning: (message) => ElMessage.warning(message),
-})
-void applyMemoryRebuildJob
+const openingMemoryIndex = ref(false)
+const openMemoryIndex = async () => {
+  if (openingMemoryIndex.value) return
+  const workspaceId = route.params.workspaceId
+  openingMemoryIndex.value = true
+  try {
+    if (!(await flushPendingSave()) || !isActive() || isUnmounted()) return
+    if (route.name !== 'settings' || route.params.workspaceId !== workspaceId) return
+    await router.push({ name: 'memory', params: { workspaceId }, query: { view: 'index' } })
+  } finally {
+    openingMemoryIndex.value = false
+  }
+}
 
 const handleSystemThemeChange = (value: string | number | boolean) => {
   const rawTheme = String(value || 'light')
@@ -1023,7 +995,6 @@ const {
 
 const saveSvcField = (field: keyof SvcSettings, value: string | number) => {
   form.svc[field] = value as never
-  svcTestResult.value = null
   debouncedSave({ svc: { [field]: value } })
 }
 
@@ -1036,9 +1007,14 @@ const resetSvcSettings = () => {
     timeout: 120,
   }
   Object.assign(form.svc, defaults)
-  svcTestResult.value = null
   debouncedSave({ svc: defaults })
 }
+
+const svcConfigKey = () => JSON.stringify(form.svc)
+watch(svcConfigKey, () => {
+  testSvcRequest.reset()
+  svcTestResult.value = null
+}, { flush: 'sync' })
 
 const openServiceSettings = async (section: 'llm' | 'voice' | 'asr') => {
   if (!(await flushPendingSave()) || isUnmounted()) return
@@ -1053,9 +1029,11 @@ const handleTestLlm = async () => {
   if (res?.ready ?? res?.ok ?? res?.status === 'ok') {
     ElMessage.success(t('settings.messages.llmOk'))
   } else if (res) {
-    ElMessage.error(t('settings.messages.llmFailed', { message: res.message || t('common.error.unknown') }))
+    console.info('[Settings] Chat model connection test returned an unavailable status:', res.message)
+    ElMessage.error(t('settings.status.llmConnectionFailed'))
   } else {
-    ElMessage.error(testLlmRequest.error || t('common.error.unknown'))
+    console.info('[Settings] Chat model connection test request failed:', testLlmRequest.error)
+    ElMessage.error(t(res ? 'settings.status.llmConnectionFailed' : 'settings.status.llmTestUnconfirmed'))
   }
 }
 
@@ -1074,7 +1052,10 @@ const queueTtsWarmup = async () => {
   const snapshot = ttsStatus.value
   if (warmupTtsRequest.loading || snapshot?.warmup_done || snapshot?.warmup_running || snapshot?.warming_up) return
   const result = await warmupTts()
-  if (!result && !isUnmounted()) ElMessage.error(warmupTtsRequest.error || t('settings.messages.ttsWarmupFailed'))
+  if (!result && !isUnmounted()) {
+    console.info('[Settings] Voice warmup request failed:', warmupTtsRequest.error)
+    ElMessage.error(t('settings.messages.ttsWarmupFailed'))
+  }
   if (result?.ok && isSectionVisible('voice')) {
     void loadTtsStatus()
   }
@@ -1092,9 +1073,11 @@ const handleWarmupTts = async () => {
   if (result?.ok || result?.queued) {
     ElMessage.success(t('settings.messages.ttsWarmupQueued'))
   } else if (result) {
-    ElMessage.error(result.message || t('settings.messages.ttsWarmupFailed'))
+    console.info('[Settings] Voice warmup returned an unavailable status:', result.message)
+    ElMessage.error(t('settings.messages.ttsWarmupFailed'))
   } else {
-    ElMessage.error(warmupTtsRequest.error || t('settings.messages.ttsWarmupFailed'))
+    console.info('[Settings] Voice warmup request failed:', warmupTtsRequest.error)
+    ElMessage.error(t('settings.messages.ttsWarmupFailed'))
   }
 }
 
@@ -1107,27 +1090,26 @@ const handleTestTts = async () => {
   if (res?.ready ?? res?.ok ?? res?.status === 'ok') {
     ElMessage.success(t('settings.messages.ttsOk'))
   } else if (res) {
-    ElMessage.error(t('settings.messages.ttsFailed', { message: res.message || t('settings.messages.ttsHint') }))
+    console.info('[Settings] TTS test returned an unavailable status:', res.message)
+    ElMessage.error(t('settings.messages.ttsFailed', { message: t('settings.messages.ttsHint') }))
   } else {
-    ElMessage.error(testTtsRequest.error || t('common.error.unknown'))
+    console.info('[Settings] TTS test request failed:', testTtsRequest.error)
+    ElMessage.error(t('settings.messages.ttsFailed', { message: t('settings.messages.ttsHint') }))
   }
 }
 
 const handleTestSvc = async () => {
-  if (!(await flushPendingSave()) || isUnmounted()) return
+  const tested = svcConfigKey()
+  if (!(await flushPendingSave()) || !isActive() || isUnmounted() || tested !== svcConfigKey() || testSvcRequest.loading) return
   svcTestResult.value = null
-  const tested = JSON.stringify(form.svc)
   const res = await testSvc()
-  if (isUnmounted() || tested !== JSON.stringify(form.svc)) return
-  if (res?.ready ?? res?.ok ?? res?.status === 'ok') {
-    svcTestResult.value = { ok: true, message: res.message }
-    ElMessage.success(res.message || t('settings.messages.svcOk'))
-  } else if (res) {
-    svcTestResult.value = { ok: false, message: res.message }
-    ElMessage.error(t('settings.messages.svcFailed', { message: res.message || t('common.error.unknown') }))
-  } else {
-    svcTestResult.value = { ok: false, message: testSvcRequest.error || t('common.error.unknown') }
-  }
+  if (isUnmounted() || tested !== svcConfigKey() || (!res && !testSvcRequest.error)) return
+  const reachable = res?.reachable === true
+  const ready = reachable && res?.ready === true && res.ok === true
+  const diagnostic = res?.message || testSvcRequest.error || undefined
+  svcTestResult.value = { ready, reachable, message: diagnostic }
+  if (ready) ElMessage.success(t('settings.svc.modelReady'))
+  else console.info('[Settings] SVC service check returned an unavailable status:', diagnostic)
 }
 
 const handleLlmModelChange = (value: string | number | boolean) => {
@@ -1230,7 +1212,7 @@ const {
   saveOwner, captureFormDraft, hydratePreservingDraft,
   beginSettingsMutation, finishSettingsMutation, recordSettingsSaved, refreshRuntimeApplication,
   isCredentialKey, isSensitiveDeleting, setSensitiveDeleting, removeQueuedCredential, publishCredentialDeletion,
-  isSystemSectionVisible: () => isSectionVisible('system'),
+  isAdminSectionVisible: () => isSectionVisible('admin'),
 })
 
 const refreshSettingsSection = async (section: SettingSectionId): Promise<void> => {
@@ -1246,32 +1228,34 @@ const refreshSettingsSection = async (section: SettingSectionId): Promise<void> 
       await Promise.all([refreshRuntimeApplication(), loadTtsStatus(), loadGenieCharacters()])
       if (isSectionVisible('voice')) await queueTtsWarmup()
       break
-    case 'memory':
-      await Promise.all([refreshMemoryIndexStatus(), memoryIndexWorking.value ? refreshMemoryRebuild() : undefined])
-      break
     case 'resources':
       await refreshResourcePanel()
       break
     case 'system':
-      await Promise.all([inputBindingsStore.load(), adminCollapseNames.value.includes('metadata') ? loadSettingsAdmin() : undefined])
+      await inputBindingsStore.load()
+      break
+    case 'admin':
+      if (adminCollapseNames.value.includes('metadata')) await loadSettingsAdmin()
       break
     case 'svc':
-    case 'runtime-guide':
       await refreshRuntimeApplication()
       break
   }
 }
 
 const {
-  activeSection, isActive, isUnmounted, isSectionVisible,
+  activeSection, advancedSettingsOpen, selectSection, toggleAdvancedSettings, isActive, isUnmounted, isSectionVisible,
   refreshActivatedSettings, refreshActiveSection, handleResourceProgressVisibility,
 } = useSettingsPanelLifecycle({
   route, settings, settingsRequest, loadSettings, captureFormDraft, hydratePreservingDraft,
   saveInFlight, notifySaveIdle, waitForSaveIdle, refreshSettingsSection, refreshRuntimeApplication,
-  scheduleRuntimeStatusPoll, stopRuntimeStatusPoll, stopMemoryRebuildPolling,
+  scheduleRuntimeStatusPoll, stopRuntimeStatusPoll,
   stopResourceProgressPolling, stopLlmModelDiscoveryTimer, invalidateLlmModelDiscovery,
 })
-void refreshActivatedSettings
+const retrySettingsLoad = async () => {
+  await refreshActivatedSettings()
+  await refreshActiveSection()
+}
 void refreshActiveSection
 void handleResourceProgressVisibility
 

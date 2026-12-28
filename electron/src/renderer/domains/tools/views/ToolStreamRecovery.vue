@@ -1,15 +1,19 @@
 <template>
+  <div v-if="auditError" role="alert">
+    <p>{{ t("tools.recovery.auditUnavailable") }}</p>
+    <el-button size="small" plain :loading="panel.loadingStreamActions" @click="emit('retry-audit')">
+      {{ t("tools.recovery.retryAudit") }}
+    </el-button>
+    <details>
+      <summary>{{ t("tools.diagnosticDetails") }}</summary>
+      <p>{{ redactDiagnosticText(auditError) }}</p>
+    </details>
+  </div>
   <p v-if="panel.actionResult" role="status" aria-live="polite">
     {{ panel.actionResult }}
   </p>
   <div v-if="panel.uncertainStreamRequest" role="alert">
-    <p>
-      {{
-        t("tools.recovery.pendingEffects", {
-          requestId: panel.uncertainStreamRequest,
-        })
-      }}
-    </p>
+    <p>{{ t("tools.recovery.pendingEffects") }}</p>
     <el-button
       size="small"
       plain
@@ -51,6 +55,10 @@
         >
       </template>
     </template>
+    <details>
+      <summary>{{ t("tools.diagnosticDetails") }}</summary>
+      <code>{{ panel.uncertainStreamRequest }}</code>
+    </details>
   </div>
 </template>
 
@@ -58,10 +66,13 @@
 import { ElButton } from "element-plus";
 import "element-plus/es/components/button/style/css";
 import { t } from "@/i18n";
+import { redactDiagnosticText } from "@/app/runtime/companionDiagnosticExport";
 import type { useToolPanelStream } from "../composables/useToolPanelStream";
 import type { UnwrapNestedRefs } from "vue";
 
 defineProps<{
   panel: UnwrapNestedRefs<ReturnType<typeof useToolPanelStream>>;
+  auditError?: string;
 }>();
+const emit = defineEmits<{ "retry-audit": [] }>();
 </script>

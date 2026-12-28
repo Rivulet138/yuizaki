@@ -86,7 +86,10 @@
                             @click.stop
                           >{{ artifact.name || artifact.id || 'artifact' }}</a>
                         </small>
-                        <small v-if="step.error" class="agent-step-error">{{ step.error }}</small>
+                        <div v-if="step.error" class="agent-step-error">
+                          <small>{{ t('chatPanel.message.stepFailed') }}</small>
+                          <details><summary>{{ t('chat.feedback.errorDetails') }}</summary><small>{{ step.error }}</small></details>
+                        </div>
                       </span>
                     </li>
                   </ol>
@@ -193,7 +196,7 @@
             <button type="button" @click="emit('copy', message.content); emit('close-context-menu')">{{ t('chatPanel.message.copy') }}</button>
             <button type="button" @click="emit('quote', message); emit('close-context-menu')">{{ t('chatPanel.message.quote') }}</button>
             <button type="button" @click="emit('start-edit', index, message); emit('close-context-menu')">{{ t('chatPanel.message.edit') }}</button>
-            <button type="button" @click="emit('translate', message, index); emit('close-context-menu')">{{ t('chatPanel.message.translate') }}</button>
+            <button type="button" :disabled="messageTranslatingIndex !== null" @click="emit('translate', message, index); emit('close-context-menu')">{{ t('chatPanel.message.translate') }}</button>
             <button type="button" :disabled="isGenerating" @click="emit('set-context-start', index); emit('close-context-menu')">{{ t('chatPanel.message.contextStart') }}</button>
             <button type="button" :disabled="!canRegenerateFromIndex(index)" @click="emit('regenerate', index); emit('close-context-menu')">
               {{ message.role === 'assistant' ? t('chatPanel.message.regenerate') : t('chatPanel.message.resendFromHere') }}

@@ -137,7 +137,7 @@ describe('session persona editor ownership and inheritance', () => {
     toggle('scenario', true)
     sessionStore.updateSession.mockRejectedValueOnce(new Error('Save rejected'))
     await state.save()
-    expect(state.error.value).toBe('Save rejected')
+    expect(state.error.value).toBe('promptPanel.persona.sessionSaveFailed')
     expect(state.saving.value).toBe(false)
     expect(state.dirty.value).toBe(true)
     await state.save()
@@ -148,6 +148,6 @@ describe('session persona editor ownership and inheritance', () => {
   it('reports session loading failures', async () => {
     sessionStore.loadSessions.mockRejectedValueOnce(new Error('Load rejected'))
     await state.loadSessions()
-    expect(state.error.value).toBe('Load rejected')
+    expect(state.error.value).toBe('promptPanel.persona.sessionLoadFailed')
   })
 })

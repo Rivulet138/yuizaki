@@ -1,7 +1,7 @@
 <template>
   <PanelShell :title="t('petControl.title')" tone="companion">
     <el-alert v-if="catalogLoadError" :title="catalogLoadError" type="warning" :closable="false" />
-    <el-alert v-if="displayLoadError" :title="t('petControl.displayUnavailable', { error: displayLoadError })" type="warning" :closable="false" />
+    <el-alert v-if="displayLoadError" :title="displayLoadError" type="warning" :closable="false" />
     <template #actions>
       <el-button :icon="Clock" plain @click="relationshipHistoryVisible = true">{{ t('petControl.relationshipHistory') }}</el-button>
     </template>
@@ -636,9 +636,13 @@ const scheduleReadyRetry = () => {
 }
 
 const errorMessage = (error: unknown, fallback: string): string => {
-  const message = error instanceof Error && error.message ? error.message : fallback
+  console.warn('[PetControlPanel] Desktop pet operation failed:', error)
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
   if (message.includes('Local model not found') || message.includes('Local VRM asset not found') || message.includes('Local model asset not found')) {
-    return t('petControl.error.modelNotFoundSuffix', { message, hint: t('petControl.model.refreshHint') })
+    return t('petControl.error.modelNotFound', { hint: t('petControl.model.refreshHint') })
+  }
+  if (/live2dcubismcore\.min\.js|Cubism 4 runtime|Cubism Core/i.test(message)) {
+    return t('petControl.error.live2dRuntimeUnavailable')
   }
   if (message.includes('FileReferences.Moc')) {
     return t('petControl.error.live2dMissingMoc')
@@ -647,10 +651,7 @@ const errorMessage = (error: unknown, fallback: string): string => {
     return t('petControl.error.live2dMissingTextures')
   }
   if (message.includes('missing or unsafe referenced assets')) {
-    return message.replace(
-      'Live2D model has missing or unsafe referenced assets:',
-      t('petControl.error.live2dUnsafeAssets'),
-    )
+    return t('petControl.error.live2dUnsafeAssets')
   }
   if (message.includes('model directory is outside the model library')) {
     return t('petControl.error.live2dOutsideLibrary')
@@ -667,7 +668,7 @@ const errorMessage = (error: unknown, fallback: string): string => {
   if (message.includes('Imported model was copied, but it could not be indexed')) {
     return t('petControl.error.importIndexFailed')
   }
-  return message
+  return fallback
 }
 
 const runPetOperation = async <T,>(
@@ -755,7 +756,7 @@ const refresh = async () => {
     ])
     if (requestId !== refreshSequence || !pageLifecycle.active.value) return
     catalogLoadError.value = nextCatalog.status === 'rejected' ? errorMessage(nextCatalog.reason, t('petControl.catalogLoadFailed')) : ''
-    displayLoadError.value = nextDisplays.status === 'rejected' ? errorMessage(nextDisplays.reason, t('petControl.displayLoadFailed')) : ''
+    displayLoadError.value = nextDisplays.status === 'rejected' ? errorMessage(nextDisplays.reason, t('petControl.displayUnavailable')) : ''
     hasLoadedState.value = true
     if (stateRequestId === stateWriteSequence && !operationLoading.value) {
       if (nextState.status === 'fulfilled') applyState(nextState.value)
@@ -998,7 +999,15 @@ const sendAvatarAction = async (action: AvatarAction, successMessage: string) =>
     operationMessage.value = t('petControl.actionAccepted')
   } else {
     operationAlertType.value = 'warning'
-    operationMessage.value = result.message ?? t('petControl.avatar.status', { status: result.status })
+    console.warn('[PetControlPanel] Model action did not complete:', result.status, result.message)
+    switch (result.status) {
+      case 'interrupted': operationMessage.value = t('petControl.avatar.interrupted'); break
+      case 'degraded': operationMessage.value = t('petControl.avatar.partial'); break
+      case 'rejected': operationMessage.value = t('petControl.avatar.rejected'); break
+      case 'dropped': operationMessage.value = t('petControl.avatar.dropped'); break
+      case 'timeout': operationMessage.value = t('petControl.avatar.timeout'); break
+      default: operationMessage.value = t('petControl.avatar.unknown')
+    }
   }
 }
 

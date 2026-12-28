@@ -115,7 +115,7 @@ const filteredPluginRows = computed(() => {
   const keyword = searchQuery.value.trim().toLowerCase()
   return props.pluginRows.filter((plugin) => {
     if (statusFilter.value === 'problem') {
-      if (plugin.status === 'loaded') return false
+      if (!plugin.status || plugin.status === 'loaded') return false
     } else if (statusFilter.value !== 'all' && plugin.status !== statusFilter.value) {
       return false
     }

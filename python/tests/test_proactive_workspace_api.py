@@ -31,6 +31,7 @@ REQUESTS = [
     pytest.param("POST", FRAMES_PATH + "/rebuild", {"limit": 23}, "rebuild", (23,), id="frames-rebuild"),
     pytest.param("DELETE", FRAMES_PATH + "/frame-1", None, "delete_frame", ("frame-1",), id="frame-delete"),
     pytest.param("POST", FEEDBACK_PATH, FEEDBACK, "feedback", (FEEDBACK,), id="feedback"),
+    pytest.param("GET", FEEDBACK_PATH, None, "feedback_opportunity", (), id="feedback-opportunity"),
     pytest.param("GET", SUMMARY_PATH, None, "feedback_summary", (), id="feedback-summary"),
 ]
 
@@ -47,6 +48,7 @@ def _client(endpoints):
         activity_frames_rebuild_handler=endpoints["rebuild"],
         activity_frame_delete_handler=endpoints["delete_frame"],
         proactive_feedback_handler=endpoints["feedback"],
+        proactive_feedback_opportunity_handler=endpoints["feedback_opportunity"],
         proactive_feedback_summary_handler=endpoints["feedback_summary"],
     ))
     return TestClient(app)
@@ -55,7 +57,7 @@ def _client(endpoints):
 @pytest.fixture
 def routed_service():
     service = Mock(spec=ActivityFrameService)
-    for name in ("get_settings", "patch_settings", "list_frames", "rebuild", "feedback", "feedback_summary"):
+    for name in ("get_settings", "patch_settings", "list_frames", "rebuild", "feedback", "feedback_opportunity", "feedback_summary"):
         getattr(service, name).return_value = {"workspaceId": "workspace-a"}
     service.delete_frame.return_value = True
     active_provider = Mock(side_effect=AssertionError("HTTP endpoints must not resolve the active workspace"))

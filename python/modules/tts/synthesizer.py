@@ -9,6 +9,8 @@ import asyncio
 import logging
 import tempfile
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -20,14 +22,17 @@ from modules.tts.capabilities import (
     TTSOutputTransport,
     resolve_tts_provider_capabilities,
 )
+from modules.tts.companion_voice import CompanionVoiceOverride
 from modules.tts.genie_runtime import (
     generate_wav as _generate_wav,
+    predefined_reference,
     resolve_genie_character as _resolve_genie_character,
     test_text_for_language as _test_text_for_language,
 )
 from modules.tts.inference import (
     GENIE_PCM_SAMPLE_RATE,
     TTSInferenceMixin,
+    _safe_send,
 )
 from modules.tts.streaming import TTSStreamingMixin
 from modules.tts.latency_metrics import (
@@ -418,13 +423,51 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
     def is_enabled(self) -> bool:
         return self._available
 
-    async def synthesize(self, ws: Any, gen: Any) -> None:
+    @contextmanager
+    def _companion_reference(self, voice: CompanionVoiceOverride) -> Iterator[None]:
+        """Use a turn's reference while holding the engine lock, then restore its default."""
+        default = (self._ref_audio, self._ref_text, self._language)
+        if not self._ref_audio and not self._model_dir:
+            default = predefined_reference(self._character)
+        if not default[0] or not default[1]:
+            raise ValueError("Genie-TTS needs a global reference for the selected custom model")
+
+        default_audio, default_transcript, reference_language = default
+        audio = default_audio
+        if voice.ref_audio:
+            path = resolve_optional_backend_path(voice.ref_audio)
+            if path is None or not path.is_file():
+                raise FileNotFoundError(f"TTS reference audio not found: {voice.ref_audio}")
+            if path.suffix.lower() not in {".wav", ".flac", ".ogg", ".aiff", ".aif"}:
+                raise ValueError(f"Unsupported Genie-TTS reference audio format: {path.suffix}")
+            audio = str(path)
+        transcript = voice.ref_text or default_transcript
+        language = _normalize_genie_language(voice.lang) if voice.lang and voice.lang != "auto" else reference_language
+
+        # Genie caches prompt features by file path, even when its language changes.
+        clear_cache = getattr(self._genie, "clear_reference_audio_cache", None)
+        try:
+            if language != reference_language and callable(clear_cache):
+                clear_cache()
+            self._genie.set_reference_audio(self._character, audio, transcript, language=language)
+            yield
+        finally:
+            if language != reference_language and callable(clear_cache):
+                clear_cache()
+            self._genie.set_reference_audio(self._character, default_audio, default_transcript, language=reference_language)
+
+    def _utterance_language(self, text: str, voice: CompanionVoiceOverride | None) -> str:
+        if voice and voice.lang:
+            return _resolve_utterance_language(text, voice.lang, _normalize_genie_language(voice.lang))
+        return _resolve_utterance_language(text, self._configured_language, self._language)
+
+    async def synthesize(self, ws: Any, gen: Any, *, voice: CompanionVoiceOverride | None = None) -> None:
         raw_text = getattr(gen, "full_text", "")
         text = raw_text.strip() if isinstance(raw_text, str) else ""
         if text:
-            await self._synthesize_text(ws, gen, text)
+            await self._synthesize_text(ws, gen, text, voice)
 
-    async def _synthesize_text(self, ws: Any, gen: Any, text: str) -> None:
+    async def _synthesize_text(self, ws: Any, gen: Any, text: str, voice: CompanionVoiceOverride | None) -> None:
         ready_started = time.perf_counter()
         if hasattr(gen, "mark"):
             gen.mark("tts_requested")
@@ -437,8 +480,8 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
         generation_started = time.perf_counter()
         try:
             wav_path = self.audio_cache_dir / f"{gid}.wav"
-            language = _resolve_utterance_language(text, self._configured_language, self._language)
-            await self._run_cancellable_inference(gen, text, wav_path, language)
+            language = self._utterance_language(text, voice)
+            await self._run_cancellable_inference(gen, text, wav_path, language, voice)
             if gen.invalidated or gen.cancel.is_set():
                 return
             if hasattr(gen, "mark"):

@@ -9,7 +9,7 @@ const mocks = vi.hoisted(() => ({
     clearConversationMessages: vi.fn(), clearContext: vi.fn(),
   },
   session: { noteMessageDeleted: vi.fn(), noteMessagesDeleted: vi.fn(), noteSessionMessagesCleared: vi.fn() },
-  confirm: vi.fn(), success: vi.fn(), error: vi.fn(), info: vi.fn(),
+  confirm: vi.fn(), success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn(),
   softForgetDoc: vi.fn(), push: vi.fn(),
 }))
 vi.mock('@/stores/chatStore', () => ({ useChatStore: () => mocks.store }))
@@ -81,7 +81,7 @@ describe('message actions and feedback', () => {
   it('saves and resends an edit while updating the source session count', async () => {
     const state = setup()
     mocks.store.updateMessage.mockResolvedValue(true)
-    mocks.store.regenerateFromMessage.mockResolvedValue(2)
+    mocks.store.regenerateFromMessage.mockResolvedValue({ removed: 2, sent: true })
     state.startMessageEdit(0, state.chatState.messages[0]!)
     state.editingMessage.content = ' edited '
     await state.saveMessageEdit(true)
@@ -89,6 +89,21 @@ describe('message actions and feedback', () => {
     expect(mocks.store.regenerateFromMessage).toHaveBeenCalledWith(0, 'w')
     expect(mocks.session.noteMessagesDeleted).toHaveBeenCalledWith('a', 2)
     expect(state.editingMessage).toEqual({ index: -1, content: '', saving: false })
+  })
+
+  it('resends the edited message rather than whatever now occupies its old position', async () => {
+    const state = setup()
+    let saved!: (ok: boolean) => void
+    mocks.store.updateMessage.mockReturnValueOnce(new Promise<boolean>(resolve => { saved = resolve }))
+    mocks.store.regenerateFromMessage.mockResolvedValueOnce({ removed: 0, sent: false })
+    state.startMessageEdit(0, state.chatState.messages[0]!)
+    const pending = state.saveMessageEdit(true)
+    state.chatState.messages.unshift({ role: 'user', content: 'Another message' })
+    saved(true)
+    await pending
+    expect(mocks.store.regenerateFromMessage).toHaveBeenCalledWith(1, 'w')
+    expect(mocks.success).not.toHaveBeenCalled()
+    expect(mocks.warning).toHaveBeenCalledWith('chat.feedback.savedNotResent')
   })
 
   it('routes corrections and removes forgotten memory sources and matching trace entries', async () => {

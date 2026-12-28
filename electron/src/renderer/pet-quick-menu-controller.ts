@@ -103,9 +103,8 @@ export class PetQuickMenuController {
 
 		addButton(t("petRenderer.menu.openChat"), () => window.live2dApi?.pet.openChatCenter?.());
 		addButton(t("petRenderer.menu.lockToggle"), () => window.live2dApi?.pet.setLocked?.(!this.options.isLocked()));
-		addButton(t("petRenderer.menu.snapBottomRight"), () => window.live2dApi?.pet.snapBottomRight?.());
 		addButton(t("petRenderer.menu.clickThrough"), () => window.live2dApi?.pet.setClickThrough?.(true));
-		addButton(t("petRenderer.menu.reloadModel"), () => window.live2dApi?.pet.reloadRenderer?.());
+		addButton(t("chat.petSettings"), () => window.live2dApi?.pet.openControlPanel?.());
 		addButton(t("petRenderer.menu.close"), () => undefined);
 
 		document.body.appendChild(menu);

@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { memoryClient } from '@/api/clients/memory-client'
 import type { MemoryIndexRebuildJob, MemoryIndexStatus } from '@/api/clients/memory-client'
+import { settingsClient } from '@/api/clients/settings-client'
 import { t } from '@/i18n'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { getMemoryIndexUiStatus } from '../memory-index-status'
@@ -11,20 +12,18 @@ const rebuildTerminalStates = new Set<MemoryIndexRebuildJob['state']>(['cancelle
 interface MemoryIndexOptions {
   canReadMemory: () => boolean
   isDisposed: () => boolean
-  getDocCount: () => number
-  isLoadingDocs: () => boolean
-  refreshMemoryState: () => Promise<void>
+  refreshAfterRebuild: () => Promise<void>
 }
 
 export function useMemoryIndex({
   canReadMemory,
   isDisposed,
-  getDocCount,
-  isLoadingDocs,
-  refreshMemoryState,
+  refreshAfterRebuild,
 }: MemoryIndexOptions) {
   const indexStatus = ref<MemoryIndexStatus | null>(null)
-  const rebuildIndexLoading = ref(false)
+  const rebuildStarting = ref(false)
+  const rebuildMonitoring = ref(false)
+  const rebuildIndexLoading = computed(() => rebuildStarting.value || rebuildMonitoring.value)
   let activeRebuildJobId = ''
   let rebuildMonitorSequence = 0
   const lastObservedRebuildJob = ref<MemoryIndexRebuildJob | null>(null)
@@ -36,12 +35,22 @@ export function useMemoryIndex({
     const lastJob = lastObservedRebuildJob.value
     return indexStatus.value?.job ?? (lastJob && rebuildTerminalStates.has(lastJob.state) ? lastJob : null)
   })
-  const indexUiStatus = computed(() => getMemoryIndexUiStatus(indexStatus.value, isLoadingDocs()))
+  const hasOngoingRebuild = computed(() => {
+    const job = lastObservedRebuildJob.value
+    return job !== null && !rebuildTerminalStates.has(job.state)
+  })
+  const indexUiStatus = computed(() => getMemoryIndexUiStatus(indexStatus.value, indexStatusRefreshing.value))
   const indexStatusLabel = computed(() => indexUiStatus.value.label)
   const indexAvailabilityLabel = computed(() => indexUiStatus.value.availabilityLabel)
   const indexStatusTone = computed(() => indexUiStatus.value.tone)
 
   const invalidateIndexStatusRead = () => { indexStatusSequence += 1 }
+
+  const isOlderRebuildSnapshot = (job: MemoryIndexRebuildJob, previous: MemoryIndexRebuildJob) =>
+    job.job_id === previous.job_id && (
+      (rebuildTerminalStates.has(previous.state) && !rebuildTerminalStates.has(job.state))
+      || Date.parse(job.updated_at) < Date.parse(previous.updated_at)
+    )
 
   const refreshIndexStatus = async () => {
     if (!canReadMemory()) return
@@ -49,30 +58,32 @@ export function useMemoryIndex({
     try {
       const result = await memoryClient.getIndexStatus()
       if (!canReadMemory() || sequence !== indexStatusSequence) return
-      indexStatus.value = result
-      const job = indexStatus.value.job
+      const previous = lastObservedRebuildJob.value
+      const status = result.job && previous && isOlderRebuildSnapshot(result.job, previous)
+        ? { ...result, status: indexStatus.value?.status ?? result.status, job: previous }
+        : result
+      indexStatus.value = status
+      const job = status.job
       if (job) {
         lastObservedRebuildJob.value = job
         rebuildMonitorError.value = ''
-      } else if (lastObservedRebuildJob.value && !rebuildTerminalStates.has(lastObservedRebuildJob.value.state)) {
+      } else if (hasOngoingRebuild.value) {
         rebuildMonitorError.value = t('memoryPanel.rebuildJobMissing')
-        activeRebuildJobId = ''
-        rebuildMonitorSequence += 1
-        rebuildIndexLoading.value = false
+        lastObservedRebuildJob.value = null
       }
       if (job && !rebuildTerminalStates.has(job.state)) {
-        rebuildIndexLoading.value = true
+        rebuildMonitoring.value = true
         if (activeRebuildJobId !== job.job_id) void monitorMemoryIndexRebuild(job.job_id, false)
       } else {
         stopRebuildMonitoring()
-        rebuildIndexLoading.value = false
       }
+      return { status, sequence }
     } catch (error) {
       if (!canReadMemory() || sequence !== indexStatusSequence) return
       const message = describeFailure(error, t('memoryPanel.indexStatusReadFailed'))
       indexStatus.value = {
         status: 'error',
-        count: getDocCount(),
+        count: 0,
         backend: 'unavailable',
         healthy: false,
         message,
@@ -103,26 +114,23 @@ export function useMemoryIndex({
   const stopRebuildMonitoring = () => {
     rebuildMonitorSequence += 1
     activeRebuildJobId = ''
-    rebuildIndexLoading.value = false
+    rebuildMonitoring.value = false
     if (rebuildPollTimer !== null) window.clearTimeout(rebuildPollTimer)
     rebuildPollTimer = null
     finishRebuildWait?.()
     finishRebuildWait = null
   }
 
-  const projectRebuildJob = (job: MemoryIndexRebuildJob, indexState: string) => {
+  const projectRebuildJob = (job: MemoryIndexRebuildJob, indexState: string, fromPoll = false) => {
     if (isDisposed()) return
     const previous = lastObservedRebuildJob.value
-    if (previous?.job_id === job.job_id) {
-      if (rebuildTerminalStates.has(previous.state) && !rebuildTerminalStates.has(job.state)) return
-      if (Date.parse(previous.updated_at) > Date.parse(job.updated_at)) return
-    }
-    indexStatusSequence += 1
+    if (previous && isOlderRebuildSnapshot(job, previous)) return
+    if (!fromPoll || rebuildTerminalStates.has(job.state)) invalidateIndexStatusRead()
     lastObservedRebuildJob.value = job
     const current = indexStatus.value
     indexStatus.value = {
       status: indexState,
-      count: current?.count ?? getDocCount(),
+      count: current?.count ?? 0,
       backend: current?.backend,
       healthy: current?.healthy,
       message: current?.message,
@@ -136,7 +144,7 @@ export function useMemoryIndex({
     stopRebuildMonitoring()
     const monitorSequence = ++rebuildMonitorSequence
     activeRebuildJobId = jobId
-    rebuildIndexLoading.value = true
+    rebuildMonitoring.value = true
     rebuildMonitorError.value = ''
     let polls = 0
     try {
@@ -144,14 +152,14 @@ export function useMemoryIndex({
         if (++polls > 240) throw new Error(t('memoryPanel.trackingStopped'))
         const response = await memoryClient.getIndexRebuildJob(jobId)
         if (!canReadMemory() || activeRebuildJobId !== jobId || monitorSequence !== rebuildMonitorSequence) return
-        projectRebuildJob(response.job, response.index_status)
+        projectRebuildJob(response.job, response.index_status, true)
         const observed = lastObservedRebuildJob.value
         const job = observed?.job_id === jobId ? observed : response.job
         if (rebuildTerminalStates.has(job.state)) {
           if (job.state === 'completed') {
             const indexedCount = Number(job.result?.indexed_count ?? job.processed_count)
             if (announceCompletion) ElMessage.success(t('memoryPanel.indexRebuilt', { count: indexedCount }))
-            await refreshMemoryState()
+            await refreshAfterRebuild()
           } else if (job.state === 'cancelled') {
             if (announceCompletion) ElMessage.info(t('memoryPanel.indexRebuildCancelled'))
             await refreshIndexStatus()
@@ -176,26 +184,41 @@ export function useMemoryIndex({
     } finally {
       if (activeRebuildJobId === jobId && monitorSequence === rebuildMonitorSequence) {
         activeRebuildJobId = ''
-        rebuildIndexLoading.value = false
+        rebuildMonitoring.value = false
       }
     }
   }
 
   const rebuildMemoryIndex = async () => {
-    if (rebuildIndexLoading.value) return
-    rebuildIndexLoading.value = true
+    if (!canReadMemory() || rebuildIndexLoading.value) return
+    rebuildStarting.value = true
+    rebuildMonitorError.value = ''
     try {
-      const previousJob = indexStatus.value?.job
+      const runtime = (await settingsClient.runtimeStatus()).sections.memory
+      if (!canReadMemory()) return
+      if (runtime && runtime.state !== 'applied') {
+        rebuildMonitorError.value = runtime.error || t('settingsPanel.message.memoryBackendSwitching')
+        return
+      }
+      const preflight = await refreshIndexStatus()
+      if (!preflight || preflight.sequence !== indexStatusSequence || !canReadMemory() || rebuildMonitoring.value) return
+      if (preflight.status.backend === 'inmemory') {
+        ElMessage.warning(t('settingsPanel.message.inMemoryNoIndex'))
+        return
+      }
+      const previousJob = preflight.status.job
       const response = previousJob?.recoverable && rebuildTerminalStates.has(previousJob.state)
         ? await memoryClient.retryIndexRebuild(previousJob.job_id)
         : await memoryClient.rebuildIndex()
       if (isDisposed()) return
       projectRebuildJob(response.job, response.index_status)
-      await monitorMemoryIndexRebuild(response.job.job_id, true)
+      void monitorMemoryIndexRebuild(response.job.job_id, true)
     } catch (error) {
-      rebuildIndexLoading.value = false
+      if (!canReadMemory()) return
       rebuildMonitorError.value = describeFailure(error, t('memoryPanel.indexRebuildFailed'))
       ElMessage.error(rebuildMonitorError.value)
+    } finally {
+      rebuildStarting.value = false
     }
   }
 
@@ -207,7 +230,6 @@ export function useMemoryIndex({
       if (isDisposed() || displayedRebuildJob.value?.job_id !== job.job_id) return
       projectRebuildJob(response.job, response.index_status)
       if (!activeRebuildJobId) {
-        rebuildIndexLoading.value = true
         void monitorMemoryIndexRebuild(job.job_id, false)
       }
     } catch (error) {
@@ -222,6 +244,7 @@ export function useMemoryIndex({
     indexStatusTone,
     indexStatusRefreshing,
     displayedRebuildJob,
+    hasOngoingRebuild,
     rebuildMonitorError,
     rebuildIndexLoading,
     refreshIndexStatus,

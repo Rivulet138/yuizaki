@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any, Protocol
 
+from modules.tts.companion_voice import CompanionVoiceOverride
+
 
 class TTSProviderClient(Protocol):
     @property
@@ -18,7 +20,7 @@ class TTSProviderClient(Protocol):
 
     def status_snapshot(self) -> dict[str, Any]: ...
 
-    async def synthesize(self, ws: Any, gen: Any) -> None: ...
+    async def synthesize(self, ws: Any, gen: Any, *, voice: CompanionVoiceOverride | None = None) -> None: ...
 
     async def synthesize_stream_segment(
         self,
@@ -26,6 +28,8 @@ class TTSProviderClient(Protocol):
         gen: Any,
         text: str,
         sequence: int,
+        *,
+        voice: CompanionVoiceOverride | None = None,
     ) -> bool: ...
 
     async def complete_stream(self, ws: Any, gen: Any, sequence: int) -> None: ...

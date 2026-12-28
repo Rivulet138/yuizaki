@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createSSRApp, h, effectScope, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, reactive, type EffectScope } from 'vue'
 import MemoryPanel from './MemoryPanel.vue'
-import { memoryClient } from '@/api/clients/memory-client'
+import { memoryClient, type MemoryIndexStatus } from '@/api/clients/memory-client'
+import { settingsClient } from '@/api/clients/settings-client'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
@@ -13,8 +14,9 @@ vi.mock('@/stores/workspaceStore', () => ({ useWorkspaceStore: vi.fn() }))
 vi.mock('@/stores/sessionStore', () => ({ useSessionStore: () => ({ activeSession: { id: 'session-a' } }) }))
 vi.mock('@/i18n', () => ({ t: (key: string) => key, currentLocale: { value: 'en' } }))
 vi.mock('@/api/clients/memory-client', () => ({ memoryClient: {
-  getDocs: vi.fn(), getOverview: vi.fn(), getCandidates: vi.fn(), getOperations: vi.fn(), getIndexStatus: vi.fn(), getIndexRebuildJob: vi.fn(), rebuildIndex: vi.fn(), cancelIndexRebuild: vi.fn(),
+  getDocs: vi.fn(), getOverview: vi.fn(), getCandidates: vi.fn(), getOperations: vi.fn(), getIndexStatus: vi.fn(), getIndexRebuildJob: vi.fn(), rebuildIndex: vi.fn(), cancelIndexRebuild: vi.fn(), retryIndexRebuild: vi.fn(),
 } }))
+vi.mock('@/api/clients/settings-client', () => ({ settingsClient: { runtimeStatus: vi.fn() } }))
 vi.mock('@/api/client', async () => ({ memoryClient: (await import('@/api/clients/memory-client')).memoryClient }))
 vi.mock('element-plus', () => ({ ElIcon: {}, ElButton: {}, ElDropdown: {}, ElDropdownItem: {}, ElDropdownMenu: {}, ElSlider: {}, ElOption: {}, ElSelect: {}, ElDialog: {}, ElDrawer: {}, ElForm: {}, ElFormItem: {}, ElInput: {}, ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }, ElMessageBox: { confirm: vi.fn() } }))
 vi.mock('element-plus/es/components/icon/style/css', () => ({}))
@@ -67,6 +69,7 @@ beforeEach(() => {
   vi.mocked(memoryClient.getCandidates).mockResolvedValue({ candidates: [] } as any)
   vi.mocked(memoryClient.getOperations).mockResolvedValue({ operations: [] } as any)
   vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'ok', count: 2 })
+  vi.mocked(settingsClient.runtimeStatus).mockResolvedValue({ sections: {} })
   vi.mocked(memoryClient.getIndexRebuildJob).mockResolvedValue({ job: job('running'), index_status: 'rebuilding' } as any)
   scope = effectScope()
   state = scope.run(() => (MemoryPanel as any).setup({}, { expose: vi.fn() }))
@@ -81,7 +84,7 @@ afterEach(async () => {
 const hidden = async (value: boolean) => { visibility.hidden = value; visibility.dispatchEvent(new Event('visibilitychange')); await flush() }
 
 describe('MemoryPanel cached lifecycle and scoped navigation', () => {
-  it('shares the initial mounted/activated refresh', async () => {
+  it('shares the initial scoped refresh and skips global status during closed-drawer browsing', async () => {
     const pending = deferred<any>()
     vi.mocked(memoryClient.getDocs).mockImplementation(options => options?.includeState === 'forgotten' ? Promise.resolve({ docs: [] }) : pending.promise)
     await hook(onMounted)
@@ -90,12 +93,63 @@ describe('MemoryPanel cached lifecycle and scoped navigation', () => {
     expect(state.docsRequest.loading).toBe(true)
     pending.resolve({ docs: [doc('a')] })
     await flush()
+    await state.refreshMemoryState()
+    workspace.activeWorkspace.id = 'workspace-b'
+    await flush()
+    expect(libraryReads()).toHaveLength(3)
+    expect(memoryClient.getIndexStatus).not.toHaveBeenCalled()
+  })
+  it('loads status on opening and reopening, even while scoped docs are pending', async () => {
+    const pending = deferred<any>()
+    vi.mocked(memoryClient.getDocs).mockImplementation(options => options?.includeState === 'forgotten' ? Promise.resolve({ docs: [] }) : pending.promise)
+    await hook(onMounted)
+    state.handleAdvancedToolCommand('open-index')
+    await flush()
     expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(1)
+    expect(state.docsRequest.loading).toBe(true)
+
+    state.advancedToolsVisible.value = false
+    await flush()
+    vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'ok', count: 2, backend: 'inmemory' })
+    state.handleAdvancedToolCommand('open-index')
+    await flush()
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(2)
+    expect(state.indexStatus.value.backend).toBe('inmemory')
+    pending.resolve({ docs: [doc('a')] })
+    await flush()
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(2)
+  })
+  it('applies drawer health data without rolling back newer rebuild progress', async () => {
+    const running = job('running')
+    vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'rebuilding', count: 2, job: running } as any)
+    route.query.view = 'index'
+    await hook(onMounted)
+    state.advancedToolsVisible.value = false
+    await flush()
+    const pending = deferred<any>()
+    vi.mocked(memoryClient.getIndexStatus).mockReturnValueOnce(pending.promise)
+    state.handleAdvancedToolCommand('open-index')
+    await flush()
+
+    const newer = { ...running, processed_count: 1, updated_at: '2026-11-11T01:00:01Z' }
+    vi.mocked(memoryClient.getIndexRebuildJob).mockResolvedValueOnce({ job: newer, index_status: 'rebuilding' } as any)
+    await vi.advanceTimersByTimeAsync(500)
+    pending.resolve({ status: 'rebuilding', count: 2, job: running, backend: 'sqlite' })
+    await flush()
+    expect(state.indexStatus.value.backend).toBe('sqlite')
+    expect(state.displayedRebuildJob.value.processed_count).toBe(1)
+    expect(vi.getTimerCount()).toBe(1)
   })
   it('pauses rebuild polling while deactivated and reads the actual terminal state on return', async () => {
     vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'rebuilding', count: 2, job: job('running') } as any)
     await hook(onMounted)
+    state.handleAdvancedToolCommand('open-index')
+    await flush()
     expect(memoryClient.getIndexRebuildJob).toHaveBeenCalledTimes(1)
+    state.advancedToolsVisible.value = false
+    await flush()
+    await state.refreshMemoryState()
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(1)
     await hook(onDeactivated)
     expect(vi.getTimerCount()).toBe(0)
     await vi.advanceTimersByTimeAsync(2000)
@@ -103,15 +157,19 @@ describe('MemoryPanel cached lifecycle and scoped navigation', () => {
     expect(memoryClient.cancelIndexRebuild).not.toHaveBeenCalled()
     vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'ok', count: 2, job: job('completed') } as any)
     await hook(onActivated)
+    expect(state.advancedToolsVisible.value).toBe(false)
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(2)
     expect(state.displayedRebuildJob.value.state).toBe('completed')
     expect(state.rebuildIndexLoading.value).toBe(false)
-    expect(libraryReads()).toHaveLength(2)
+    expect(libraryReads()).toHaveLength(3)
   })
   it('ignores a poll finishing hidden and resumes one chain across visible/activated events', async () => {
     const pending = deferred<any>()
     vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'rebuilding', count: 2, job: job('running') } as any)
     vi.mocked(memoryClient.getIndexRebuildJob).mockReturnValueOnce(pending.promise)
     await hook(onMounted)
+    state.handleAdvancedToolCommand('open-index')
+    await flush()
     await hidden(true)
     pending.resolve({ job: job('completed'), index_status: 'ok' })
     await flush()
@@ -141,6 +199,109 @@ describe('MemoryPanel cached lifecycle and scoped navigation', () => {
     expect(state.advancedToolsVisible.value).toBe(true)
     expect(state.queryForm.query).toBe('unsaved recall query')
     expect(state.queryForm.top_k).toBe(12)
+  })
+  it('opens index tools on the workspace handoff without starting a rebuild', async () => {
+    route.query.view = 'index'
+    await hook(onMounted)
+    await hook(onActivated)
+    expect(state.advancedToolsVisible.value).toBe(true)
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(1)
+    expect(memoryClient.rebuildIndex).not.toHaveBeenCalled()
+
+    await hook(onDeactivated)
+    route.name = 'settings'
+    await flush()
+    expect(state.advancedToolsVisible.value).toBe(false)
+    route.name = 'memory'
+    await hook(onActivated)
+    expect(state.advancedToolsVisible.value).toBe(true)
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(2)
+  })
+  it('loads status when an index link is applied to an already active panel', async () => {
+    await hook(onMounted)
+    route.query.view = 'index'
+    await flush()
+    expect(state.advancedToolsVisible.value).toBe(true)
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(1)
+  })
+  it('blocks rebuild while memory settings are applying or the backend read fails', async () => {
+    await hook(onMounted)
+    vi.mocked(settingsClient.runtimeStatus).mockResolvedValueOnce({
+      sections: { memory: { state: 'applying', target_revision: 2, applied_revision: 1 } },
+    })
+    await state.rebuildMemoryIndex()
+    expect(memoryClient.rebuildIndex).not.toHaveBeenCalled()
+    expect(state.rebuildMonitorError.value).toBe('settingsPanel.message.memoryBackendSwitching')
+
+    vi.mocked(memoryClient.getIndexStatus).mockRejectedValueOnce(new Error('backend unavailable'))
+    await state.rebuildMemoryIndex()
+    expect(memoryClient.rebuildIndex).not.toHaveBeenCalled()
+    expect(state.rebuildMonitorError.value).toBeTruthy()
+
+    vi.mocked(memoryClient.getIndexStatus).mockResolvedValueOnce({ backend: 'inmemory', status: 'ok', count: 2 })
+    await state.rebuildMemoryIndex()
+    expect(memoryClient.rebuildIndex).not.toHaveBeenCalled()
+    expect(ElMessage.warning).toHaveBeenCalledWith('settingsPanel.message.inMemoryNoIndex')
+  })
+  it('does not start or retry a rebuild when Recheck supersedes its preflight', async () => {
+    const cancelled = job('cancelled')
+    const cached: MemoryIndexStatus = {
+      status: 'ok', count: 2, backend: 'sqlite',
+      job: { ...cancelled, state: 'cancelled', started_at: cancelled.updated_at, recoverable: true },
+    }
+    vi.mocked(memoryClient.getIndexStatus).mockResolvedValueOnce(cached)
+    route.query.view = 'index'
+    await hook(onMounted)
+
+    const preflight = deferred<typeof cached>()
+    const recheck = deferred<typeof cached>()
+    vi.mocked(memoryClient.getIndexStatus)
+      .mockReturnValueOnce(preflight.promise)
+      .mockReturnValueOnce(recheck.promise)
+    const rebuild = state.rebuildMemoryIndex()
+    await flush()
+    const checking = state.checkMemoryIndexStatus()
+    expect(memoryClient.getIndexStatus).toHaveBeenCalledTimes(3)
+
+    preflight.resolve(cached)
+    await rebuild
+    expect(memoryClient.rebuildIndex).not.toHaveBeenCalled()
+    expect(memoryClient.retryIndexRebuild).not.toHaveBeenCalled()
+    expect(state.rebuildIndexLoading.value).toBe(false)
+
+    recheck.resolve({ status: 'ok', count: 0, backend: 'inmemory' })
+    await checking
+    expect(state.indexStatus.value.backend).toBe('inmemory')
+  })
+  it('cancels a started rebuild and can resume the recoverable job', async () => {
+    await hook(onMounted)
+    vi.mocked(memoryClient.rebuildIndex).mockResolvedValue({ index_status: 'rebuilding', job: job('queued') } as any)
+    await state.rebuildMemoryIndex()
+    expect(state.rebuildIndexLoading.value).toBe(true)
+    expect(ElMessage.success).not.toHaveBeenCalled()
+
+    vi.mocked(memoryClient.cancelIndexRebuild).mockResolvedValue({ index_status: 'rebuilding', job: job('cancelling') } as any)
+    await state.cancelMemoryIndexRebuild()
+    expect(memoryClient.cancelIndexRebuild).toHaveBeenCalledExactlyOnceWith('job-1')
+    expect(state.displayedRebuildJob.value.state).toBe('cancelling')
+    const cancelled = { ...job('cancelled'), recoverable: true }
+    vi.mocked(memoryClient.getIndexRebuildJob).mockResolvedValueOnce({ index_status: 'ok', job: cancelled } as any)
+    vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'ok', count: 2, job: cancelled } as any)
+    await vi.advanceTimersByTimeAsync(500)
+    expect(state.displayedRebuildJob.value.state).toBe('cancelled')
+    expect(ElMessage.success).not.toHaveBeenCalled()
+
+    const retry = { ...job('queued'), job_id: 'job-2' }
+    const completed = { ...job('completed'), job_id: 'job-2' }
+    vi.mocked(memoryClient.retryIndexRebuild).mockResolvedValue({ index_status: 'rebuilding', job: retry } as any)
+    vi.mocked(memoryClient.getIndexRebuildJob).mockResolvedValueOnce({ index_status: 'ok', job: completed } as any)
+    vi.mocked(memoryClient.getIndexStatus).mockResolvedValueOnce({ status: 'ok', count: 2, job: cancelled } as any)
+    vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'ok', count: 2, job: completed } as any)
+    await state.rebuildMemoryIndex()
+    await flush()
+    expect(memoryClient.retryIndexRebuild).toHaveBeenCalledExactlyOnceWith('job-1')
+    expect(state.displayedRebuildJob.value.state).toBe('completed')
+    expect(ElMessage.success).toHaveBeenCalledExactlyOnceWith('memoryPanel.indexRebuilt')
   })
   it('closes the edit dialog on deactivation and restores its cached draft when reopened', async () => {
     await hook(onMounted)
@@ -257,6 +418,8 @@ describe('MemoryPanel cached lifecycle and scoped navigation', () => {
   it('cleans polling timers and the visibility listener on unmount', async () => {
     vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'rebuilding', count: 2, job: job('running') } as any)
     await hook(onMounted)
+    state.handleAdvancedToolCommand('open-index')
+    await flush()
     await hook(onBeforeUnmount)
     expect(visibility.removeEventListener).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
     expect(vi.getTimerCount()).toBe(0)
@@ -313,6 +476,8 @@ it('does not start reads when mounted hidden, then refreshes only once when visi
 it.each(['cancelled', 'failed', 'interrupted'])('reads the %s terminal state after a hidden interval', async terminal => {
   vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'rebuilding', count: 2, job: job('running') } as any)
   await hook(onMounted)
+  state.handleAdvancedToolCommand('open-index')
+  await flush()
   await hidden(true)
   vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'ok', count: 2, job: job(terminal) } as any)
   await hidden(false)
@@ -327,6 +492,8 @@ it('rejects an old poll after resume without disturbing the new monitoring chain
   vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'rebuilding', count: 2, job: job('running') } as any)
   vi.mocked(memoryClient.getIndexRebuildJob).mockReturnValueOnce(pending.promise)
   await hook(onMounted)
+  state.handleAdvancedToolCommand('open-index')
+  await flush()
   await hook(onDeactivated)
   await hook(onActivated)
   pending.resolve({ job: job('completed'), index_status: 'ok' })
@@ -361,6 +528,8 @@ it('keeps a failed cached refresh visible and retries an unconsumed edit link', 
 it('releases paused rebuild waiting even when the resumed status request fails', async () => {
   vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ status: 'rebuilding', count: 2, job: job('running') } as any)
   await hook(onMounted)
+  state.handleAdvancedToolCommand('open-index')
+  await flush()
   expect(state.rebuildIndexLoading.value).toBe(true)
   await hook(onDeactivated)
   expect(state.rebuildIndexLoading.value).toBe(false)

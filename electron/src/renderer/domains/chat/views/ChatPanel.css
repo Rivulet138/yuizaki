@@ -145,6 +145,14 @@
   padding: 8px 16px;
 }
 
+.chat-error-details {
+  overflow-wrap: anywhere;
+}
+
+.chat-error-details summary {
+  cursor: pointer;
+}
+
 .messages-pane {
   padding: 20px clamp(16px, 4vw, 72px) 16px;
   background: transparent !important;
@@ -915,6 +923,27 @@
   color: #fff;
 }
 
+.composer-mic-button {
+  width: auto;
+  gap: 6px;
+  padding-inline: 9px;
+  background: var(--yui-chat-hover);
+  color: var(--yui-chat-text);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.composer-mic-button :deep(.el-icon) {
+  font-size: 15px;
+}
+
+.composer-mic-button.is-recording,
+:global([data-theme='dark']) .composer-mic-button.is-recording {
+  border-color: var(--yui-chat-focus);
+  color: var(--yui-chat-text);
+}
+
 .send-button:hover {
   background: #0f172a;
 }
@@ -1069,6 +1098,9 @@
   .search-nav-button {
     width: 44px;
     height: 44px;
+  }
+  .composer-mic-button {
+    width: auto;
   }
 }
 

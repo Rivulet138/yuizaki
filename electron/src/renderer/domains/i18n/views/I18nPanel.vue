@@ -4,34 +4,22 @@
       <el-card shadow="never">
         <template #header>
           <div class="card-header">
-            <strong>{{ t('i18n.frontendTitle') }}</strong>
-          </div>
-        </template>
-        <div class="language-row">
-          <el-select v-model="selectedFrontendLocale" :placeholder="t('language.select')" class="locale-select">
-            <el-option v-for="localeOption in supportedLocales" :key="localeOption" :label="localeLabel(localeOption)" :value="localeOption" />
-          </el-select>
-          <el-button type="primary" :loading="syncingLocale" :disabled="localeBusy || !selectedFrontendLocale" @click="applyAppLocale">{{ t('i18n.syncAppLanguage') }}</el-button>
-          <el-tag>{{ localeLabel(locale) }} · {{ locale }}</el-tag>
-          <el-tag v-if="currentLocale" type="info">{{ t('i18n.currentBackend') }}: {{ currentLocale }}</el-tag>
-        </div>
-      </el-card>
-
-      <el-card shadow="never">
-        <template #header>
-          <div class="card-header">
             <strong>{{ t('i18n.backend.title') }}</strong>
-            <el-button type="primary" :loading="loading" :disabled="loading || localeBusy" @click="loadAll">{{ t('i18n.refresh') }}</el-button>
+            <el-button plain :loading="loading" @click="loadAll">{{ t('i18n.refresh') }}</el-button>
           </div>
         </template>
         <div class="language-row">
-          <el-select v-model="selectedLocale" :placeholder="t('language.select')" class="locale-select">
+          <label for="diagnostic-locale">{{ t('i18n.previewLocale') }}</label>
+          <el-select id="diagnostic-locale" v-model="selectedLocale" :disabled="!locales.length" class="locale-select">
             <el-option v-for="localeOption in locales" :key="localeOption" :label="backendLocaleLabel(localeOption)" :value="localeOption" />
           </el-select>
-          <el-button type="primary" :loading="applyingBackendLocale" :disabled="localeBusy || !selectedLocale" @click="applyBackendLocale">{{ t('i18n.backendOnly') }}</el-button>
-          <el-tag>{{ currentLocale || t('i18n.unknown') }}</el-tag>
+          <el-tag type="info">{{ t('i18n.currentBackend') }} · {{ currentLocale ? backendLocaleLabel(currentLocale) : t('i18n.unknown') }}</el-tag>
         </div>
-        <el-alert v-if="loadError" :title="loadError" type="warning" show-icon :closable="false" />
+        <el-alert v-if="loadError" :title="t('misc.backendDiagnosticsLoadFailed')" type="warning" show-icon :closable="false" />
+        <details v-if="loadError && loadError !== t('misc.backendDiagnosticsLoadFailed')" class="messages-details">
+          <summary>{{ t('i18n.title') }}</summary>
+          <p>{{ redactDiagnosticText(loadError) }}</p>
+        </details>
       </el-card>
 
       <el-card shadow="never">
@@ -42,15 +30,27 @@
           </div>
         </template>
         <div class="button-row">
-          <el-button plain :loading="lookupKind === 'message'" @click="lookupMessage">{{ t('i18n.lookup.message') }}</el-button>
-          <el-button plain :loading="lookupKind === 'error'" @click="lookupError">{{ t('i18n.lookup.error') }}</el-button>
+          <el-button plain :disabled="!messageKey.trim()" :loading="lookupKind === 'message'" @click="lookupMessage">{{ t('i18n.lookup.message') }}</el-button>
+          <el-button plain :disabled="!messageKey.trim()" :loading="lookupKind === 'error'" @click="lookupError">{{ t('i18n.lookup.error') }}</el-button>
         </div>
         <el-alert v-if="lastLookup" :title="lastLookup" :type="lookupFailed ? 'error' : 'info'" show-icon :closable="false" />
-        <details v-if="Object.keys(messages).length" class="messages-details">
-          <summary>{{ t('misc.currentLocaleContent') }}</summary>
-          <pre class="messages-preview">{{ messagesPreview }}</pre>
+        <details v-if="lookupErrorDetail && lookupErrorDetail !== lastLookup" class="messages-details">
+          <summary>{{ t('i18n.title') }}</summary>
+          <p>{{ redactDiagnosticText(lookupErrorDetail) }}</p>
         </details>
-        <el-empty v-else :description="t('misc.translationsNotLoaded')" :image-size="48" />
+        <details v-if="selectedLocale" class="messages-details" @toggle="onDictionaryToggle">
+          <summary>{{ t('i18n.previewDictionary') }}</summary>
+          <p v-if="dictionaryLoading" role="status">{{ t('i18n.loadingDictionary') }}</p>
+          <template v-else-if="dictionaryError">
+            <el-alert :title="t('misc.backendDiagnosticsLoadFailed')" type="warning" show-icon :closable="false" />
+            <details v-if="dictionaryError !== t('misc.backendDiagnosticsLoadFailed')">
+              <summary>{{ t('i18n.title') }}</summary>
+              <p>{{ redactDiagnosticText(dictionaryError) }}</p>
+            </details>
+          </template>
+          <pre v-else-if="Object.keys(messages).length" class="messages-preview">{{ messagesPreview }}</pre>
+          <el-empty v-else :description="t('misc.translationsNotLoaded')" :image-size="48" />
+        </details>
       </el-card>
     </div>
   </PanelShell>
@@ -74,13 +74,15 @@ import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/option/style/css'
 import { useI18nDiagnostics } from '../composables/useI18nDiagnostics'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
+import { t } from '@/i18n'
+import { redactDiagnosticText } from '@/app/runtime/companionDiagnosticExport'
 
 const {
-  loading, locales, currentLocale, selectedLocale, messages, messageKey, lastLookup, lookupFailed, loadError,
-  syncingLocale, applyingBackendLocale, localeBusy, lookupKind, locale, localeLabel, supportedLocales,
-  selectedFrontendLocale, messagesPreview, backendLocaleLabel, loadAll, applyAppLocale, applyBackendLocale,
-  lookupMessage, lookupError, t,
+  loading, locales, currentLocale, selectedLocale, messages, messageKey, lastLookup, lookupFailed, lookupErrorDetail, loadError,
+  dictionaryLoading, dictionaryError, lookupKind, messagesPreview, backendLocaleLabel, loadAll, setDictionaryOpen,
+  lookupMessage, lookupError,
 } = useI18nDiagnostics()
+const onDictionaryToggle = (event: Event) => setDictionaryOpen((event.currentTarget as HTMLDetailsElement).open)
 </script>
 
 <style scoped>

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { CapabilityDescriptor } from '../../../shared/capability'
-import { buildCapabilitySourceCards, buildToolHealthItems } from './toolPanelOverviewProjection'
+import { buildCapabilitySourceCards } from './toolPanelOverviewProjection'
 
 const translate = (key: string) => key
 
@@ -18,16 +18,6 @@ describe('tool panel overview projections', () => {
       { kind: 'plugin-tool', title: 'tools.source.plugin', count: 0 },
       { kind: 'skill', title: 'tools.source.skill', count: 0 },
       { kind: 'command', title: 'tools.source.command', count: 0 },
-    ])
-  })
-
-  it('projects health counts into labels and tones', () => {
-    expect(buildToolHealthItems({ ready: 2, approval: 1, mcpError: 3, pluginError: 0, trace: 4 }, translate)).toMatchObject([
-      { key: 'ready', value: 2, tone: 'emerald' },
-      { key: 'approval', value: 1, tone: 'amber' },
-      { key: 'mcp-error', value: 3, tone: 'rose' },
-      { key: 'plugin-error', value: 0, tone: 'emerald' },
-      { key: 'trace', value: 4, tone: 'blue' },
     ])
   })
 })

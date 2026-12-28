@@ -44,48 +44,45 @@ TTS_WARMUP_ENABLED=0
 - Go 1.27+，仅在构建 Launcher 时需要
 - Docker，仅在启用 Qdrant 时需要
 
-Launcher 会创建并管理 `python/.venv`，创建环境时优先选择当前安装配置支持的较新 Python。`core` 支持 Python 3.14；`full` 中的 Genie TTS 2.0.2 固定依赖 ONNX Runtime 1.22.1，因此完整本地语音环境仍使用 Python 3.11–3.13。首次安装 Genie、ASR 或 Embedding 时，应使用 `full` profile：
+Launcher 会在正常启动时按需创建 `python/.venv`，优先选择安装配置支持的较新 Python。`core` 支持 Python 3.14；`full` 中的 Genie TTS 2.0.2 固定依赖 ONNX Runtime 1.22.1，完整本地语音环境仍使用 Python 3.11–3.13。需要本地 Genie、ASR 或 Embedding 时，在 `setup` 的安装配置提示里选 `full`；否则先用 `core`。
 
 ```powershell
 # Windows
-$env:YUIZAKI_INSTALL_PROFILE = "full"
 cd electron
-npm ci
-npm run prepare:launcher:win
+npm run install:launcher:win
 cd ..
-.\YuizakiLauncher.exe setup
-.\YuizakiLauncher.exe start --check
-.\YuizakiLauncher.exe start
+$launcher = Join-Path $env:LOCALAPPDATA 'Programs\YuizakiSourceLauncher\YuizakiLauncher.exe'
+& $launcher setup
+# 双击仓库根目录的 Yuizaki Source.lnk，或运行：
+& $launcher start
 ```
 
 ```bash
 # Linux
-export YUIZAKI_INSTALL_PROFILE=full
 cd electron
-npm ci
 npm run prepare:launcher:linux
 cd ..
 chmod +x YuizakiLauncher
 ./YuizakiLauncher setup
-./YuizakiLauncher start --check
 ./YuizakiLauncher start
 ```
 
-`setup` 创建 `python/.env` 并配置 LLM；`start --check` 只检查配置，不启动服务。默认打开浏览器对话页；加 `--electron-ui` 使用 Electron 控制面板和桌宠。MCP 服务默认不启动。需要浏览器工具时使用 `--with-mcp` 或设置 `YUIZAKI_WITH_MCP=1`，工具是否启用仍由浏览器设置控制。
+`setup` 只配置 `python/.env`；正常 `start` 才按需安装依赖、构建并启动服务。依赖齐全后可用 `start --check` 预检，但预检通过不表示应用已启动。启动进度显示在终端，Electron 控制服务和对话后端就绪后，浏览器直接打开工作台。使用 `start --electron-ui --no-open` 启用桌宠并从托盘打开原生控制面板，不自动打开浏览器。可选本地 Playwright MCP 默认关闭，`--with-mcp` 或 `YUIZAKI_WITH_MCP=1` 启用服务，工具权限另在应用中配置。
 
 常用 Launcher 命令：
 
 | 命令 | 作用 |
 | --- | --- |
-| `setup` | 初始化配置与依赖 |
-| `start --check` | 检查配置，不启动服务 |
-| `start` | 启动并监管服务 |
-| `status` | 查看进程和端点 |
+| `start --help` | 查看启动选项 |
+| `setup` | 初始化配置，不安装依赖 |
+| `start --check` | 预检依赖，不安装、不构建、不启动服务 |
+| `start` | 准备环境并启动、监管服务 |
+| `status` | 查看保存的进程与端点探测状态 |
 | `stop` | 停止服务 |
 | `logs [-f]` | 查看或跟踪日志 |
-| `install-desktop` / `remove-desktop` | 安装或删除桌面快捷方式 |
+| `install-desktop` / `remove-desktop` | 安装或删除启动快捷方式（Windows：仓库根目录、桌面和开始菜单） |
 
-完整参数、首次验收和故障处理见 [`docs/QUICKSTART.md`](docs/QUICKSTART.md)。
+Windows 源码版可直接在仓库根目录双击 **Yuizaki Source**（`Yuizaki Source.lnk`）。它以当前仓库为工作目录，运行安装在当前用户目录下的启动器；桌面和开始菜单入口也仍可使用。根目录 `YuizakiLauncher.exe` 是打包构建产物，不是日常启动入口。完整参数和排障见 [快速开始](docs/QUICKSTART.md)。
 
 ## 功能
 
@@ -178,14 +175,14 @@ A local-first Windows/Linux AI desktop companion agent: text and voice chat, Liv
 Genie is the local TTS and character-voice runtime, not the chat LLM. To use Genie, install with `YUIZAKI_INSTALL_PROFILE=full`, prefetch **Settings → Resources → Genie TTS Assets → Prefetch Genie Assets**, and download a compatible character bundle from the [Genie character models release](https://github.com/Rivulet138/yuizaki/releases/tag/genie-models-2026-10-02). Configure an independent OpenAI-compatible chat endpoint for text responses. The default runtime path is `python/.cache/GenieData/GenieData`; character bundles use `python/CharacterModels/v2ProPlus/<character>`.
 
 ```powershell
-$env:YUIZAKI_INSTALL_PROFILE = "full"
-cd electron; npm ci; npm run prepare:launcher:win; cd ..
-.\YuizakiLauncher.exe setup
-.\YuizakiLauncher.exe start --check
-.\YuizakiLauncher.exe start
+cd electron; npm run install:launcher:win; cd ..
+$launcher = Join-Path $env:LOCALAPPDATA 'Programs\YuizakiSourceLauncher\YuizakiLauncher.exe'
+& $launcher setup
+# Double-click Yuizaki Source.lnk in the checkout root, or run:
+& $launcher start
 ```
 
-Requires Windows 10/11 x64 or a Linux x86_64 desktop, Python 3.11–3.14 for core (3.11–3.13 for full), Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`, and Go 1.27+ to build the launcher. New environments prefer the newest installed Python supported by the selected profile. Genie TTS 2.0.2 pins ONNX Runtime 1.22.1, which limits full local voice installations to Python 3.13. Use `--electron-ui` for the Electron panel and pet, `--with-mcp` for browser-automation tools (MCP stays off by default). The UI ships in Simplified Chinese, English, and Japanese.
+Requires Windows 10/11 x64 or a Linux x86_64 desktop, Python 3.11–3.14 for core (3.11–3.13 for full), Node.js `^22.22.2 || ^24.15.0 || >=26.0.0`, and Go 1.27+ to build the launcher. `setup` writes configuration; normal `start` prepares dependencies. `start --check` is preflight only. Browser mode still uses Electron. Use `start --electron-ui --no-open` for native mode without opening a browser; the panel is available from the tray. Local Playwright MCP is optional and off by default. The UI ships in Simplified Chinese, English, and Japanese.
 
 Highlights: streaming chat with isolated workspaces, agent turns with tools/jobs/MCP/plugins, SQLite-authoritative memory with review and deletion, request-scoped vision, and rollback-able settings snapshots. Desktop control, messaging bridges, and MCP are opt-in and off by default.
 

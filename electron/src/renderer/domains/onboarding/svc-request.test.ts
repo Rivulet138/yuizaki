@@ -1,15 +1,14 @@
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
-import { computed, createSSRApp, h, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, createSSRApp, h, onUnmounted, reactive, ref } from 'vue'
 import { renderToString } from '@vue/server-renderer'
-import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
-import { useSvcPanelActions } from '../tools/composables/useSvcPanelActions'
+import { useSvcPanelActions } from '../settings/composables/useSvcPanelActions'
 import { describe, expect, it, vi } from 'vitest'
 
 // Execute the actual SFC setup with provider/device boundaries injected. No DOM,
 // live backend, model or copied implementation is needed for the request races.
-const source = readFileSync(new URL('../tools/views/SVCPanel.vue', import.meta.url), 'utf8').split('<script setup lang="ts">')[1]!.split('</script>')[0]!
-const ast = ts.createSourceFile('SVCPanel.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+const source = readFileSync(new URL('../settings/components/SvcConversion.vue', import.meta.url), 'utf8').split('<script setup lang="ts">')[1]!.split('</script>')[0]!
+const ast = ts.createSourceFile('SvcConversion.ts', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
 const body = ast.statements.filter(node => !ts.isImportDeclaration(node)).map(node => node.getFullText(ast)).join('\n')
 const compiled = ts.transpileModule(body, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } }).outputText
 const configuration = () => ({ provider: 'soulx-service', base_url: 'http://127.0.0.1:7861', speaker_id: 7, pitch: 2, timeout: 120 })
@@ -21,28 +20,21 @@ const deferred = <T>() => {
 
 const setup = async (beforeAction: () => Promise<boolean> = async () => true) => {
   const config = reactive(configuration())
-  const settingsClient = { load: vi.fn(async () => ({ svc: configuration() })), testSvc: vi.fn(async () => ({ ok: true, ready: true, reachable: true })) }
+  const settingsClient = { load: vi.fn(async () => ({ svc: configuration() })) }
   const requestJson = vi.fn()
   const notify = { warning: vi.fn(), success: vi.fn(), error: vi.fn() }
   const env = {
-    computed, reactive, ref, watch, onUnmounted, usePanelLifecycle,
-    defineProps: () => ({ embedded: true, config, beforeAction }),
-    useSettingsStore: () => ({ state: { svc: configuration() } }),
-    useRoute: () => ({ params: {} }), useRouter: () => ({ push: vi.fn() }),
-    t: (key: string) => key, settingsClient, requestJson,
+    computed, ref, onUnmounted,
+    defineProps: () => ({ config, beforeAction, endpointError: '' }),
+    t: (key: string) => key,
     useSvcPanelActions: (dependencies: any) => useSvcPanelActions({ ...dependencies, services: {
-      loadSettings: settingsClient.load, testSvc: settingsClient.testSvc, requestJson,
+      loadSettings: settingsClient.load, requestJson,
       apiOrigin: 'http://backend', resolveBackendUrl: async (url: string) => `http://backend${url}`, notify, translate: (key: string) => key, describeFailure: (error: Error) => error.message,
     } }),
-    resolveBackendUrl: async (url: string) => `http://backend${url}`, API_ORIGIN: 'http://backend',
-    ElMessage: { warning: vi.fn(), success: vi.fn(), error: vi.fn() },
-    describeFailure: (error: Error) => error.message,
   }
-  const run = new Function(...Object.keys(env), `${compiled}; return { startConversion, handleFileChange, selectedFile, resultAudioUrl, conversionError, conversionContext, isConverting, testService, svcCheckState, effectiveCheckState };`)
+  const run = new Function(...Object.keys(env), `${compiled}; return { startConversion, handleFileChange, selectedFile, resultAudioUrl, conversionError, conversionContext, isConverting };`)
   let state!: ReturnType<typeof run>
-  // Register the real composable in a component scope. These request tests
-  // supply embedded settings; client mounted/activated refreshes are outside
-  // their boundary and do not run during SSR.
+  // Register the real composable in a component scope.
   await renderToString(createSSRApp({ setup() {
     state = run(...Object.values(env))
     return () => h('div')
@@ -93,15 +85,4 @@ describe('SVC request binding', () => {
     expect(state.conversionError.value).toBe('svcPanel.saveFailed')
   })
 
-  it('does not mark reachable-only or model-not-ready probes as ready', async () => {
-    const { state, settingsClient } = await setup()
-    settingsClient.testSvc.mockResolvedValue({ ok: false, reachable: true, ready: false })
-    await state.testService()
-    expect(state.svcCheckState.value).toBe('error')
-    expect(state.effectiveCheckState.value).toBe('error')
-    settingsClient.testSvc.mockResolvedValue({ ok: true, reachable: true, ready: true })
-    await state.testService()
-    expect(state.svcCheckState.value).toBe('ready')
-    expect(state.effectiveCheckState.value).toBe('ready')
-  })
 })

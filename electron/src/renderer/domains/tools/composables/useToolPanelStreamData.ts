@@ -155,7 +155,7 @@ export function useToolPanelStreamData({
 
   async function loadStreamActions() {
     streamActionsLoaded.value = false;
-    const isCurrent = beginListRead("actions");
+    const isCurrent = beginListRead("actionAudit");
     loadingStreamActions.value = true;
     try {
       const result: StreamActionsSnapshot =
@@ -171,12 +171,10 @@ export function useToolPanelStreamData({
       ) {
         uncertainStreamRequest.value = result.unresolvedRequestIds[0] || "";
       }
-      listSucceeded("actions");
+      listSucceeded("actionAudit");
     } catch (error) {
       if (!isCurrent()) return;
-      listFailed("actions", error);
-      const message = describeFailure(error, t("tools.log.unknownError"));
-      ElMessage.warning(t("tools.stream.auditLoadFailed", { message }));
+      listFailed("actionAudit", error);
     } finally {
       if (isCurrent()) loadingStreamActions.value = false;
     }

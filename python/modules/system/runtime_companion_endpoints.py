@@ -51,6 +51,9 @@ def build_activity_frame_endpoints(
     def feedback(workspace_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return _service().feedback(workspace_id, payload)
 
+    def feedback_opportunity(workspace_id: str) -> dict[str, Any]:
+        return _service().feedback_opportunity(workspace_id)
+
     def feedback_summary(workspace_id: str) -> dict[str, Any]:
         return _service().feedback_summary(workspace_id)
 
@@ -61,6 +64,7 @@ def build_activity_frame_endpoints(
         "rebuild": rebuild,
         "delete_frame": delete_frame,
         "feedback": feedback,
+        "feedback_opportunity": feedback_opportunity,
         "feedback_summary": feedback_summary,
     }
 
@@ -109,30 +113,59 @@ def build_heartbeat_goal_cancel_endpoint(*, heartbeat_scheduler_provider: Callab
     return _endpoint
 
 
+def project_workspace_heartbeat(scheduler: Any, workspace_id: str, companion: dict[str, Any] | None) -> dict[str, Any]:
+    companion_id = companion.get("id") if companion else None
+    state = scheduler.state if scheduler is not None else None
+
+    def in_role_scope(event: dict[str, Any]) -> bool:
+        return bool(companion_id and event.get("companion_id") == companion_id)
+
+    relationship = (state.last_relationship_snapshot or {}) if state is not None else {}
+    if relationship.get("workspace_id") != workspace_id or not in_role_scope(relationship):
+        relationship = {}
+    return {
+        "running": state.running if state is not None else False,
+        "interval_seconds": state.interval_seconds if state is not None else 0,
+        "tick_count": state.tick_count if state is not None else 0,
+        "last_tick_at": state.last_tick_at if state is not None else None,
+        "persona": {
+            "mood": companion.get("emotion_state"),
+            "energy": companion.get("energy_state"),
+            "affinity": companion.get("affinity_state"),
+        } if companion_id and companion else None,
+        "events": [event for event in state.events if event.get("workspace_id") == workspace_id and in_role_scope(event)] if state is not None else [],
+        "behavior_events": [
+            event for event in state.behavior_events
+            if event.get("workspace_id") == workspace_id
+            and (in_role_scope(event) or (event.get("companion_id") is None and event.get("source_kind") == "completed_turn_followup"))
+        ] if state is not None else [],
+        "goals": [goal for goal in scheduler.goal_snapshot() if goal.get("workspace_id") == workspace_id]
+        if scheduler is not None and hasattr(scheduler, "goal_snapshot") else [],
+        "proactive_state": relationship.get("proactive_state"),
+        "behavior_profile": relationship.get("behavior_profile"),
+    }
+
+
 def build_heartbeat_status_endpoint(
     *,
     heartbeat_scheduler_provider: Callable[[], Any],
     active_workspace_id_provider: Callable[[], str],
     db_repo_provider: Callable[[], Any],
-) -> Callable[[], JSONResponse | dict[str, Any]]:
-    def _endpoint() -> JSONResponse | dict[str, Any]:
+) -> Callable[[str | None], JSONResponse | dict[str, Any]]:
+    def _endpoint(workspace_id: str | None = None) -> JSONResponse | dict[str, Any]:
         heartbeat_scheduler = heartbeat_scheduler_provider()
         if heartbeat_scheduler is None:
             return JSONResponse({"error": "heartbeat_scheduler_not_initialized"}, status_code=503)
 
         db_repo = db_repo_provider()
         active_workspace_id = active_workspace_id_provider()
+        resolved_workspace_id = workspace_id if workspace_id is not None else active_workspace_id
+        companion = db_repo.get_workspace_companion(resolved_workspace_id) if db_repo else None
         return {
-            "running": heartbeat_scheduler.state.running,
-            "interval_seconds": heartbeat_scheduler.state.interval_seconds,
-            "tick_count": heartbeat_scheduler.state.tick_count,
-            "last_tick_at": heartbeat_scheduler.state.last_tick_at,
-            "persona": heartbeat_scheduler.state.persona,
-            "events": heartbeat_scheduler.state.events,
-            "behavior_events": heartbeat_scheduler.state.behavior_events,
-            "goals": heartbeat_scheduler.goal_snapshot() if hasattr(heartbeat_scheduler, "goal_snapshot") else [],
+            **project_workspace_heartbeat(heartbeat_scheduler, resolved_workspace_id, companion),
+            "workspace_id": resolved_workspace_id,
             "active_workspace_id": active_workspace_id,
-            "active_companion": db_repo.get_workspace_companion(active_workspace_id) if db_repo else None,
+            "active_companion": companion,
         }
 
     return _endpoint

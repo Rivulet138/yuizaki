@@ -56,12 +56,6 @@ export function useSessionActions({
   const sessionWorkspaceId = (sessionId: string) =>
     sessionStore.sessions.find((session) => session.id === sessionId)?.workspace_id || chatState.currentWorkspaceId || workspaceStore.activeWorkspaceId || 'default'
 
-  const syncActiveWorkspaceForSessionView = async (workspaceId: string) => {
-    if (workspaceStore.activeWorkspaceId === workspaceId) return
-    await workspaceStore.setActiveWorkspaceSynced(workspaceId)
-    await sessionStore.loadSessions()
-  }
-
   const handleCreateSession = async () => {
     if (isCreatingSession.value) return
     isCreatingSession.value = true
@@ -97,8 +91,7 @@ export function useSessionActions({
       ElMessage.success(t('chat.feedback.sessionCreated'))
     } catch (error) {
       console.warn('[ChatPanel] failed to create session:', error)
-      const message = error instanceof Error && error.message ? error.message : t('chat.feedback.backendHint')
-      ElMessage.error(t('chat.feedback.createFailed', { message }))
+      ElMessage.error(t('chat.feedback.createFailed'))
     } finally {
       isCreatingSession.value = false
     }
@@ -108,20 +101,14 @@ export function useSessionActions({
     if (!sessionId || sessionId === sessionStore.activeSessionId) return
     const selectedSession = sessionStore.sessions.find((session) => session.id === sessionId)
     const targetWorkspaceId = selectedSession?.workspace_id || chatState.currentWorkspaceId || 'default'
+    if (workspaceStore.activeWorkspaceId !== targetWorkspaceId) {
+      await router.replace(chatRouteForSession(sessionId, targetWorkspaceId))
+      return
+    }
     sessionStore.setActiveSession(sessionId)
-    let selectionEpoch = getSelectionEpoch()
-    const workspaceChanged = workspaceStore.activeWorkspaceId !== targetWorkspaceId
+    const selectionEpoch = getSelectionEpoch()
     chatStore.clearLocalMessages()
     chatStore.setWorkspaceContext(targetWorkspaceId, sessionId)
-    await syncActiveWorkspaceForSessionView(targetWorkspaceId)
-    const expectedEpoch = selectionEpoch + Number(workspaceChanged)
-    if (
-      isDisposed()
-      || sessionStore.activeSessionId !== sessionId
-      || workspaceStore.activeWorkspaceId !== targetWorkspaceId
-      || expectedEpoch !== getSelectionEpoch()
-    ) return
-    selectionEpoch = getSelectionEpoch()
     await router.replace(chatRouteForSession(sessionId, targetWorkspaceId))
     if (isDisposed() || selectionEpoch !== getSelectionEpoch()) return
     try {
@@ -223,7 +210,10 @@ export function useSessionActions({
         const nextSession = sessionStore.activeSession
         if (nextSession) {
           const nextWorkspaceId = nextSession.workspace_id || workspaceStore.activeWorkspaceId || 'default'
-          await syncActiveWorkspaceForSessionView(nextWorkspaceId)
+          if (workspaceStore.activeWorkspaceId !== nextWorkspaceId) {
+            await router.replace(chatRouteForSession(nextSession.id, nextWorkspaceId))
+            return
+          }
           chatStore.setWorkspaceContext(nextWorkspaceId, nextSession.id)
           await router.replace(chatRouteForSession(nextSession.id, nextWorkspaceId))
           await chatStore.loadHistory(nextSession.id, nextWorkspaceId)

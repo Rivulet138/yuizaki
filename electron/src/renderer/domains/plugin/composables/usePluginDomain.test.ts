@@ -15,6 +15,12 @@ beforeEach(() => {
 })
 
 describe('plugin execution cancellation', () => {
+  it('keeps missing plugin state unknown until the backend reports a status', async () => {
+    vi.mocked(pluginClient.list).mockResolvedValueOnce({ plugins: [{ id: 'plugin', name: 'Plugin' }], pluginStates: [], loadFailures: [], audit: [] } as never)
+    const domain = usePluginDomain()
+    await domain.loadPlugins()
+    expect(domain.pluginRows.value[0].status).toBeUndefined()
+  })
   it('retains both successful results when two different executions are cancelled concurrently', async () => {
     const a = deferred<Awaited<ReturnType<typeof pluginClient.cancelExecution>>>()
     const b = deferred<Awaited<ReturnType<typeof pluginClient.cancelExecution>>>()

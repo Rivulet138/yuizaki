@@ -9,8 +9,8 @@ const items = [
 
 describe('tool capability filters', () => {
   it('filters by health, approval and searchable text', () => {
-    expect(filterCapabilityDescriptors(items, { health: 'ready', kind: '', risk: '', approval: 'all', query: 'read' }, item => item.description)).toHaveLength(1)
-    expect(filterCapabilityDescriptors(items, { health: '', kind: '', risk: '', approval: 'required' }, item => item.description)).toEqual([items[1]])
+    expect(filterCapabilityDescriptors(items, { kind: '', risk: '', approval: 'direct', query: 'read' }, item => item.description)).toHaveLength(1)
+    expect(filterCapabilityDescriptors(items, { kind: '', risk: '', approval: 'required' }, item => item.description)).toEqual([items[1]])
   })
 
   it('keeps direct execution policy and kind counts centralized', () => {

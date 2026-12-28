@@ -12,24 +12,7 @@
 
     <div class="top-actions no-drag">
       <el-select
-        :model-value="locale"
-        size="small"
-        class="language-select"
-        :title="t('language.title')"
-        :aria-label="t('language.title')"
-        @change="handleLocaleChange"
-      >
-        <el-option v-for="option in languageOptions" :key="option.value" :label="option.label" :value="option.value" />
-      </el-select>
-
-      <button class="icon-action" type="button" :title="theme === 'dark' ? t('shell.theme.light') : t('shell.theme.dark')" :aria-label="theme === 'dark' ? t('shell.theme.light') : t('shell.theme.dark')" @click="$emit('toggle-theme')">
-        <el-icon>
-          <Sunny v-if="theme === 'dark'" />
-          <Moon v-else />
-        </el-icon>
-      </button>
-
-      <el-select
+        v-if="companions.length > 1"
         :model-value="companionId"
         size="small"
         class="top-select"
@@ -61,43 +44,28 @@ import 'element-plus/es/components/icon/style/css'
 import { ElOption, ElSelect } from 'element-plus'
 import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/option/style/css'
-import { Bell, Close, FullScreen, Minus, Moon, Sunny } from '@element-plus/icons-vue'
-import { computed } from 'vue'
+import { Bell, Close, FullScreen, Minus } from '@element-plus/icons-vue'
 import { useI18n } from '@/i18n'
 
 defineProps<{
   title: string
-  activeWorkspace: {
-    id: string
-    name: string
-    context: {
-      layoutPreset: 'focus' | 'balanced' | 'wide'
-    }
-  }
   companionId: string
   companions: Array<{ id: string; name: string }>
   isElectronPanel?: boolean
   notificationCount?: number
-  theme?: 'light' | 'dark'
   companionState: string
   companionStateLabel: string
 }>()
 
-const emit = defineEmits<{
-  (e: 'change-locale', value: string): void
+defineEmits<{
   (e: 'change-companion', value: string): void
   (e: 'minimize'): void
   (e: 'maximize'): void
   (e: 'close'): void
   (e: 'toggle-notifications'): void
-  (e: 'toggle-theme'): void
 }>()
 
-const { locale, localeLabel, supportedLocales, t } = useI18n()
-const languageOptions = computed(() => supportedLocales.map((value) => ({ value, label: localeLabel(value) })))
-const handleLocaleChange = (value: string | number | boolean) => {
-  emit('change-locale', String(value))
-}
+const { t } = useI18n()
 </script>
 
 <style scoped>
@@ -200,7 +168,6 @@ const handleLocaleChange = (value: string | number | boolean) => {
   -webkit-app-region: no-drag;
 }
 
-.icon-action,
 .win-btn {
   display: inline-flex;
   align-items: center;
@@ -216,7 +183,6 @@ const handleLocaleChange = (value: string | number | boolean) => {
   transition: transform 0.18s ease, color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 
-.icon-action:hover,
 .win-btn:hover {
   color: var(--yui-accent);
   background: var(--yui-accent-soft);
@@ -233,12 +199,7 @@ const handleLocaleChange = (value: string | number | boolean) => {
   width: clamp(118px, 16vw, 154px);
 }
 
-.language-select {
-  width: clamp(92px, 12vw, 108px);
-}
-
-:deep(.top-select .el-select__wrapper),
-:deep(.language-select .el-select__wrapper) {
+:deep(.top-select .el-select__wrapper) {
   min-height: 40px;
   border-radius: 10px;
   background: var(--yui-surface-raised);
@@ -283,11 +244,6 @@ const handleLocaleChange = (value: string | number | boolean) => {
     width: 132px;
   }
 
-  .language-select {
-    width: 98px;
-  }
-
-  .icon-action,
   .win-btn {
     width: 40px;
     height: 40px;
@@ -317,14 +273,12 @@ const handleLocaleChange = (value: string | number | boolean) => {
     justify-content: flex-start;
   }
 
-  .icon-action,
   .win-btn {
     width: 44px;
     height: 44px;
   }
 
-  :deep(.top-select .el-select__wrapper),
-  :deep(.language-select .el-select__wrapper) {
+  :deep(.top-select .el-select__wrapper) {
     min-height: 44px;
   }
 }

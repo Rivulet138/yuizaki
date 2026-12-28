@@ -34,8 +34,11 @@ export function registerOnboardingHandlers(ctx: OnboardingIpcContext): void {
   })
   ipcMain.handle('onboarding:start-backend', (event, ...args: unknown[]) => {
     assertTrustedIpcSender(event)
-    if (args.length) throw new Error('startBackend does not accept arguments')
-    return ctx.onboardingCoordinator.startBackend()
+    const request = args.length ? args[0] : {}
+    if (args.length > 1 || !isExactRecord(request, ['checkTextReadiness'])) throw new Error('Invalid backend start request')
+    const checkTextReadiness = request['checkTextReadiness']
+    if (checkTextReadiness !== undefined && typeof checkTextReadiness !== 'boolean') throw new Error('Invalid text readiness flag')
+    return ctx.onboardingCoordinator.startBackend(checkTextReadiness === undefined ? {} : { checkTextReadiness })
   })
   ipcMain.handle('onboarding:cancel-backend', (event, ...args: unknown[]) => {
     assertTrustedIpcSender(event)

@@ -11,7 +11,7 @@ export interface VrmBehaviorProfile {
   motionLoop: boolean
 }
 
-const clampUnit = (value: unknown, fallback: number): number => {
+export const clampUnit = (value: unknown, fallback: number): number => {
   const parsed = Number(value)
   return Number.isFinite(parsed) ? Math.max(0, Math.min(1, parsed)) : fallback
 }

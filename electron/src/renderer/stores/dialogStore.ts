@@ -24,21 +24,13 @@ export const isPermissionRequestPayload = (value: unknown): value is PermissionR
 
 export const useDialogStore = defineStore('dialog', () => {
   const workspaceDrawerVisible = ref(false)
-  const editCompanionDialogVisible = ref(false)
   const permissionDialogVisible = ref(false)
-
-  const editCompanionTargetId = ref('default')
 
   const permissionRequests = ref<PermissionRequestPayload[]>([])
   const permissionRequest = computed(() => permissionRequests.value[0] ?? null)
 
   const openWorkspaceDrawer = () => {
     workspaceDrawerVisible.value = true
-  }
-
-  const openEditCompanion = (companionId: string) => {
-    editCompanionTargetId.value = companionId
-    editCompanionDialogVisible.value = true
   }
 
   const openPermissionRequest = (request: PermissionRequestPayload) => {
@@ -67,13 +59,10 @@ export const useDialogStore = defineStore('dialog', () => {
 
   return {
     workspaceDrawerVisible,
-    editCompanionDialogVisible,
     permissionDialogVisible,
-    editCompanionTargetId,
     permissionRequest,
     permissionRequests,
     openWorkspaceDrawer,
-    openEditCompanion,
     openPermissionRequest,
     completePermissionRequest,
     removePermissionRequest,

@@ -4,37 +4,36 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 )
 
 func installWindowsShortcut(install bool, root, executable string) error {
-	desktop := filepath.Join(os.Getenv("USERPROFILE"), "Desktop", "Yuizaki.lnk")
-	startMenu := filepath.Join(os.Getenv("APPDATA"), "Microsoft", "Windows", "Start Menu", "Programs", "Yuizaki.lnk")
-	paths := []string{desktop, startMenu}
+	// Give the checkout its own entry point without running a binary from it.
+	// Use shell folders so redirected desktops and Start menus also work.
+	ps := "$ErrorActionPreference='Stop';" +
+		"$ws=New-Object -ComObject WScript.Shell;" +
+		"$dirs=@('" + powershellQuote(root) + "',$ws.SpecialFolders.Item('Desktop'),$ws.SpecialFolders.Item('Programs'));" +
+		"foreach($dir in $dirs){" +
+		"if(-not $dir){throw 'Cannot resolve Desktop or Start menu folder'};" +
+		"$path=Join-Path $dir 'Yuizaki Source.lnk';"
 	if !install {
-		for _, path := range paths {
-			_ = os.Remove(path)
-		}
-		fmt.Println("[OK] Yuizaki shortcuts removed")
-		return nil
-	}
-	for _, shortcut := range paths {
-		if err := os.MkdirAll(filepath.Dir(shortcut), 0o755); err != nil {
-			return err
-		}
-		ps := "$ws=New-Object -ComObject WScript.Shell;" +
-			"$s=$ws.CreateShortcut('" + powershellQuote(shortcut) + "');" +
+		ps += "if(Test-Path -LiteralPath $path -PathType Leaf){Remove-Item -LiteralPath $path};"
+	} else {
+		ps += "New-Item -ItemType Directory -Force -Path $dir | Out-Null;" +
+			"$s=$ws.CreateShortcut($path);" +
 			"$s.TargetPath='" + powershellQuote(executable) + "';" +
 			"$s.WorkingDirectory='" + powershellQuote(root) + "';" +
-			"$s.Arguments='start';$s.Save()"
-		if err := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps).Run(); err != nil {
-			return fmt.Errorf("create shortcut %s: %w", shortcut, err)
-		}
+			"$s.Arguments='start --pause-on-error';$s.Save();"
 	}
-	fmt.Println("[OK] Yuizaki shortcuts installed")
+	if output, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps+"}").CombinedOutput(); err != nil {
+		return fmt.Errorf("update Yuizaki Source shortcuts: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	if install {
+		fmt.Println("[OK] Yuizaki Source shortcuts installed")
+	} else {
+		fmt.Println("[OK] Yuizaki Source shortcuts removed")
+	}
 	return nil
 }
 

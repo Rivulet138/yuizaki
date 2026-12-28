@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { staticNavigationModuleRecords } from '../../shared/navigation'
 import { localeTables } from '@/i18n'
-import { buildSidebarNavigation, buildSidebarRoute } from './sidebarNavigation'
-import { adminNavigationModules } from './modules'
+import { enabledNavigationModules, isPanelKey } from './modules'
+import { advancedFeatureDestinations, advancedSettingsDestinations, buildSidebarRoute, companionSettingsDestinations, panelSidebarGroups, primarySidebarMenus, resolveSidebarView } from './sidebarNavigation'
 
 describe('navigation contract', () => {
   it('keeps every enabled destination unique', () => {
@@ -32,36 +32,68 @@ describe('navigation contract', () => {
     expect(primaryIds).toEqual(['chat', 'memory', 'settings'])
   })
 
-  it('keeps every non-primary destination reachable from advanced navigation', () => {
+  it('keeps daily navigation fixed and puts every active secondary destination in settings', () => {
     const enabledMenus = staticNavigationModuleRecords.filter((module) => module.enabled !== false)
-    const navigation = buildSidebarNavigation(enabledMenus)
-    const primaryIds = navigation.primary.map((module) => module.id)
-    const advancedIds = navigation.advanced.flatMap((group) => group.items.map((module) => module.id))
+    const primaryIds = primarySidebarMenus(enabledMenus).map((module) => module.id)
+    const settingsIds = [...companionSettingsDestinations, ...advancedSettingsDestinations]
 
     expect(primaryIds).toEqual(['chat', 'memory', 'settings'])
-    expect(navigation.advanced.map((group) => ({
-      id: group.id,
-      items: group.items.map((module) => module.id),
-    }))).toEqual([
-      { id: 'companion', items: ['prompt', 'pet', 'persona-memory'] },
-      { id: 'tools', items: ['tool', 'svc', 'plugins'] },
-      { id: 'audit', items: ['agent-trace', 'agent-governance'] },
-      { id: 'settings', items: ['i18n'] },
-    ])
-    expect(new Set([...primaryIds, ...advancedIds])).toEqual(new Set(
-      enabledMenus
-        .filter((module) => !['infrastructure', 'deploy'].includes(module.id))
-        .map((module) => module.id),
-    ))
-    expect(advancedIds).not.toContain('infrastructure')
-    expect(advancedIds).not.toContain('deploy')
+    expect(companionSettingsDestinations).toContain('pet')
+    expect(companionSettingsDestinations).toContain('agent-governance')
+    expect(new Set([...primaryIds, ...settingsIds]).size).toBe(primaryIds.length + settingsIds.length)
+    expect(new Set([...primaryIds, ...settingsIds])).toEqual(new Set(enabledMenus.map((module) => module.id)))
   })
 
-  it('keeps SVC out of the browser sidebar while retaining the settings-owned route', () => {
-    expect(adminNavigationModules().some((module) => module.id === 'svc')).toBe(false)
+  it('restores the October groups without dropping or duplicating current destinations', () => {
+    const modules = enabledNavigationModules()
+    const groups = panelSidebarGroups(modules)
+    const panels = groups.flatMap(({ items }) => items.map(({ id }) => id))
+    const primary = primarySidebarMenus(modules).map(({ id }) => id)
+    expect(groups.map(({ labelKey }) => labelKey)).toEqual([
+      'nav.groupCompanion', 'nav.groupRuntime', 'nav.groupTools', 'nav.groupAudit', 'nav.groupSettings',
+    ])
+    expect([...primary, ...panels].sort()).toEqual(modules.map(({ id }) => id).sort())
+    expect(panelSidebarGroups(modules.filter(({ id }) => id !== 'infrastructure')).map(({ labelKey }) => labelKey))
+      .not.toContain('nav.groupRuntime')
+    for (const { labelKey, hintKey } of groups) {
+      for (const locale of Object.values(localeTables)) {
+        expect(locale[labelKey]).toBeTruthy()
+        expect(locale[hintKey]).toBeTruthy()
+      }
+    }
+  })
+
+  it('labels the foldout as advanced panels in all three locales', () => {
+    expect(localeTables['zh-CN']['nav.advancedPanels']).toBe('高级面板')
+    expect(localeTables['en-US']['nav.advancedPanels']).toBe('Advanced Panels')
+    expect(localeTables['ja-JP']['nav.advancedPanels']).toBe('詳細パネル')
   })
 
   it('encodes workspace and menu IDs used by sidebar links', () => {
     expect(buildSidebarRoute('场景 A/1', 'agent-trace')).toBe('/w/%E5%9C%BA%E6%99%AF%20A%2F1/agent-trace')
+  })
+
+  it('does not register a standalone SVC route', () => {
+    expect(isPanelKey('svc')).toBe(false)
+    expect(enabledNavigationModules().map(({ id }) => id)).not.toContain('svc')
+  })
+
+  it('links each retained integration to its existing tab with labels in all locales', () => {
+    expect(advancedFeatureDestinations.map(({ id, view }) => buildSidebarRoute('default', id, view))).toEqual([
+      '/w/default/agent-governance?view=connectors',
+      '/w/default/agent-governance?view=mcp',
+      '/w/default/agent-governance?view=extensions',
+      '/w/default/tool?view=stream',
+      '/w/default/tool?view=skills',
+      '/w/default/agent-trace?view=schedules',
+    ])
+    for (const link of advancedFeatureDestinations) {
+      if (!('labelKey' in link)) continue
+      for (const messages of Object.values(localeTables)) expect(messages[link.labelKey]).toBeTruthy()
+    }
+    const toolViews = [{ id: 'status' }, { id: 'stream' }] as const
+    expect(resolveSidebarView('stream', toolViews, 'status')).toBe('stream')
+    expect(resolveSidebarView(['unsupported', 'stream'], toolViews, 'status')).toBe('status')
+    expect(resolveSidebarView(undefined, toolViews, 'status')).toBe('status')
   })
 })

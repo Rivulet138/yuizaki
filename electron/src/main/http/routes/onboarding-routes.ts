@@ -44,8 +44,10 @@ export const handleOnboardingRoutes = async (
   }
   if (method === 'POST' && url.pathname === '/api/onboarding/backend/start') {
     const body = await parseRequestBody<unknown>(req)
-    if (!hasExactKeys(body, [])) return invalid(res)
-    sendJson(res, 200, await coordinator.startBackend())
+    if (!hasExactKeys(body, ['checkTextReadiness'])) return invalid(res)
+    const checkTextReadiness = body['checkTextReadiness']
+    if (checkTextReadiness !== undefined && typeof checkTextReadiness !== 'boolean') return invalid(res)
+    sendJson(res, 200, await coordinator.startBackend(checkTextReadiness === undefined ? {} : { checkTextReadiness }))
     return true
   }
   if (method === 'POST' && url.pathname === '/api/onboarding/backend/cancel') {

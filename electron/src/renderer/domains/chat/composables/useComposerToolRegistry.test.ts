@@ -13,7 +13,6 @@ const createRegistry = () => {
   const actions = {
     triggerFilePicker: vi.fn(),
     openQuickPhrases: vi.fn(),
-    openExpandedComposer: vi.fn(),
     toggleMic: vi.fn(),
     toggleWebSearch: vi.fn(),
     translateComposerInput: vi.fn(),
@@ -31,23 +30,23 @@ describe('useComposerToolRegistry', () => {
   it('keeps the primary order and reflects current control state', () => {
     const registry = createRegistry()
     expect(registry.visibleComposerTools.value.map(tool => tool.id)).toEqual([
-      'attach', 'quickPhrases', 'expandInput', 'voiceInput', 'webSearch', 'translate', 'voiceStatus',
+      'attach', 'quickPhrases', 'webSearch', 'translate', 'voiceStatus',
     ])
-    expect(registry.visibleComposerTools.value.find(tool => tool.id === 'voiceInput')).toMatchObject({ active: false, disabled: false })
+    expect(registry.composerToolRegistry.value.voiceInput).toMatchObject({ active: false, disabled: false })
     expect(registry.visibleComposerTools.value.find(tool => tool.id === 'translate')).toMatchObject({ disabled: true })
     registry.inputText.value = 'hello'
     registry.isRecording.value = true
     registry.isConnected.value = false
-    expect(registry.visibleComposerTools.value.find(tool => tool.id === 'voiceInput')).toMatchObject({ active: true, disabled: true })
+    expect(registry.composerToolRegistry.value.voiceInput).toMatchObject({ active: true, disabled: false })
     expect(registry.visibleComposerTools.value.find(tool => tool.id === 'translate')).toMatchObject({ disabled: false })
   })
 
   it('routes tool execution to injected callbacks', () => {
     const registry = createRegistry()
     registry.visibleComposerTools.value.forEach(tool => tool.run())
+    registry.composerToolRegistry.value.voiceInput.run()
     expect(registry.actions.triggerFilePicker).toHaveBeenCalledOnce()
     expect(registry.actions.openQuickPhrases).toHaveBeenCalledOnce()
-    expect(registry.actions.openExpandedComposer).toHaveBeenCalledOnce()
     expect(registry.actions.toggleMic).toHaveBeenCalledOnce()
     expect(registry.actions.toggleWebSearch).toHaveBeenCalledOnce()
     expect(registry.actions.translateComposerInput).toHaveBeenCalledOnce()

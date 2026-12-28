@@ -447,8 +447,16 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     return true
   }
 
-  const syncActiveWorkspaceToBackend = async (workspaceId: string) => {
-    await workspaceClient.setActive(workspaceId)
+  let activationTail: Promise<unknown> = Promise.resolve()
+  const syncActiveWorkspaceToBackend = (workspaceId: string) => {
+    // The Python active workspace is process-wide. Do not let a slower older
+    // request change it after the same renderer has selected a newer workspace.
+    const activation = activationTail.then(async () => {
+      const result = await workspaceClient.setActive(workspaceId)
+      if (!result.ok || result.workspace_id !== workspaceId) throw new Error('workspace_activation_mismatch')
+    })
+    activationTail = activation.catch(() => undefined)
+    return activation
   }
 
   const syncActiveWorkspaceInBackground = (workspaceId: string) => {
@@ -457,16 +465,12 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     })
   }
 
-  const setActiveWorkspace = (workspaceId: string) => {
-    if (!activateWorkspaceLocally(workspaceId)) return
-    syncActiveWorkspaceInBackground(workspaceId)
-  }
-
   const setActiveWorkspaceSynced = async (workspaceId: string) => {
-    if (!activateWorkspaceLocally(workspaceId)) {
+    if (!state.value.workspaces.some(workspace => workspace.id === workspaceId)) {
       throw new Error(`Workspace not found: ${workspaceId}`)
     }
     await syncActiveWorkspaceToBackend(workspaceId)
+    activateWorkspaceLocally(workspaceId)
   }
 
   const createWorkspace = (name?: string) => {
@@ -543,7 +547,6 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     } catch (error) {
       syncError.value = error instanceof Error ? error.message : t('dialogs.workspace.saveFailed')
     }
-    await syncActiveWorkspaceToBackend(state.value.activeWorkspaceId)
   }
 
   const createWorkspaceRemote = async (name?: string) => {
@@ -678,7 +681,6 @@ export const useWorkspaceStore = defineStore('workspace', () => {
     activeWorkspaceId: computed(() => state.value.activeWorkspaceId),
     workspaces: computed(() => state.value.workspaces),
     recentWorkspaceIds: computed(() => state.value.recentWorkspaceIds),
-    setActiveWorkspace,
     setActiveWorkspaceSynced,
     createWorkspace,
     syncFromBackend,

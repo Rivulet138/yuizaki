@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Coroutine
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import JSONResponse
 
@@ -58,6 +58,9 @@ from .runtime_voice_endpoints import (
     build_voice_diagnostics_endpoint,
     build_voice_diagnostics_sample_endpoint,
 )
+
+if TYPE_CHECKING:
+    from .onboarding_readiness import OnboardingReadiness
 
 __all__ = [
     "build_active_workspace_endpoint",
@@ -204,15 +207,19 @@ def build_readiness_endpoint(
     memory_health_provider: Callable[[], Coroutine[Any, Any, tuple[bool, str]]],
     generation_manager_provider: Callable[[], Any],
     svc_client_provider: Callable[[], Any],
-    onboarding_readiness: Any | None = None,
+    onboarding_readiness: OnboardingReadiness | None = None,
 ) -> Callable[[], Coroutine[Any, Any, dict[str, Any]]]:
     async def _endpoint() -> dict[str, Any]:
-        onboarding_snapshot: dict[str, Any] | None = None
+        text_checks: dict[str, dict[str, Any]] | None = None
         if onboarding_readiness is not None:
-            onboarding_snapshot = await onboarding_readiness.run(
-                ["backend.service", "llm.provider", "llm.model_chat"]
+            text_checks = await onboarding_readiness.check_text()
+            llm_ok = all(item["status"] == "ready" for item in text_checks.values())
+            llm_msg = next(
+                (item["message"] for item in text_checks.values() if item["status"] != "ready"),
+                text_checks["llm.model_chat"]["message"],
             )
-        llm_ok, llm_msg = await llm_health_provider()
+        else:
+            llm_ok, llm_msg = await llm_health_provider()
         tts_ok, tts_msg = await tts_health_provider()
         db_ok, db_msg = await database_health_provider()
         asr_ok, asr_msg = await asr_health_provider()
@@ -238,10 +245,9 @@ def build_readiness_endpoint(
             "svc": {"ok": bool(svc_ok), "message": svc_msg, "required": False},
         }
 
-        if onboarding_snapshot is not None:
-            probe_by_id = {item["id"]: item for item in onboarding_snapshot["probes"]}
-            provider = probe_by_id["llm.provider"]
-            model_chat = probe_by_id["llm.model_chat"]
+        if text_checks is not None:
+            provider = text_checks["llm.provider"]
+            model_chat = text_checks["llm.model_chat"]
             checks["llm_provider"] = {
                 "ok": provider["status"] == "ready",
                 "message": provider["message"],
@@ -252,11 +258,7 @@ def build_readiness_endpoint(
                 "message": model_chat["message"],
                 "required": True,
             }
-            checks["llm"] = {
-                "ok": checks["llm_provider"]["ok"] and checks["llm_model_chat"]["ok"],
-                "message": model_chat["message"],
-                "required": False,
-            }
+            checks["llm"]["required"] = False
 
         return {
             "ready": all(item["ok"] for item in checks.values() if item["required"]),

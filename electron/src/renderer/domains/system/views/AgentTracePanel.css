@@ -695,6 +695,11 @@ h3 {
   font-size: 12px;
 }
 
+.step-body .step-error {
+  color: var(--yui-danger, #b91c1c);
+  overflow-wrap: anywhere;
+}
+
 .loop-log-card {
   border: 1px solid var(--yui-border);
   border-radius: var(--yui-radius-card);

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,10 @@ def resolve_genie_character(
 ) -> str:
     configured = requested_character.strip()
     if configured:
+        if not model_dir:
+            from genie_tts.PredefinedCharacter import CHARA_ALIAS_MAP  # type: ignore[import-untyped]
+
+            return CHARA_ALIAS_MAP.get(configured.lower(), configured)
         return configured
 
     if model_dir:
@@ -41,6 +46,15 @@ def resolve_genie_character(
             return str(character_name)
 
     return str(next(iter(CHARA_LANG)))
+
+
+def predefined_reference(character: str) -> tuple[str, str, str]:
+    """Read the default prompt from the bundle loaded by Genie-TTS 2.0.2."""
+    from genie_tts.PredefinedCharacter import CHARA_LANG  # type: ignore[import-untyped]
+
+    bundle = Path("CharacterModels") / "v2ProPlus" / character
+    prompt = json.loads((bundle / "prompt_wav.json").read_text(encoding="utf-8"))["Normal"]
+    return str(bundle / "prompt_wav" / prompt["wav"]), prompt["text"], CHARA_LANG[character]
 
 
 def test_text_for_language(language: str) -> str:

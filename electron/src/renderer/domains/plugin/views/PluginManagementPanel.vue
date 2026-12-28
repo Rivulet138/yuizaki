@@ -107,7 +107,7 @@ const contributionLabel = (category: PluginContributionCategory) => {
 const contributionSummaries = computed(() =>
   (payload.value?.contributionSummary ?? []).filter((item) => item.category !== 'ui'),
 )
-const problemPluginCount = computed(() => pluginRows.value.filter((plugin) => plugin.status !== 'loaded').length)
+const problemPluginCount = computed(() => pluginRows.value.filter((plugin) => plugin.status === 'degraded' || plugin.status === 'blocked' || plugin.status === 'error').length)
 
 const selectPlugin = (pluginId: string) => {
   selectedPluginId.value = pluginId

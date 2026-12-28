@@ -57,10 +57,11 @@ export function useChatRuntimeOptions({ chatStore, settingsStore, workspaceStore
   ))
   const reasoningOptions = computed<Array<{ label: string; value: ReasoningOption }>>(() => [
     { label: t('chat.reasoning.default'), value: 'default' },
-    ...generationCapabilities.value.reasoningEfforts.map((value) => ({
-      label: value === 'none' ? t('chat.reasoning.none') : value.charAt(0).toUpperCase() + value.slice(1),
-      value: value as ReasoningOption,
-    })),
+    ...generationCapabilities.value.reasoningEfforts.map((value) => {
+      const key = value === 'none' ? 'chat.reasoning.none' : `chat.feedback.reasoning.${value}`
+      const label = t(key)
+      return { label: label === key ? t('chat.feedback.reasoning.other') : label, value: value as ReasoningOption }
+    }),
   ])
   const runtimeChatOptions = computed(() => {
     const options = { ...chatOptions }

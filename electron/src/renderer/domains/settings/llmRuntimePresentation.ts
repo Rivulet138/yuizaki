@@ -12,31 +12,21 @@ export const buildLlmRuntimePresentation = (
   },
   translate: Translate,
 ): { label: string; tagType: LlmRuntimeTagType } => {
-  const snapshot = input.snapshot
-  const label = input.applicationHint || (input.loading
-    ? translate('settings.llm.runtime.reading')
-    : input.error
-      ? translate('settings.llm.runtime.failed')
-      : !snapshot
-        ? translate('settings.llm.runtime.unread')
-        : snapshot.preconnect_running
-          ? translate('settings.llm.runtime.checking')
-          : snapshot.available && snapshot.last_preconnect_ok !== false
-            ? translate('settings.llm.runtime.ready')
-            : translate('settings.llm.runtime.offline'))
-  const tagType = input.applicationTag || (input.error || (snapshot && !snapshot.available)
-    ? 'danger'
-    : input.loading || snapshot?.preconnect_running
-      ? 'warning'
-      : snapshot?.available && snapshot.last_preconnect_ok !== false
-        ? 'success'
-        : 'info')
-  return { label, tagType }
+  const { snapshot } = input
+  const show = (status: string, tagType: LlmRuntimeTagType) => ({ label: translate(`settings.llm.runtime.${status}`), tagType })
+  if (input.applicationHint && input.applicationTag) return { label: input.applicationHint, tagType: input.applicationTag }
+  if (input.loading) return show('reading', 'warning')
+  if (input.error) return show('failed', 'danger')
+  if (!snapshot) return show('unread', 'info')
+  if (snapshot.preconnect_running) return show('checking', 'warning')
+  if (!snapshot.available || snapshot.last_preconnect_ok === false) return show('offline', 'danger')
+  if (snapshot.last_preconnect_ok === true) return show('ready', 'success')
+  return show('unverified', 'info')
 }
 
 export const getLlmModelStatusLabel = (input: { loading: boolean; error: string; status: string }, translate: Translate): string => {
   if (input.loading) return translate('settings.llm.modelsReading')
-  if (input.error) return input.error
+  if (input.error) return translate('settings.llm.modelsFailed')
   return input.status
 }
 

@@ -1,9 +1,13 @@
 <template>
   <PanelShell :title="t('tools.title')" tone="tool">
     <div class="tool-panel">
-      <ToolStreamRecovery :panel="stream" />
+      <ToolStreamRecovery
+        :panel="stream"
+        :audit-error="requests.listStatus.value.actionAudit?.error"
+        @retry-audit="discoverStreamRecovery"
+      />
       <p
-        v-for="(status, source) in requests.listStatus.value"
+        v-for="(status, source) in visibleListStatus"
         v-show="status.error"
         :key="`error:${source}`"
         role="alert"
@@ -28,18 +32,14 @@
           class="tool-view-button"
           :class="{ active: activeToolView === view.id }"
           :aria-selected="activeToolView === view.id"
-          @click="activeToolView = view.id"
+          @click="selectToolView(view.id)"
         >
           {{ view.label }}
         </button>
       </nav>
 
-      <div v-show="activeToolView === 'status'" class="tool-view-stack">
-        <ToolHealthSummary
-          :items="overview.healthItems"
-          :active-key="overview.activeHealthKey"
-          @select="applyHealthAction"
-        />
+      <div v-show="activeToolView === 'capabilities'" class="tool-management-links">
+        <RouterLink v-for="link in managementLinks" :key="link.to" :to="link.to">{{ link.label }}</RouterLink>
       </div>
 
       <ToolStreamPanel v-show="activeToolView === 'stream'" :panel="stream" />
@@ -53,17 +53,13 @@
         :active-filter-label="overview.activeFilterLabel"
         :source-cards="overview.sourceCards"
         :risk-options="overview.riskOptions"
-        :loading-snapshots="overview.loadingSnapshots"
         :loading-capabilities="overview.loadingCapabilities"
         :capability-load-error="overview.capabilityLoadError"
         :filtered-capabilities="overview.filteredCapabilities"
         :selected-capability="overview.selectedCapability"
         :presentation="overview.capabilityPresentation"
-        @source-change="overview.activeHealthKey = ''"
         @select="overview.selectedCapabilityId = $event"
-        @refresh="refreshSnapshots"
-        @retry="overview.loadCapabilities"
-        @manage-mcp="openMcpManagement"
+        @refresh="overview.loadCapabilities"
       />
 
       <ToolSkillsPanel
@@ -91,27 +87,19 @@
         @delete-filtered="skills.deleteFilteredImportedSkills"
         @remove="skills.removeImportedSkill"
       />
-
-      <ToolHistoryPanel
-        v-show="activeToolView === 'history'"
-        :plugin-tools="overview.pluginTools"
-        :plugin-health-tag-type="overview.pluginHealthTagType"
-        :plugin-health-label="overview.pluginHealthLabel"
-        :recent-tool-logs="overview.recentToolLogs"
-      />
     </div>
   </PanelShell>
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { computed, reactive, watch } from "vue";
+import { RouterLink, useRoute } from "vue-router";
 import { usePanelLifecycle } from "@/app/composables/usePanelLifecycle";
 import { useUiCapabilities } from "@/app/composables/useUiCapabilities";
+import { buildSidebarRoute } from "@/navigation/sidebarNavigation";
+import { usePanelView } from "@/navigation/usePanelView";
 import PanelShell from "@/shared/components/panel/PanelShell.vue";
-import ToolHistoryPanel from "./ToolHistoryPanel.vue";
 import ToolSkillsPanel from "./ToolSkillsPanel.vue";
-import ToolHealthSummary from "./ToolHealthSummary.vue";
 import CapabilityWorkspacePanel from "./CapabilityWorkspacePanel.vue";
 import ToolStreamPanel from "./ToolStreamPanel.vue";
 import ToolStreamRecovery from "./ToolStreamRecovery.vue";
@@ -121,54 +109,60 @@ import { useToolPanelOverview } from "../composables/useToolPanelOverview";
 import { useToolPanelSkills } from "../composables/useToolPanelSkills";
 import { useToolPanelStream } from "../composables/useToolPanelStream";
 
-type ToolViewId = "status" | "stream" | "capabilities" | "skills" | "history";
+type ToolViewId = "stream" | "capabilities" | "skills";
 
 const toolViews = computed<Array<{ id: ToolViewId; label: string }>>(() => [
-  { id: "status", label: t("tools.view.status") },
-  { id: "stream", label: t("tools.view.stream") },
   { id: "capabilities", label: t("tools.view.capabilities") },
   { id: "skills", label: t("tools.view.skills") },
-  { id: "history", label: t("tools.view.history") },
+  { id: "stream", label: t("tools.view.stream") },
 ]);
 
-const activeToolView = ref<ToolViewId>("status");
-
 const route = useRoute();
-
-const router = useRouter();
+const workspaceId = computed(() => String(route.params.workspaceId || "default"));
+const managementLinks = computed(() => [
+  { to: buildSidebarRoute(workspaceId.value, "agent-governance", "mcp"), label: t("tools.manageMcp") },
+  { to: buildSidebarRoute(workspaceId.value, "plugins"), label: t("navigation.plugins.title") },
+  { to: buildSidebarRoute(workspaceId.value, "agent-trace", "traces"), label: t("tools.openTrace") },
+]);
+const { activeView: activeToolView, selectView: selectToolView, isCurrentPanel } = usePanelView("tool", toolViews, "capabilities");
 
 const uiCapabilities = useUiCapabilities();
-
-const openMcpManagement = () => {
-  const workspaceId = String(route.params.workspaceId || "default");
-  void router.push(`/w/${encodeURIComponent(workspaceId)}/agent-governance`);
-};
 
 const requests = useToolPanelRequests();
 const overview = reactive(useToolPanelOverview(requests));
 const skills = reactive(useToolPanelSkills(requests));
 const stream = reactive(useToolPanelStream(requests));
+const visibleListStatus = computed(() => Object.fromEntries(
+  Object.entries(requests.listStatus.value).filter(([source]) => {
+    if (source === "capabilities" || source === "actionAudit") return false; // Rendered next to the owner.
+    if (source === "skills") return activeToolView.value === "skills";
+    return activeToolView.value === "stream" || (source === "actions" && Boolean(stream.uncertainStreamRequest));
+  }),
+));
 
-function applyHealthAction(
-  action: Parameters<typeof overview.applyHealthAction>[0],
-) {
-  overview.applyHealthAction(action);
-  activeToolView.value = "capabilities";
+async function refreshToolView(view: ToolViewId) {
+  if (view === "skills") return skills.loadImportedSkills();
+  if (view === "capabilities") return overview.loadCapabilities();
+  await stream.refresh();
+  if (stream.uncertainStreamRequest) await stream.reconcileStreamExecution();
 }
 
-async function refreshSnapshots() {
-  await Promise.all([overview.refresh(), stream.refresh()]);
+async function discoverStreamRecovery() {
+  if (stream.loadingStreamActions) return;
+  await stream.loadStreamActions();
+  if (requests.active.value && stream.uncertainStreamRequest) await stream.reconcileStreamExecution();
 }
 
-usePanelLifecycle(
+const lifecycle = usePanelLifecycle(
   async () => {
     requests.active.value = true;
+    const view = activeToolView.value;
     await Promise.all([
-      skills.loadImportedSkills(),
-      refreshSnapshots(),
+      refreshToolView(view),
       uiCapabilities.refresh(),
+      // Keep recovery discoverable from every view without loading the hidden live console.
+      view !== "stream" ? discoverStreamRecovery() : undefined,
     ]);
-    if (stream.uncertainStreamRequest) await stream.reconcileStreamExecution();
   },
   () => {
     requests.invalidate();
@@ -177,6 +171,10 @@ usePanelLifecycle(
     stream.pause();
   },
 );
+watch(activeToolView, (view) => {
+  if (!isCurrentPanel() || !lifecycle.active.value || !requests.active.value) return;
+  void refreshToolView(view);
+});
 </script>
 
 <style scoped src="./ToolPanel.css"></style>

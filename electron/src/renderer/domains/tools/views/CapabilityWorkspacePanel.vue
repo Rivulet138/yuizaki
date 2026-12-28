@@ -6,8 +6,7 @@
         <h3>{{ activeFilterLabel }}</h3>
       </div>
       <div class="section-actions">
-        <el-button v-if="filterKind === 'mcp-tool'" plain size="small" @click="emit('manage-mcp')">{{ t('tools.manageMcp') }}</el-button>
-        <el-button plain :icon="Refresh" :loading="loadingSnapshots" @click="emit('refresh')">{{ t('tools.refreshCapabilities') }}</el-button>
+        <el-button plain :icon="Refresh" :loading="loadingCapabilities" @click="emit('refresh')">{{ t('tools.refreshCapabilities') }}</el-button>
       </div>
     </div>
 
@@ -17,8 +16,8 @@
           <el-icon><Search /></el-icon>
         </template>
       </el-input>
-      <el-select :model-value="filterKind" @update:model-value="emit('update:filterKind', $event)" :placeholder="t('tools.sourcePlaceholder')" class="toolbar-select" @change="emit('source-change')">
-        <el-option v-for="item in sourceCards" :key="item.kind || 'all'" :label="`${item.title} (${item.count})`" :value="item.kind" />
+      <el-select :model-value="filterKind" @update:model-value="emit('update:filterKind', $event)" :placeholder="t('tools.sourcePlaceholder')" class="toolbar-select">
+        <el-option v-for="item in sourceCards" :key="item.kind || 'all'" :label="loadingCapabilities || capabilityLoadError ? item.title : `${item.title} (${item.count})`" :value="item.kind" />
       </el-select>
       <el-select :model-value="filterRisk" @update:model-value="emit('update:filterRisk', $event)" clearable :placeholder="t('tools.riskPlaceholder')" class="toolbar-select">
         <el-option v-for="risk in riskOptions" :key="risk.value" :label="risk.label" :value="risk.value" />
@@ -27,14 +26,16 @@
         <el-option :label="t('tools.approvalAll')" value="all" />
         <el-option :label="t('tools.approvalRequired')" value="required" />
         <el-option :label="t('tools.approvalFree')" value="free" />
+        <el-option :label="t('tools.approvalDirect')" value="direct" />
       </el-select>
     </div>
 
     <el-alert v-if="capabilityLoadError" class="panel-alert" type="warning" :closable="false" show-icon>
-      <div class="alert-row">
-        <span>{{ capabilityLoadError }}</span>
-        <el-button size="small" text :loading="loadingCapabilities" @click.stop="emit('retry')">{{ t('tools.retry') }}</el-button>
-      </div>
+      <p>{{ t('tools.capabilityRefreshHint') }}</p>
+      <details>
+        <summary>{{ t('tools.diagnosticDetails') }}</summary>
+        <p>{{ redactDiagnosticText(capabilityLoadError) }}</p>
+      </details>
     </el-alert>
 
     <div v-if="filteredCapabilities.length" class="capability-list">
@@ -61,7 +62,7 @@
         </div>
       </button>
     </div>
-    <el-empty v-else :description="t('tools.emptyCapabilities')" />
+    <el-empty v-else-if="!loadingCapabilities && !capabilityLoadError" :description="t('tools.emptyCapabilities')" />
   </div>
 
   <ToolCapabilityDetail
@@ -92,20 +93,21 @@ import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/tag/style/css'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import { t } from '@/i18n'
+import { redactDiagnosticText } from '@/app/runtime/companionDiagnosticExport'
 import ToolCapabilityDetail from './ToolCapabilityDetail.vue'
 import type { CapabilityDescriptor, CapabilityKind, CapabilityRiskLevel } from '../../../../shared/capability'
 import type { createCapabilityPresentation } from '../capabilityPresentation'
 import type { CapabilitySourceCard } from '../toolPanelOverviewProjection'
+import type { ApprovalFilter } from '../toolCapabilityFilters'
 
 defineProps<{
   searchText: string
   filterKind: CapabilityKind | ''
   filterRisk: CapabilityRiskLevel | ''
-  filterApproval: 'all' | 'required' | 'free'
+  filterApproval: ApprovalFilter
   activeFilterLabel: string
   sourceCards: CapabilitySourceCard[]
   riskOptions: Array<{ value: CapabilityRiskLevel; label: string }>
-  loadingSnapshots: boolean
   loadingCapabilities: boolean
   capabilityLoadError: string
   filteredCapabilities: CapabilityDescriptor[]
@@ -117,12 +119,9 @@ const emit = defineEmits<{
   'update:searchText': [value: string]
   'update:filterKind': [value: CapabilityKind | '']
   'update:filterRisk': [value: CapabilityRiskLevel | '']
-  'update:filterApproval': [value: 'all' | 'required' | 'free']
-  'source-change': []
+  'update:filterApproval': [value: ApprovalFilter]
   select: [id: string]
   refresh: []
-  retry: []
-  'manage-mcp': []
 }>()
 </script>
 

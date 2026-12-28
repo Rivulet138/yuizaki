@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { effectScope, nextTick, onMounted, onActivated, onDeactivated, onBeforeUnmount, onUnmounted, type EffectScope } from 'vue'
+import { effectScope, nextTick, onMounted, onActivated, onDeactivated, onBeforeUnmount, onUnmounted, reactive, type EffectScope } from 'vue'
 import SettingsPanel from './SettingsPanel.vue'
 import SettingsLlmGenerationSection from '../components/SettingsLlmGenerationSection.vue'
 import { settingsClient } from '@/api/clients/settings-client'
@@ -29,6 +29,8 @@ vi.mock('element-plus/es/components/select/style/css', () => ({}))
 vi.mock('element-plus/es/components/option/style/css', () => ({}))
 vi.mock('@/shared/components/panel/PanelShell.vue', () => ({ default: {} }))
 vi.mock('@/shared/components/feedback/AsyncState.vue', () => ({ default: {} }))
+vi.mock('@/navigation/AdvancedSettingsLinks.vue', () => ({ default: {} }))
+vi.mock('@/navigation/CompanionSettingsLinks.vue', () => ({ default: {} }))
 vi.mock('../components/SettingsAsrSection.vue', () => ({ default: {} }))
 vi.mock('../components/SettingsAccessSection.vue', () => ({ default: {} }))
 vi.mock('../components/SettingsLlmVisionSection.vue', () => ({ default: {} }))
@@ -39,7 +41,11 @@ vi.mock('../components/SettingsInterfaceSection.vue', () => ({ default: {} }))
 vi.mock('../components/SettingsResourcesSection.vue', () => ({ default: {} }))
 
 vi.mock('vue', async (original) => ({ ...await original<typeof import('vue')>(), useSSRContext: () => ({ modules: new Set() }), onActivated: vi.fn(), onDeactivated: vi.fn(), onMounted: vi.fn(), onBeforeUnmount: vi.fn(), onUnmounted: vi.fn() }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ query: {} }) }))
+const pushRoute = vi.hoisted(() => vi.fn())
+vi.mock('vue-router', () => ({
+  useRoute: () => reactive({ name: 'settings', params: { workspaceId: 'workspace/a' }, query: {} }),
+  useRouter: () => ({ push: pushRoute }),
+}))
 vi.mock('element-plus', async (original) => ({
   ...await original<typeof import('element-plus')>(),
   ElMessage: { success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() },
@@ -623,30 +629,59 @@ describe('settings panel operation boundaries', () => {
     expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
-  it('waits for the memory job terminal state and handles cancellation without success', async () => {
-    const job = { job_id: 'job-1', state: 'queued', phase: 'prepare', processed_count: 0, total_count: 2 }
-    vi.mocked(memoryClient.getIndexStatus).mockResolvedValue({ backend: 'sqlite', count: 0, status: 'ok' })
-    vi.mocked(memoryClient.rebuildIndex).mockResolvedValue({ status: 'ok', index_status: 'queued', job } as any)
-    await state.handleRebuildMemoryIndex()
-    expect(state.memoryIndexWorking.value).toBe(true)
+  it('does not read or poll index jobs while memory settings are visible', async () => {
+    state.activeSection.value = 'memory'
+    await nextTick()
+    await state.refreshActiveSection()
+    await vi.advanceTimersByTimeAsync(3500)
+    expect(memoryClient.getIndexStatus).not.toHaveBeenCalled()
+    expect(memoryClient.getIndexRebuildJob).not.toHaveBeenCalled()
+  })
+
+  it('flushes memory settings before opening the workspace index tools', async () => {
+    const save = deferred<{ status: string }>()
+    vi.mocked(settingsClient.save).mockReturnValueOnce(save.promise)
+    state.saveMemoryField('embedding_model', 'next-embedding')
+    const opening = state.openMemoryIndex()
+    await vi.waitFor(() => expect(settingsClient.save).toHaveBeenCalledWith({ memory: { embedding_model: 'next-embedding' } }))
+    expect(pushRoute).not.toHaveBeenCalled()
+    saved.memory.embedding_model = 'next-embedding'
+    save.resolve({ status: 'ok' })
+    await opening
+    expect(pushRoute).toHaveBeenCalledExactlyOnceWith({ name: 'memory', params: { workspaceId: 'workspace/a' }, query: { view: 'index' } })
+    expect(memoryClient.rebuildIndex).not.toHaveBeenCalled()
+  })
+
+  it('keeps memory settings open when flushing changes fails', async () => {
+    vi.mocked(settingsClient.save).mockRejectedValue(new Error('save failed'))
+    state.saveMemoryField('embedding_model', 'next-embedding')
+    await state.openMemoryIndex()
+    expect(pushRoute).not.toHaveBeenCalled()
+  })
+
+  it('keeps SVC reachability separate from model readiness', async () => {
+    state.form.svc.base_url = 'http://127.0.0.1:7861'
+    vi.mocked(settingsClient.testSvc).mockResolvedValueOnce({ status: 'ok', ok: true, reachable: true, ready: false })
+    await state.handleTestSvc()
+    expect(state.svcTestResult.value).toMatchObject({ ready: false, reachable: true })
     expect(ElMessage.success).not.toHaveBeenCalled()
-    vi.mocked(memoryClient.cancelIndexRebuild).mockResolvedValue({ status: 'ok', job: { ...job, state: 'cancelling' } } as any)
-    await state.cancelMemoryRebuild()
-    expect(state.memoryRebuildJob.value.state).toBe('cancelling')
-    vi.mocked(memoryClient.getIndexRebuildJob).mockResolvedValue({ status: 'ok', job: { ...job, state: 'cancelled' } } as any)
-    await state.refreshMemoryRebuild()
-    expect(state.memoryIndexWorking.value).toBe(false)
-    expect(ElMessage.success).not.toHaveBeenCalled()
-    state.applyMemoryRebuildJob({ ...job, job_id: 'job-2', state: 'completed', processed_count: 2 })
+    vi.mocked(settingsClient.testSvc).mockResolvedValueOnce({ ok: true, reachable: true, ready: true })
+    await state.handleTestSvc()
+    expect(state.svcTestResult.value).toMatchObject({ ready: true, reachable: true })
     expect(ElMessage.success).toHaveBeenCalledOnce()
   })
 
-  it('shows a backend wait failure and never starts a rebuild', async () => {
-    vi.mocked(memoryClient.getIndexStatus).mockRejectedValue(new Error('backend unavailable'))
-    await state.handleRebuildMemoryIndex()
-    expect(state.memoryRebuildError.value).toBe(t('settings.messages.memoryRebuildFailed'))
-    expect(state.memoryIndexWorking.value).toBe(false)
-    expect(memoryClient.rebuildIndex).not.toHaveBeenCalled()
+  it('clears the SVC result when configuration changes during a probe', async () => {
+    state.form.svc.base_url = 'http://127.0.0.1:7861'
+    const result = deferred<{ ok: boolean; ready: boolean; reachable: boolean }>()
+    vi.mocked(settingsClient.testSvc).mockReturnValueOnce(result.promise)
+    const checking = state.handleTestSvc()
+    await vi.waitFor(() => expect(settingsClient.testSvc).toHaveBeenCalledOnce())
+    state.form.svc.base_url = 'http://127.0.0.1:7862'
+    result.resolve({ ok: true, ready: true, reachable: true })
+    await checking
+    expect(state.svcTestResult.value).toBeNull()
+    expect(ElMessage.success).not.toHaveBeenCalled()
   })
 
   it('blocks every probe after a failed flush', async () => {
@@ -976,19 +1011,52 @@ describe('settings loading and save latency', () => {
     expect(settingsClient.save).toHaveBeenLastCalledWith({ summary: { trigger_messages: 30 } })
   })
 
-  it('loads system bindings on demand and admin data only when expanded', async () => {
-    state.activeSection.value = 'system'
-    await nextTick()
+  it('opens System by default and loads admin data only in the expanded editor', async () => {
+    expect(state.activeSection.value).toBe('system')
+    expect(state.advancedSettingsOpen.value).toBe(false)
+    await vi.mocked(onMounted).mock.calls[0][0]()
     expect(state.inputBindingsStore.load).toHaveBeenCalledOnce()
     expect(settingsClient.metadata).not.toHaveBeenCalled()
     vi.mocked(settingsClient.metadata).mockResolvedValue({})
     vi.mocked(settingsClient.history).mockResolvedValue({ history: [], count: 0 })
+    state.selectSection('admin')
+    await nextTick()
+    expect(state.advancedSettingsOpen.value).toBe(true)
+    expect(settingsClient.metadata).not.toHaveBeenCalled()
     state.adminCollapseNames.value = ['metadata']
     await nextTick()
     expect(settingsClient.metadata).toHaveBeenCalledOnce()
   })
 
+  it.each(['access', 'asr', 'memory', 'summary', 'svc', 'resources'])(
+    'reveals the advanced navigation for a %s deep link while Settings is open',
+    async (section) => {
+      expect(state.advancedSettingsOpen.value).toBe(false)
+      state.route.query.section = [section, 'system']
+      await nextTick()
+      expect(state.activeSection.value).toBe(section)
+      expect(state.advancedSettingsOpen.value).toBe(true)
+      state.toggleAdvancedSettings()
+      expect(state.activeSection.value).toBe('system')
+      expect(state.advancedSettingsOpen.value).toBe(false)
+      expect(settingsClient.save).not.toHaveBeenCalled()
+    },
+  )
+
+  it('opens the SVC recovery pane on initial load', async () => {
+    state.route.query.section = 'svc'
+    await vi.mocked(onMounted).mock.calls[0][0]()
+    expect(state.activeSection.value).toBe('svc')
+    expect(state.advancedSettingsOpen.value).toBe(true)
+    delete state.route.query.section
+    await nextTick()
+    expect(state.activeSection.value).toBe('system')
+    expect(state.advancedSettingsOpen.value).toBe(false)
+  })
+
   it('cancels automatic model discovery when switching away from LLM', async () => {
+    state.selectSection('llm')
+    await nextTick()
     state.form.llm.base_url = 'http://localhost:1234/v1'
     state.scheduleLlmModelDiscovery({ manual: false })
     state.activeSection.value = 'access'
@@ -1057,6 +1125,8 @@ it('does not run a status scan after resource progress completes on a hidden pag
 })
 
 it('does not start discovery after deactivation during a pending save flush', async () => {
+  state.selectSection('llm')
+  await nextTick()
   const saving = deferred<any>()
   vi.mocked(settingsClient.save).mockReturnValueOnce(saving.promise)
   state.form.llm.base_url = 'http://localhost:1234/v1'
@@ -1096,6 +1166,8 @@ it('shows queued edits separately while a save is in flight', async () => {
 
 
 it('reuses discovered models when returning to the same unchanged LLM configuration', async () => {
+  state.selectSection('llm')
+  await nextTick()
   state.form.llm.base_url = 'http://localhost:1234/v1'
   state.form.llm.model = 'local-model'
   vi.mocked(settingsClient.listLlmModels).mockResolvedValue({ ok: true, models: ['local-model'] })
@@ -1120,7 +1192,9 @@ describe('connection feedback independent of runtime status', () => {
     vi.mocked(status).mockReturnValue(pending.promise)
     const action = service === 'llm' ? state.handleTestLlm() : state.handleTestTts()
     await vi.advanceTimersByTimeAsync(0)
-    expect(ElMessage.error).toHaveBeenCalledWith(expect.stringContaining('provider rejected connection'))
+    expect(ElMessage.error).toHaveBeenCalledWith(service === 'llm'
+      ? t('settings.status.llmConnectionFailed')
+      : t('settings.messages.ttsFailed', { message: t('settings.messages.ttsHint') }))
     pending.resolve(null)
     await action
   })
@@ -1133,7 +1207,7 @@ describe('connection feedback independent of runtime status', () => {
     vi.mocked(settingsClient.ttsStatus).mockReturnValue(pending.promise)
     const action = state.handleWarmupTts()
     await vi.advanceTimersByTimeAsync(0)
-    expect(ElMessage.error).toHaveBeenCalledWith('warmup refused')
+    expect(ElMessage.error).toHaveBeenCalledWith(t('settings.messages.ttsWarmupFailed'))
     pending.resolve(null)
     await action
   })

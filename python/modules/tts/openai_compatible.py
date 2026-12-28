@@ -12,6 +12,7 @@ import httpx
 from modules.core.paths import DEFAULT_AUDIO_CACHE_DIR
 from modules.system.voice_diagnostics import VoiceDiagnostics
 from modules.tts.capabilities import resolve_tts_provider_capabilities
+from modules.tts.companion_voice import CompanionVoiceOverride
 from modules.tts.text_processing import _split_tts_segments
 
 logger = logging.getLogger("yuizaki.tts.openai_compatible")
@@ -129,7 +130,7 @@ class OpenAICompatibleTTSClient:
             ),
         }
 
-    async def synthesize(self, ws: Any, gen: Any) -> None:
+    async def synthesize(self, ws: Any, gen: Any, *, voice: CompanionVoiceOverride | None = None) -> None:
         text = str(getattr(gen, "full_text", "")).strip()
         if not text:
             return
@@ -145,6 +146,8 @@ class OpenAICompatibleTTSClient:
         gen: Any,
         text: str,
         sequence: int,
+        *,
+        voice: CompanionVoiceOverride | None = None,
     ) -> bool:
         segment = text.strip()
         if not segment or _generation_cancelled(gen):

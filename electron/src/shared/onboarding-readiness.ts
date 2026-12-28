@@ -51,6 +51,10 @@ export interface OnboardingReadinessSnapshot {
   probes: OnboardingProbeResult[]
 }
 
+export interface OnboardingBackendStartRequest {
+  checkTextReadiness?: boolean
+}
+
 export interface OnboardingProbeRequest {
   probeIds?: OnboardingProbeId[]
 }

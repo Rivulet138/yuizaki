@@ -2,7 +2,14 @@
   <PanelShell :title="t('promptPanel.panel.title')" tone="companion">
     <div class="prompt-panel">
       <div v-if="contextSaveError" class="persona-save-error" role="alert">
-        <span>{{ contextSaveError }}</span><el-button
+        <div>
+          <span>{{ t(contextSaveStatus === 'conflict' ? 'shell.workspaceSave.conflict' : 'promptPanel.persona.contextSaveFailed') }}</span>
+          <details v-if="contextSaveStatus !== 'conflict'" :key="contextSaveError">
+            <summary>{{ t('promptPanel.persona.errorDetails') }}</summary>
+            <div>{{ contextSaveError }}</div>
+          </details>
+        </div>
+        <el-button
           size="small"
           plain
           @click="workspaceStore.retryContextSave(activeWorkspace.id)"
@@ -94,14 +101,7 @@
               >{{ t("promptPanel.persona.discardSaved") }}</el-button
             >
             <p v-if="activeRuntimeApplication" role="status">
-              {{
-                activeRuntimeApplication.status === "applied"
-                  ? t("promptPanel.persona.runtimeApplied")
-                  : t("promptPanel.persona.runtimeIncomplete")
-              }}
-              <span v-if="activeRuntimeApplication.error">{{
-                activeRuntimeApplication.error
-              }}</span>
+              {{ t(runtimeStatusLabels[activeRuntimeApplication.status]) }}
             </p>
             <el-button
               v-if="
@@ -236,6 +236,15 @@ const onViewKeydown = (event: KeyboardEvent, id: string) => {
 const contextSaveError = computed(
   () => workspaceStore.contextSaveError?.[activeWorkspace.value.id] || "",
 );
+const contextSaveStatus = computed(
+  () => workspaceStore.contextSaveStatus?.[activeWorkspace.value.id],
+);
+const runtimeStatusLabels = {
+  pending: "promptPanel.persona.runtimeIncomplete",
+  selectionChanged: "promptPanel.persona.selectionChanged",
+  failed: "promptPanel.persona.runtimeFailed",
+  applied: "promptPanel.persona.runtimeApplied",
+} as const;
 </script>
 
 <style scoped>
@@ -357,6 +366,7 @@ const contextSaveError = computed(
   gap: 12px;
   color: var(--el-color-danger);
   font-size: 13px;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 1180px) {
   .persona-workbench {

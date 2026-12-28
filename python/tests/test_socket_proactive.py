@@ -17,6 +17,7 @@ async def test_plugin_proactive_dispatch_through_server(scenario: str) -> None:
     contexts = []
     translations = []
     spoken = []
+    voice_workspaces = []
 
     async def emit(event, payload, **options):
         events.append((event, payload, options))
@@ -27,9 +28,14 @@ async def test_plugin_proactive_dispatch_through_server(scenario: str) -> None:
             raise RuntimeError("translation failed")
         return {"reply": "こんにちは。"}
 
-    async def synthesize(adapter, generation):
+    async def synthesize(adapter, generation, *, voice):
+        assert voice is not None and voice.lang == "ja"
         spoken.append(generation.full_text)
         await adapter.send_json({"type": "tts_audio", "audio_url": "audio", "is_final": True})
+
+    def get_workspace_companion(workspace_id):
+        voice_workspaces.append(workspace_id)
+        return {"voice_profile": {"lang": "ja"}}
 
     server = socket_module.DesktopPetSocketServer.__new__(socket_module.DesktopPetSocketServer)
     server.sio = SimpleNamespace(emit=emit)
@@ -38,6 +44,7 @@ async def test_plugin_proactive_dispatch_through_server(scenario: str) -> None:
     server.llm_client = SimpleNamespace(complete_chat=complete_chat)
     server.tts_client = SimpleNamespace(synthesize=synthesize)
     server.runtime_context = socket_module.SocketRuntimeContext(
+        db_repo=SimpleNamespace(get_workspace_companion=get_workspace_companion),
         active_workspace_provider=lambda: "workspace",
         relationship_history_provider=lambda: [{"event": "hello"}],
         relationship_summary_provider=lambda: {"summary": "familiar"},
@@ -127,6 +134,7 @@ async def test_plugin_proactive_dispatch_through_server(scenario: str) -> None:
         {"role": "assistant", "content": "Hello."},
     ]
     assert len(translations) == 1
+    assert voice_workspaces == ["workspace"]
     assert translations[0][-1]["content"] == "Hello."
     assert spoken == ([] if scenario == "translation_error" else ["こんにちは。"])
     assert [event for event, _, _ in events] == [

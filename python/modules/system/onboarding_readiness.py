@@ -184,6 +184,17 @@ class OnboardingReadiness:
             pass
         return self.snapshot()
 
+    async def check_text(self) -> dict[str, dict[str, Any]]:
+        """Check live text readiness without taking ownership of a diagnostic run."""
+        results: dict[str, dict[str, Any]] = {}
+        for probe_id in REQUIRED_TEXT_PROBES:
+            definition = self._definitions[probe_id]
+            if any(results[dependency]["status"] != "ready" for dependency in definition.dependencies):
+                results[probe_id] = {"status": "unavailable", "message": "Blocked by unavailable dependency"}
+            else:
+                results[probe_id] = await self._check_probe(definition)
+        return results
+
     async def retry(self, run_id: str, probe_ids: Sequence[str] | None = None) -> dict[str, Any]:
         if not run_id or run_id != self._run_id:
             raise LookupError("runId does not match the current readiness run")
@@ -231,29 +242,26 @@ class OnboardingReadiness:
         return {"ok": True, "actionId": action_id, "refreshed": refreshed}
 
     async def _execute(self, run_id: str, selected: tuple[str, ...]) -> None:
-        try:
-            for probe_id in selected:
-                definition = self._definitions[probe_id]
-                async with self._lock:
-                    if self._run_id != run_id or self._state != "running":
-                        return
-                    blocked_by = [
-                        dependency
-                        for dependency in definition.dependencies
-                        if self._results[dependency]["status"] != "ready"
-                    ]
-                    if blocked_by:
-                        result = self._results[probe_id]
-                        result.update(
-                            status="unavailable" if definition.required_for_text else "degraded",
-                            message="Blocked by unavailable dependency",
-                            evidence={"category": "blocked_by_dependency", "dependencies": blocked_by},
-                        )
-                        self._revision += 1
-                        continue
-                await self._run_probe(run_id, definition)
-        except asyncio.CancelledError:
-            raise
+        for probe_id in selected:
+            definition = self._definitions[probe_id]
+            async with self._lock:
+                if self._run_id != run_id or self._state != "running":
+                    return
+                blocked_by = [
+                    dependency
+                    for dependency in definition.dependencies
+                    if self._results[dependency]["status"] != "ready"
+                ]
+                if blocked_by:
+                    result = self._results[probe_id]
+                    result.update(
+                        status="unavailable" if definition.required_for_text else "degraded",
+                        message="Blocked by unavailable dependency",
+                        evidence={"category": "blocked_by_dependency", "dependencies": blocked_by, "checkedAt": _now()},
+                    )
+                    self._revision += 1
+                    continue
+            await self._run_probe(run_id, definition)
         async with self._lock:
             if self._run_id != run_id or self._state != "running":
                 return
@@ -265,7 +273,8 @@ class OnboardingReadiness:
             self._completed_at = _now()
             self._revision += 1
 
-    async def _run_probe(self, run_id: str, definition: ProbeDefinition) -> None:
+    @staticmethod
+    async def _check_probe(definition: ProbeDefinition) -> dict[str, Any]:
         started_at = asyncio.get_running_loop().time()
         try:
             ok, message, evidence = await asyncio.wait_for(
@@ -275,17 +284,23 @@ class OnboardingReadiness:
         except TimeoutError:
             status = "unavailable" if definition.required_for_text else "degraded"
             message, evidence = "Probe timed out", {"category": "timeout"}
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - providers can raise transport-specific exceptions
             status = "unavailable" if definition.required_for_text else "degraded"
             message, evidence = "Probe failed", {"category": type(exc).__name__, "detail": str(exc)}
         duration_ms = max(0, round((asyncio.get_running_loop().time() - started_at) * 1000))
+        return {
+            "status": status,
+            "durationMs": duration_ms,
+            "message": _redact(str(message)),
+            "evidence": {**_redact(evidence), "checkedAt": _now()},
+        }
+
+    async def _run_probe(self, run_id: str, definition: ProbeDefinition) -> None:
+        result = await self._check_probe(definition)
         async with self._lock:
             if self._run_id != run_id or self._state != "running":
                 return
-            result = self._results[definition.probe_id]
-            result.update(status=status, durationMs=duration_ms, message=_redact(str(message)), evidence=_redact(evidence))
+            self._results[definition.probe_id].update(result)
             self._revision += 1
 
     async def _probe_backend(self) -> tuple[bool, str, Mapping[str, Any]]:

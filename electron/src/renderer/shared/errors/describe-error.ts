@@ -180,12 +180,8 @@ const asNumber = (value: unknown): number | undefined =>
 /** Split a raw string that is exactly a machine code (e.g. "dsh_timeout"). */
 const looksLikeCode = (value: string): boolean => /^[A-Za-z][A-Za-z0-9_]{2,60}$/.test(value)
 
-export function explainError(error: unknown): ErrorExplanation {
-  if (error == null) {
-    return { title: message('error.unknown.title'), action: message('error.unknown.action') }
-  }
-
-  const candidate = error as Partial<HttpClientError> & Record<string, unknown>
+function readError(error: unknown) {
+  const candidate = (error ?? {}) as Partial<HttpClientError> & Record<string, unknown>
   const rawCode = asString(candidate.code) || asString(readField(candidate.payload, 'code'))
   const status = asNumber(candidate.status) ?? asNumber(readField(candidate.payload, 'status'))
   const requestId = asString(candidate.requestId) || asString(readField(candidate.payload, 'request_id'))
@@ -195,9 +191,20 @@ export function explainError(error: unknown): ErrorExplanation {
   const payloadError = asString(readField(candidate.payload, 'error'))
   const messageCode = looksLikeCode(rawMessage) ? rawMessage : undefined
   const payloadCode = payloadError && looksLikeCode(payloadError) ? payloadError : undefined
-  const code = rawCode || messageCode || payloadCode
+  const stringCode = typeof error === 'string' && looksLikeCode(error) ? error : undefined
+  return { code: rawCode || messageCode || payloadCode || stringCode, status, requestId, rawMessage }
+}
 
-  const known = code ? CODE_TABLE[code] : undefined
+const findCode = (code?: string): Entry | undefined =>
+  code && Object.prototype.hasOwnProperty.call(CODE_TABLE, code) ? CODE_TABLE[code] : undefined
+
+export function explainError(error: unknown): ErrorExplanation {
+  if (error == null) {
+    return { title: message('error.unknown.title'), action: message('error.unknown.action') }
+  }
+
+  const { code, status, requestId } = readError(error)
+  const known = findCode(code)
   if (known) {
     return {
       title: message(known.title),
@@ -211,61 +218,37 @@ export function explainError(error: unknown): ErrorExplanation {
   const byStatus = status ? STATUS_FALLBACK[status] : undefined
   if (byStatus) {
     const title = message(byStatus.title)
-    const action = byStatus.action ? message(byStatus.action) : ''
-    const detail = rawMessage && !looksLikeCode(rawMessage) && rawMessage !== title ? rawMessage : undefined
     return {
       title,
-      action: detail ? t('error.format.statusDetail', { action, detail }) : action,
+      action: byStatus.action ? message(byStatus.action) : undefined,
       code,
       status,
       requestId,
     }
   }
 
-  // Nothing machine-readable: keep whatever sentence the backend sent, but strip
-  // a bare HTTP wrapper so the toast never reads "http_400".
-  const readable = rawMessage && !looksLikeCode(rawMessage) ? rawMessage : ''
   return {
-    title: readable || message('error.unknown.title'),
-    action: readable ? undefined : message('error.unknown.retryAction'),
+    title: message('error.unknown.title'),
+    action: message('error.unknown.retryAction'),
     code,
     status,
     requestId,
   }
 }
 
-/**
- * One-line rendering for toasts and inline alerts. Keeps the machine code in
- * parentheses only when it adds diagnostic value the sentence lacks.
- */
 export function describeError(error: unknown): string {
-  const { title, action, code } = explainError(error)
-  const body = action ? t('error.format.titleAction', { title, action }) : title
-  return code && !body.includes(code) ? t('error.format.withCode', { body, code }) : body
-}
-
-/** True when the failure carries something the shared table can act on. */
-const isIdentifiable = (error: unknown): boolean => {
-  const { code, status } = explainError(error)
-  if (typeof status === 'number') return true
-  return Boolean(code && Object.prototype.hasOwnProperty.call(CODE_TABLE, code))
+  return describeFailure(error)
 }
 
 /**
- * Context-first failure text for toasts and inline alerts.
- *
- * Call sites used to repeat `error instanceof Error ? error.message : '上下文'`,
- * which put raw transport strings in front of the user ("Request failed with
- * status code 500", SDK wording, stack hints) and discarded the sentence the
- * caller already had. This keeps the caller's context unless the failure is
- * machine-identifiable, in which case the shared explanation wins because it
- * carries a next step.
- *
- * `context` is expected to be already-localised by the caller, so an
- * i18n-aware panel keeps its own wording for unrecognised failures.
+ * User-facing failure text. Only a message we own or an already-localized
+ * caller fallback can go into toasts. Keep the original error for diagnostics.
  */
 export function describeFailure(error: unknown, context?: string): string {
-  if (isIdentifiable(error)) return describeError(error)
-  const fallback = context?.trim()
-  return fallback || describeError(error)
+  const { code, status } = readError(error)
+  const entry = findCode(code) ?? (status ? STATUS_FALLBACK[status] : undefined)
+  if (!entry && context?.trim()) return context.trim()
+  const title = message(entry?.title ?? 'error.unknown.title')
+  const action = entry ? entry.action : 'error.unknown.action'
+  return action ? t('error.format.titleAction', { title, action: message(action) }) : title
 }

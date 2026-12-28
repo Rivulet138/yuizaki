@@ -22,31 +22,35 @@
           <span>{{ statusLabel(probe) }}</span>
         </div>
         <p>{{ probeMessage(probe) }}</p>
-        <details v-if="probe.message.trim() && probeMessage(probe) !== probe.message.trim()">
-          <summary>{{ probe.id }}</summary>
-          <p>{{ probe.message }}</p>
-        </details>
-        <small class="readiness-duration">
-          {{ probe.evidence['source'] || probe.id }} ·
-          {{ probe.evidence['checkedAt'] ? `checkedAt: ${probe.evidence['checkedAt']}` : probe.evidence['reportedAt'] ? `reportedAt: ${probe.evidence['reportedAt']}` : probe.evidence['receivedAt'] ? `receivedAt: ${probe.evidence['receivedAt']}` : '—' }} ·
-          {{ probe.durationMs ?? '—' }}ms / {{ probe.timeoutMs || '—' }}ms
+        <small v-if="resultTime(probe)" class="readiness-duration">
+          {{ t('onboarding.diagnostics.resultAt', { time: resultTime(probe) }) }}
         </small>
-        <div v-if="repairAction(probe) || settingsAction(probe)" class="readiness-item-actions">
+        <details v-if="probe.status !== 'pending' && probe.status !== 'running'">
+          <summary>{{ t('onboarding.probeDetails') }}</summary>
+          <p v-if="probe.message.trim() && probeMessage(probe) !== probe.message.trim()">{{ probe.message }}</p>
+          <small class="readiness-duration">
+            {{ probe.evidence['source'] || probe.id }} ·
+            {{ probe.durationMs ?? '—' }}ms / {{ probe.timeoutMs || '—' }}ms
+          </small>
+        </details>
+        <div v-if="needsAction(probe) && (repairAction(probe) || settingsAction(probe))" class="readiness-item-actions">
           <el-button
             v-if="repairAction(probe)"
             class="repair-button"
             size="small"
             text
-            @click="emit('repair', repairAction(probe)!)"
+            :disabled="busy"
+            @click="emit('repair', repairAction(probe)!, probe.id)"
           >
-            {{ t('onboarding.repair') }}
+            {{ t(repairAction(probe) === 'navigate:settings' ? 'onboarding.openSettings' : 'onboarding.repair') }}
           </el-button>
           <el-button
-            v-if="settingsAction(probe)"
+            v-if="settingsAction(probe) && settingsAction(probe) !== repairAction(probe)"
             class="repair-button"
             size="small"
             text
-            @click="emit('repair', settingsAction(probe)!)"
+            :disabled="busy"
+            @click="emit('repair', settingsAction(probe)!, probe.id)"
           >
             {{ t(settingsAction(probe) === 'navigate:pet' ? 'onboarding.openPetSettings' : 'onboarding.openSettings') }}
           </el-button>
@@ -61,13 +65,13 @@ import { ElIcon } from 'element-plus'
 import 'element-plus/es/components/icon/style/css'
 import { CircleCheckFilled, CircleCloseFilled, Clock, Loading, RemoveFilled, WarningFilled } from '@element-plus/icons-vue'
 import { ElButton } from 'element-plus'
-import { isOnboardingProbeMessageKey, isOnboardingRepairActionId, type OnboardingProbeResult, type OnboardingRepairActionId } from '@/../shared/onboarding-readiness'
+import { isOnboardingProbeMessageKey, isOnboardingRepairActionId, type OnboardingProbeId, type OnboardingProbeResult, type OnboardingRepairActionId } from '@/../shared/onboarding-readiness'
 import { currentLocale, t } from '@/i18n'
 
 import 'element-plus/es/components/button/style/css'
 
-defineProps<{ probes: OnboardingProbeResult[] }>()
-const emit = defineEmits<{ repair: [actionId: OnboardingRepairActionId] }>()
+defineProps<{ probes: OnboardingProbeResult[]; busy: boolean }>()
+const emit = defineEmits<{ repair: [actionId: OnboardingRepairActionId, probeId: OnboardingProbeId] }>()
 
 const SETTINGS_PROBES = new Set<OnboardingProbeResult['id']>([
   'llm.provider',
@@ -107,10 +111,16 @@ const probeLabel = (probe: OnboardingProbeResult): string => {
   const translated = t(key)
   return translated === key ? probe.label : translated
 }
+const resultTime = (probe: OnboardingProbeResult): string => {
+  if (['pending', 'running', 'needs_user'].includes(probe.status)) return ''
+  const value = probe.evidence['reportedAt'] ?? probe.evidence['checkedAt']
+  if (typeof value !== 'string') return ''
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(currentLocale.value)
+}
 const GENERIC_EVIDENCE_CATEGORIES = new Set(['transport', 'timeout', 'blocked_by_dependency'])
 const probeMessage = (probe: OnboardingProbeResult): string => {
   if (isOnboardingProbeMessageKey(probe.messageKey)) return t(probe.messageKey)
-  if (probe.message.trim() && (currentLocale.value === 'en-US' || needsAction(probe))) return probe.message.trim().slice(0, 500)
   const category = typeof probe.evidence?.['category'] === 'string' ? probe.evidence['category'] : ''
   if (GENERIC_EVIDENCE_CATEGORIES.has(category)) return t(`onboarding.message.category.${category}`)
   return t(`onboarding.message.status.${probe.status}`)

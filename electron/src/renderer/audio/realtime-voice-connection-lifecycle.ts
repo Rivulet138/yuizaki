@@ -1,4 +1,5 @@
 import type { RealtimeOutputAudioController } from './realtime-output-audio'
+import { bindPlaybackMute } from './playback-mute'
 import {
   openRealtimeVoiceConnection,
   type RealtimeVoiceConnectionDependencies,
@@ -22,6 +23,7 @@ export class RealtimeVoiceConnectionLifecycle {
   private dataChannel: RTCDataChannel | null = null
   private mediaStream: MediaStream | null = null
   private audioElement: HTMLAudioElement | null = null
+  private unbindPlaybackMute: (() => void) | null = null
   private connectedAt = 0
   private disconnectTimer: number | null = null
   private connectionPromise: Promise<void> | null = null
@@ -82,6 +84,8 @@ export class RealtimeVoiceConnectionLifecycle {
         this.dataChannel = dataChannel
         this.mediaStream = mediaStream
         this.audioElement = audioElement
+        this.unbindPlaybackMute?.()
+        this.unbindPlaybackMute = bindPlaybackMute(audioElement)
       },
       setConnectedAt: (connectedAt) => { this.connectedAt = connectedAt },
     })
@@ -117,6 +121,8 @@ export class RealtimeVoiceConnectionLifecycle {
   }
 
   dispose(): void {
+    this.unbindPlaybackMute?.()
+    this.unbindPlaybackMute = null
     if (this.dataChannel) {
       this.dataChannel.close()
       this.dataChannel = null

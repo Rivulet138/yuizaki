@@ -73,12 +73,8 @@
       <div class="form-grid">
         <el-form-item :label="t('settings.asr.provider')">
           <el-select :model-value="modelValue.provider" class="full-width" @change="emitField('provider', $event)">
-          <el-option label="SenseVoice Service" value="sensevoice-service" />
-          <el-option label="FunASR Service" value="funasr-service" />
-          <el-option label="OpenAI Compatible" value="openai-compatible" />
-          <el-option label="Sherpa ONNX" value="sherpa-onnx" />
-          <el-option label="Sherpa Streaming + SenseVoice" value="sherpa-onnx-online" />
-          <el-option label="SenseVoice Local" value="sensevoice-local" />
+            <el-option v-for="provider in asrProviders" :key="provider" :label="providerLabel(provider)" :value="provider" />
+            <el-option v-if="enabled && !providerKnown" :label="t('settings.asr.providerUnknown')" :value="modelValue.provider" disabled />
             <el-option :label="t('common.disabled')" value="disabled" />
           </el-select>
         </el-form-item>
@@ -188,6 +184,7 @@ import { computed } from 'vue'
 
 import { currentLocale, t } from '@/i18n'
 import SettingsSectionHeader from './SettingsSectionHeader.vue'
+import { asrProviderLabel } from '../runtimeSectionLabel'
 
 export type AsrSettings = {
   provider: string
@@ -224,8 +221,11 @@ const usesService = computed(() => ['sensevoice-service', 'funasr-service', 'ope
 const usesLocalSenseVoice = computed(() => props.modelValue.provider === 'sensevoice-local')
 const usesSherpa = computed(() => props.modelValue.provider === 'sherpa-onnx' || props.modelValue.provider === 'sherpa-onnx-online')
 const enabled = computed(() => props.modelValue.provider !== 'disabled')
-const statusLabel = computed(() => enabled.value ? props.modelValue.provider : t('common.disabled'))
-const statusType = computed(() => enabled.value ? 'success' : 'info')
+const asrProviders = ['sensevoice-service', 'funasr-service', 'openai-compatible', 'sherpa-onnx', 'sherpa-onnx-online', 'sensevoice-local']
+const providerLabel = (provider: string) => asrProviderLabel(provider, t)
+const providerKnown = computed(() => asrProviders.includes(props.modelValue.provider))
+const statusLabel = computed(() => enabled.value ? providerGuide.value.title : t('common.disabled'))
+const statusType = computed(() => providerKnown.value ? 'success' : enabled.value ? 'warning' : 'info')
 
 type GuideLink = { label: string; href: string }
 type ProviderGuide = {
@@ -241,7 +241,7 @@ const providerGuide = computed<ProviderGuide>(() => {
   void currentLocale.value
   if (props.modelValue.provider === 'sherpa-onnx') {
     return {
-      title: 'Sherpa ONNX',
+      title: providerLabel(props.modelValue.provider),
       placement: 'python/.cache/sherpa-onnx/sensevoice/',
       model: 'iic/SenseVoiceSmall',
       baseUrl: '',
@@ -254,7 +254,7 @@ const providerGuide = computed<ProviderGuide>(() => {
   }
   if (props.modelValue.provider === 'sherpa-onnx-online') {
     return {
-      title: 'Sherpa Streaming + SenseVoice',
+      title: providerLabel(props.modelValue.provider),
       placement: 'python/.cache/sherpa-onnx/streaming-zipformer-small-ctc-zh/',
       model: 'iic/SenseVoiceSmall',
       baseUrl: '',
@@ -267,7 +267,7 @@ const providerGuide = computed<ProviderGuide>(() => {
   }
   if (props.modelValue.provider === 'sensevoice-local') {
     return {
-      title: 'SenseVoice Local',
+      title: providerLabel(props.modelValue.provider),
       placement: t('settings.asr.guide.sensevoiceLocal.placement'),
       model: 'iic/SenseVoiceSmall',
       baseUrl: '',
@@ -280,7 +280,7 @@ const providerGuide = computed<ProviderGuide>(() => {
   }
   if (props.modelValue.provider === 'sensevoice-service') {
     return {
-      title: 'SenseVoice Service',
+      title: providerLabel(props.modelValue.provider),
       placement: '',
       model: 'iic/SenseVoiceSmall',
       baseUrl: 'http://127.0.0.1:8899/v1',
@@ -292,7 +292,7 @@ const providerGuide = computed<ProviderGuide>(() => {
   }
   if (props.modelValue.provider === 'funasr-service') {
     return {
-      title: 'FunASR Service',
+      title: providerLabel(props.modelValue.provider),
       placement: '',
       model: 'iic/SenseVoiceSmall',
       baseUrl: 'http://127.0.0.1:8899/v1',
@@ -304,7 +304,7 @@ const providerGuide = computed<ProviderGuide>(() => {
   }
   if (props.modelValue.provider === 'openai-compatible') {
     return {
-      title: 'OpenAI Compatible',
+      title: providerLabel(props.modelValue.provider),
       placement: '',
       model: t('settings.asr.guide.openaiCompatible.model'),
       baseUrl: 'https://api.openai.com/v1',
@@ -315,7 +315,7 @@ const providerGuide = computed<ProviderGuide>(() => {
     }
   }
   return {
-    title: t('common.disabled'),
+    title: t(enabled.value ? 'settings.asr.providerUnknown' : 'common.disabled'),
     placement: '',
     model: 'iic/SenseVoiceSmall',
     baseUrl: '',

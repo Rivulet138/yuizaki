@@ -46,6 +46,34 @@ class _Store:
 
 
 @pytest.mark.asyncio
+async def test_idle_recovery_updates_live_snapshot_without_writing_metrics(tmp_path: Path) -> None:
+    store = _Store([])
+    metrics = tmp_path / "recovery.json"
+
+    async def retry(_connector_id: str, _key: str) -> SimpleNamespace:
+        return SimpleNamespace(status_code=200)
+
+    controller = ConnectorRecoveryController(
+        store_provider=lambda: store,
+        active_tasks={},
+        retry_callback=retry,
+        interval_seconds=1,
+        metrics_path=metrics,
+    )
+    assert await controller.run_once() == {"inspected": 0, "recovered": 0, "failed": 0}
+    assert controller.snapshot()["runs"] == 1
+    assert not metrics.exists()
+
+    store.rows.append({"connector_id": "telegram", "event_id": "stale", "delivery_key": "k-stale"})
+    assert (await controller.run_once())["recovered"] == 1
+    saved = metrics.read_bytes()
+    store.rows.clear()
+    await controller.run_once()
+    assert controller.snapshot()["runs"] == 3
+    assert metrics.read_bytes() == saved
+
+
+@pytest.mark.asyncio
 async def test_recovery_skips_active_task_and_recovers_each_stale_row_once() -> None:
     store = _Store([
         {"connector_id": "telegram", "event_id": "active", "delivery_key": "k-active"},

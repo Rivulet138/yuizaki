@@ -5,7 +5,7 @@
         <div>
           <strong>{{ selectedPlugin?.name ?? t('pluginPanel.selectHint') }}</strong>
         </div>
-        <el-tag :type="statusTagType(selectedPluginState?.status)">{{ statusLabel(selectedPluginState?.status ?? 'loaded') }}</el-tag>
+        <el-tag :type="statusTagType(selectedPluginState?.status)">{{ statusLabel(selectedPluginState?.status) }}</el-tag>
       </div>
     </template>
 
@@ -67,7 +67,11 @@
         <label>{{ t('pluginPanel.auditTitle') }}</label>
         <div class="kv-list">
           <div><strong>{{ t('pluginPanel.auditLastAtLabel') }}</strong>{{ selectedPluginState?.lastAuditAt ?? t('pluginPanel.notAvailable') }}</div>
-          <div><strong>{{ t('pluginPanel.auditLastErrorLabel') }}</strong>{{ selectedPluginState?.lastError ?? t('pluginPanel.notAvailable') }}</div>
+          <div v-if="selectedPluginState?.lastError && selectedPluginState.lastError !== '—'">
+            <strong>{{ t('pluginPanel.auditLastErrorLabel') }}</strong>{{ t('pluginPanel.latestRunFailed') }}
+            <details><summary>{{ t('pluginPanel.technicalDetails') }}</summary><pre>{{ selectedPluginState.lastError }}</pre></details>
+          </div>
+          <div v-else><strong>{{ t('pluginPanel.auditLastErrorLabel') }}</strong>{{ t('pluginPanel.notAvailable') }}</div>
           <div><strong>{{ t('pluginPanel.auditOkLabel') }}</strong>{{ t('pluginPanel.auditOkValue', { count: selectedPluginState?.stats.okCount ?? 0 }) }}</div>
           <div><strong>{{ t('pluginPanel.auditErrorLabel') }}</strong>{{ t('pluginPanel.auditErrorValue', { count: selectedPluginState?.stats.errorCount ?? 0, timeouts: selectedPluginState?.stats.timeoutCount ?? 0, denied: selectedPluginState?.stats.deniedCount ?? 0 }) }}</div>
         </div>

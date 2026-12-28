@@ -91,8 +91,10 @@ class SocketServerFacadeMixin:
         self,
         gen_session_id: str,
         target_sid: str,
+        *,
+        workspace_id: str | None,
     ) -> None:
-        await schedule_tts_for_generation(self, gen_session_id, target_sid)
+        await schedule_tts_for_generation(self, gen_session_id, target_sid, workspace_id=workspace_id)
 
     async def emit_to_all(self, event: str, data: object) -> None:
         """向所有客户端广播。"""

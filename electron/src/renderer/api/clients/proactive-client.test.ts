@@ -48,4 +48,18 @@ describe('proactive API workspace identity', () => {
     await expect(proactiveClient.updateSettings({ dnd: true }, 0, ' ')).rejects.toThrow('workspace_id_required')
     expect(requestJson).not.toHaveBeenCalled()
   })
+  it('validates the workspace and identity of a delivered feedback target', async () => {
+    const { feedbackId: _id, feedback: _kind, ...opportunity } = feedback
+    requestJson.mockResolvedValueOnce({ workspaceId: workspace, opportunity })
+      .mockResolvedValueOnce({ workspaceId: 'previous', opportunity })
+      .mockResolvedValueOnce({ workspaceId: workspace, opportunity: {} })
+      .mockResolvedValueOnce({ workspaceId: workspace, opportunity: null })
+    await expect(proactiveClient.feedbackOpportunity(workspace)).resolves.toEqual(opportunity)
+    expect(requestJson).toHaveBeenLastCalledWith('http://localhost:48001/api/system/proactive/feedback' + query)
+    await expect(proactiveClient.feedbackOpportunity(workspace)).rejects.toThrow('proactive_workspace_mismatch')
+    await expect(proactiveClient.feedbackOpportunity(workspace)).rejects.toThrow('invalid_proactive_feedback_opportunity')
+    await expect(proactiveClient.feedbackOpportunity(workspace)).resolves.toBeNull()
+    await proactiveClient.feedback({ ...feedback, latestDelivered: true }, workspace)
+    expect(JSON.parse(requestJson.mock.lastCall?.[1].body)).toHaveProperty('latestDelivered', true)
+  })
 })

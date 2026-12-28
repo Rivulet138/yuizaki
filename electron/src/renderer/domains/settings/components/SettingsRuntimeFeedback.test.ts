@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createRenderer, h, nextTick, reactive, ssrContextKey } from 'vue'
 import type { RuntimeReloadSection, RuntimeReloadStatusResponse } from '@/api/clients/settings-client'
 import { settingsPanelMessages } from '@/i18n/settingsPanelMessages'
+import { asrProviderLabel, runtimeSectionLabel } from '../runtimeSectionLabel'
 // Vitest's Node environment compiles SFC imports for SSR. Compile this same SFC
 // with its client template so the custom renderer exercises real DOM and events.
 const locale = { value: 'en-US' as 'zh-CN' | 'en-US' | 'ja-JP' }
@@ -21,6 +22,7 @@ const componentModule = { exports: {} as { default: Vue.Component } }
 new Function('require', 'module', 'exports', compiled)((id: string) => {
   if (id === 'vue') return Vue
   if (id === '@/i18n') return { t }
+  if (id === '../runtimeSectionLabel') return { runtimeSectionLabel }
   throw new Error(`Unexpected component dependency: ${id}`)
 }, componentModule, componentModule.exports)
 const SettingsRuntimeFeedback = componentModule.exports.default
@@ -93,6 +95,14 @@ afterEach(() => {
 })
 
 describe('SettingsRuntimeFeedback', () => {
+  it('uses localized names only for recognized service and provider values', () => {
+    const translate = (key: string) => key
+    expect(runtimeSectionLabel('llm', translate)).toBe('settings.status.section.llm')
+    expect(runtimeSectionLabel('future_section', translate)).toBe('settings.status.section.unknown')
+    expect(asrProviderLabel('sensevoice-service', translate)).toBe('settings.asr.providerName.sensevoice-service')
+    expect(asrProviderLabel('future-provider', translate)).toBe('settings.asr.providerUnknown')
+  })
+
   it.each([null, { sections: {} }, { sections: { llm: section('applied') } }])('stays hidden with no outstanding status or errors: %j', status => {
     const view = mount({ status })
     expect(view.find('section')).toHaveLength(0)
@@ -121,8 +131,13 @@ describe('SettingsRuntimeFeedback', () => {
       memory: section('applied', 23),
     } } })
     expect(view.find('section')).toHaveLength(1)
+    const [details] = view.find('details')
+    expect(details.props.open).toBeUndefined()
+    expect(details.children[0].tag).toBe('summary')
+    expect(view.button('retryRuntime').parent?.parent?.tag).toBe('section')
+    expect(view.find('li').every(element => element.parent?.parent === details)).toBe(true)
     expect(view.find('li').map(element => [element.props['data-section'], element.props['data-target-revision']])).toEqual([['llm', 12], ['tts', 0]])
-    expect(view.text()).toContain('LLM')
+    expect(view.text()).toContain('Chat model')
     expect(view.text()).toContain('r12')
     expect(view.text()).toContain('Provider refused the configuration')
     expect(view.text()).toContain('Service offline')
@@ -134,20 +149,20 @@ describe('SettingsRuntimeFeedback', () => {
 
   it.each(['pending', 'applying'] as const)('shows %s without offering retry', state => {
     const view = mount({ status: { sections: { llm: section(state) } } })
-    expect(view.text()).toContain(settingsPanelMessages['en-US']['settings.status.runtimePending'].replace('{items}', 'LLM'))
+    expect(view.text()).toContain(settingsPanelMessages['en-US']['settings.status.runtimePending'].replace('{items}', settingsPanelMessages['en-US']['settings.status.section.llm']))
     expect(view.find('button')).toHaveLength(1)
     view.click(view.button('refreshRuntime'))
     expect(view.refresh).toHaveBeenCalledExactlyOnceWith()
     expect(view.retry).not.toHaveBeenCalled()
   })
 
-  it('uses supplied labels and falls back to uppercase section names', () => {
+  it('uses supplied labels and localized fallback names', () => {
     const view = mount({
       status: { sections: { llm: section('failed'), tts: section('pending') } },
       sectionLabels: { llm: 'Language model' },
     })
     expect(view.text()).toContain('Language model')
-    expect(view.text()).toContain('TTS')
+    expect(view.text()).toContain('Speech output')
     view.click(view.button('retryRuntime'))
     expect(view.retry).toHaveBeenCalledExactlyOnceWith({ llm: 7 })
   })
@@ -188,6 +203,8 @@ describe('SettingsRuntimeFeedback', () => {
     const view = mount({ status: { sections: { llm: section('failed', 3) } }, statusError: 'Read failed', retryError: 'Retry failed' })
     expect(view.text()).toContain('Read failed')
     expect(view.text()).toContain('Retry failed')
+    expect(view.find('p').find(element => element.props.role === 'alert' && textContent(element) === t('settings.status.runtimeRetryFailed'))).toBeDefined()
+    expect(textContent(view.find('details')[0])).toContain('Retry failed')
     view.props.statusError = ''
     view.props.retryError = ''
     view.props.status = { sections: { llm: section('failed', 9), tts: section('failed', 4) } }
@@ -210,11 +227,19 @@ describe('SettingsRuntimeFeedback', () => {
     const view = mount({ status: { sections: { llm: section('failed'), tts: section('pending') } }, statusError: 'Network' })
     const messages = settingsPanelMessages[language]
     expect(view.text()).toContain(messages['settings.status.runtimeApplication'])
-    expect(view.text()).toContain(messages['settings.status.runtimeFailed'].replace('{items}', 'LLM'))
-    expect(view.text()).toContain(messages['settings.status.runtimePending'].replace('{items}', 'TTS'))
+    expect(view.text()).toContain(messages['settings.status.runtimeFailed'].replace('{items}', messages['settings.status.section.llm']))
+    expect(view.text()).toContain(messages['settings.status.runtimePending'].replace('{items}', messages['settings.status.section.tts']))
     expect(view.text()).toContain(messages['settings.status.runtimeUnknown'])
     expect(view.button('retryRuntime')).toBeDefined()
     expect(view.button('refreshRuntime')).toBeDefined()
     expect(view.text()).not.toContain('settings.status.')
+  })
+
+  it('keeps unfamiliar states and identifiers in technical details without offering a retry for them', () => {
+    const view = mount({ status: { sections: { future_service: section('future_state' as RuntimeReloadSection['state']) } } })
+    const [details] = view.find('details')
+    expect(textContent(details)).toContain('future_service · future_state')
+    expect(view.find('p').some(element => element.props.role === 'alert' && textContent(element) === t('settings.status.runtimeUnknown'))).toBe(true)
+    expect(view.button('retryRuntime')).toBeUndefined()
   })
 })

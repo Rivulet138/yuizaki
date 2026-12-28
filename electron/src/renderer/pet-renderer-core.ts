@@ -1,5 +1,6 @@
 import * as PIXI from 'pixi.js'
 import { logger } from './logger'
+import { t } from './i18n'
 
 export type CompatiblePixiApp = PIXI.Application & {
   init?: (options: Record<string, unknown>) => Promise<void>
@@ -88,15 +89,11 @@ export const getPixiCanvas = (app: CompatiblePixiApp): HTMLCanvasElement => {
 export const getReadableError = (error: unknown): string => {
   const message = error instanceof Error ? error.message : String(error)
 
-  if (/Failed to load Cubism Core/i.test(message)) {
-    return 'Failed to load the Live2D runtime. Check the local Cubism Core file.'
-  }
-
   if (/live2dcubismcore\.min\.js|Cubism 4 runtime|Cubism Core/i.test(message)) {
-    return 'Live2D Cubism Core is missing. Add live2dcubismcore.min.js to the local live2d folder.'
+    return t('petControl.error.live2dRuntimeUnavailable')
   }
 
-  return `Failed to load Live2D model: ${message}`
+  return t('petControl.error.rendererModelLoadFailed', { model: 'Live2D' })
 }
 
 const loadCubismCoreScript = (src: string): Promise<void> =>

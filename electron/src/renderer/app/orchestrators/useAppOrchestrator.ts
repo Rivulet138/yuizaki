@@ -1,48 +1,11 @@
 import { logger } from '@/logger'
-import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useChatStore } from '@/stores/chatStore'
 import { useCompanionStore } from '@/stores/companionStore'
 import { useSessionStore } from '@/stores/sessionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { petControlClient } from '@/api/client'
-import { isPanelKey } from '@/navigation/modules'
 import { useCompanionRuntimeBridge } from '../composables/useCompanionRuntimeBridge'
-
-const encodeRouteParam = (value: string) => encodeURIComponent(value)
-const moduleRoute = (workspaceId: string, tab: string, sessionId?: string | null) =>
-  sessionId
-    ? `/w/${encodeRouteParam(workspaceId)}/${tab}/${encodeRouteParam(sessionId)}`
-    : `/w/${encodeRouteParam(workspaceId)}/${tab}`
-
-interface AppDomainBootstrapDependencies {
-  initChatStore: () => void
-  loadCompanions: () => Promise<unknown> | unknown
-  syncFromBackend: () => Promise<unknown> | unknown
-  resolveActiveCompanion?: () => void
-  applyActiveCompanionRuntime: () => Promise<unknown> | unknown
-  loadSessions: () => Promise<unknown> | unknown
-  run?: (label: string, task: () => Promise<unknown> | unknown) => Promise<void>
-}
-
-export const bootstrapAppDomains = async (dependencies: AppDomainBootstrapDependencies) => {
-  const run = dependencies.run ?? (async (_label, task) => { await task() })
-  dependencies.initChatStore()
-  await run('load companions', dependencies.loadCompanions)
-  await run('sync workspaces', dependencies.syncFromBackend)
-  dependencies.resolveActiveCompanion?.()
-  await run('apply active companion runtime', dependencies.applyActiveCompanionRuntime)
-  await run('load sessions', dependencies.loadSessions)
-}
-
-export const switchWorkspaceAndLoadSessions = async (
-  workspaceId: string,
-  setActiveWorkspaceSynced: (id: string) => Promise<unknown>,
-  loadSessions: () => Promise<unknown> | unknown,
-) => {
-  await setActiveWorkspaceSynced(workspaceId)
-  await loadSessions()
-}
 
 export function useAppOrchestrator() {
   const router = useRouter()
@@ -51,12 +14,19 @@ export function useAppOrchestrator() {
   const sessionStore = useSessionStore()
   const companionStore = useCompanionStore()
   const chatStore = useChatStore()
-  const { applyActiveCompanionRuntime, handleCompanionChange } = useCompanionRuntimeBridge()
+  const { applyActiveCompanionRuntime, handleCompanionChange: updateCompanionBinding, syncCompanionIdleProfile } = useCompanionRuntimeBridge()
+  const routeWorkspaceId = computed(() => String(route.params.workspaceId || 'default'))
+  const routeSessionId = computed(() => typeof route.params.sessionId === 'string' ? route.params.sessionId : '')
+  const loadedWorkspaceId = ref('')
+  const failedWorkspaceRoute = ref('')
+  const failedWorkspaceReason = ref<'activation' | 'sessions' | 'session-not-found'>('activation')
+  const workspaceRouteReady = computed(() => loadedWorkspaceId.value === routeWorkspaceId.value
+    && workspaceStore.activeWorkspaceId === routeWorkspaceId.value)
   let disposed = false
   let workspacesReady = false
   let initialized = false
   let workspaceChange = 0
-  let loadedWorkspaceId: string | undefined
+  let lastReadyRoute = ''
   const ownsWorkspaceChange = (change: number) => !disposed && change === workspaceChange
 
   onBeforeUnmount(() => {
@@ -72,87 +42,122 @@ export function useAppOrchestrator() {
     }
   }
 
-  const changeWorkspace = async (workspaceId: string) => {
-    const change = ++workspaceChange
-    await workspaceStore.setActiveWorkspaceSynced(workspaceId)
-    if (!ownsWorkspaceChange(change)) return
-    await runRecoverableTask('load sessions after workspace change', () => sessionStore.loadSessions())
-    if (!ownsWorkspaceChange(change)) return
-    loadedWorkspaceId = workspaceId
-    const workspace = workspaceStore.activeWorkspace
-    const workspaceModelId = workspace.context?.modelId
-    const workspaceModelType = workspace.context?.modelType
-    if (workspaceModelId) {
-      try {
-        await petControlClient.setModelSelection(workspaceModelId, workspaceModelType)
-      } catch (error) {
-        logger.warn('Failed to restore workspace pet model context:', error)
-      }
-    }
-    if (!ownsWorkspaceChange(change)) return
-    const tab = workspace.context?.activeTab && isPanelKey(workspace.context.activeTab)
-      ? workspace.context.activeTab : 'chat'
-    await runRecoverableTask('route after workspace change', () =>
-      router.push(moduleRoute(workspace.id, tab, sessionStore.activeSession?.id)),
-    )
+  const markRouteFailed = (reason: typeof failedWorkspaceReason.value) => {
+    failedWorkspaceReason.value = reason
+    failedWorkspaceRoute.value = route.fullPath
   }
 
-  const resolveInitialTab = (): string => {
-    const workspaceTab = workspaceStore.activeWorkspace.context?.activeTab
-    if (workspaceTab && isPanelKey(workspaceTab)) {
-      return workspaceTab
+  const ownsRouteSession = (workspaceId: string) => sessionStore.sessions.some(session =>
+    session.id === routeSessionId.value && session.workspace_id === workspaceId,
+  )
+
+  const openRouteSession = (workspaceId: string, loadCurrent = false) => {
+    const requestedSession = routeSessionId.value
+    const changed = requestedSession && requestedSession !== sessionStore.activeSessionId
+    if (changed) sessionStore.setActiveSession(requestedSession)
+    const sessionId = sessionStore.activeSession?.id
+    if ((loadCurrent || changed) && sessionId) {
+      void runRecoverableTask('load chat history', () => chatStore.loadHistory(sessionId, workspaceId))
     }
-    const url = new URL(window.location.href)
-    const queryTab = (url.searchParams.get('tab') ?? '').trim().toLowerCase()
-    if (queryTab && isPanelKey(queryTab)) {
-      return queryTab
-    }
-    const hashTab = url.hash.replace(/^#\/?/, '').trim().toLowerCase()
-    if (hashTab && isPanelKey(hashTab)) {
-      return hashTab
-    }
-    return 'chat'
   }
 
-  const synchronizeRouteWorkspace = async (change: number) => {
-    if (route.path === '/') {
-      await runRecoverableTask('restore initial route', () =>
-        router.replace(moduleRoute(workspaceStore.activeWorkspaceId, resolveInitialTab())),
-      )
+  const completeRoute = async (workspaceId: string, change: number) => {
+    const attemptedRoute = route.fullPath
+    let sessionsLoaded = false
+    await runRecoverableTask('load sessions from workspace route', async () => {
+      await sessionStore.loadSessions()
+      sessionsLoaded = true
+    })
+    if (!ownsWorkspaceChange(change)) return
+    if (routeSessionId.value && (!sessionsLoaded || !ownsRouteSession(workspaceId))) {
+      markRouteFailed(sessionsLoaded ? 'session-not-found' : 'sessions')
       return
     }
-    const workspaceId = String(route.params.workspaceId || 'default')
-    if (!workspaceStore.workspaces.some(workspace => workspace.id === workspaceId)) {
-      const fallback = workspaceStore.workspaces.find(workspace => workspace.id === 'default')
-        ?? workspaceStore.workspaces[0]
-      await router.replace(moduleRoute(fallback?.id ?? 'default', 'chat'))
-      return
-    }
-    if (workspaceStore.activeWorkspaceId === workspaceId && loadedWorkspaceId === workspaceId && initialized) return
-    await workspaceStore.setActiveWorkspaceSynced(workspaceId)
-    if (!ownsWorkspaceChange(change)) return
-    if (!initialized) {
-      const companionId = workspaceStore.activeWorkspace.companion_profile_id
-      if (companionId) companionStore.setActiveCompanion(companionId)
-      await runRecoverableTask('apply active companion runtime', applyActiveCompanionRuntime)
-      if (!ownsWorkspaceChange(change)) return
-    }
-    await runRecoverableTask('load sessions from workspace route', () => sessionStore.loadSessions())
-    if (!ownsWorkspaceChange(change)) return
-    loadedWorkspaceId = workspaceId
-    if (!initialized && sessionStore.activeSession?.id) {
-      const activeSessionId = sessionStore.activeSession.id
-      await runRecoverableTask('load chat history', () => chatStore.loadHistory(activeSessionId, workspaceId))
-      if (!ownsWorkspaceChange(change)) return
-    }
+    openRouteSession(workspaceId, true)
+    if (failedWorkspaceRoute.value === attemptedRoute || failedWorkspaceRoute.value === route.fullPath) failedWorkspaceRoute.value = ''
+    lastReadyRoute = route.fullPath
+    loadedWorkspaceId.value = workspaceId
     initialized = true
     document.documentElement.dataset['yuizakiAppReady'] = 'true'
   }
 
-  watch(() => route.fullPath, () => {
+  const synchronizeRouteWorkspace = async (change: number) => {
+    const workspaceId = routeWorkspaceId.value
+    if (!workspaceStore.workspaces.some(workspace => workspace.id === workspaceId)) {
+      if (workspaceStore.syncError) {
+        markRouteFailed('activation')
+        return
+      }
+      const fallback = workspaceStore.workspaces.find(workspace => workspace.id === 'default')
+        ?? workspaceStore.workspaces[0]
+      await router.replace(`/w/${encodeURIComponent(fallback?.id ?? 'default')}/chat`)
+      return
+    }
+    try {
+      await workspaceStore.setActiveWorkspaceSynced(workspaceId)
+    } catch (error) {
+      if (!ownsWorkspaceChange(change)) return
+      logger.warn('[AppOrchestrator] workspace activation could not be confirmed', error)
+      // Failure of the recovery navigation must not replace the initial retry target.
+      if (route.fullPath !== lastReadyRoute || !failedWorkspaceRoute.value) markRouteFailed('activation')
+      if (lastReadyRoute && lastReadyRoute !== route.fullPath) {
+        await router.replace(lastReadyRoute)
+      }
+      return
+    }
+    if (!ownsWorkspaceChange(change)) return
+    const companionId = workspaceStore.activeWorkspace.companion_profile_id || 'default'
+    const needsFullProjection = !initialized || companionId !== companionStore.activeCompanionId
+    if (companionId !== companionStore.activeCompanionId) companionStore.setActiveCompanion(companionId)
+    void runRecoverableTask('refresh companion for confirmed workspace', needsFullProjection
+      ? applyActiveCompanionRuntime : syncCompanionIdleProfile)
+    await completeRoute(workspaceId, change)
+  }
+
+  const activateRouteWorkspace = () => {
+    loadedWorkspaceId.value = ''
     const change = ++workspaceChange
-    if (workspacesReady) {
-      void runRecoverableTask('synchronize workspace route', () => synchronizeRouteWorkspace(change))
+    return runRecoverableTask('synchronize workspace route', () => synchronizeRouteWorkspace(change))
+  }
+  const retryWorkspaceNavigation = async () => {
+    const target = failedWorkspaceRoute.value
+    if (!target) return
+    const retrySession = failedWorkspaceReason.value !== 'activation'
+    failedWorkspaceRoute.value = ''
+    const previousRoute = route.fullPath
+    const previousWorkspaceId = routeWorkspaceId.value
+    if (workspaceStore.syncError) await runRecoverableTask('reload workspaces before retry', workspaceStore.syncFromBackend)
+    if (disposed || route.fullPath !== previousRoute) return
+    if (target !== route.fullPath) await router.push(target)
+    if (route.fullPath === target && previousWorkspaceId === routeWorkspaceId.value && !workspaceRouteReady.value) {
+      if (retrySession && workspaceStore.activeWorkspaceId === previousWorkspaceId) {
+        await completeRoute(previousWorkspaceId, ++workspaceChange)
+      } else await activateRouteWorkspace()
+    }
+  }
+
+  watch(() => route.fullPath, () => {
+    if (workspaceRouteReady.value) lastReadyRoute = route.fullPath
+  })
+  watch([routeWorkspaceId, routeSessionId], ([workspaceId, sessionId], [previousWorkspace]) => {
+    if (!workspacesReady) return
+    if (workspaceId !== previousWorkspace) {
+      void activateRouteWorkspace()
+      return
+    }
+    if (!workspaceRouteReady.value) {
+      if (failedWorkspaceRoute.value && failedWorkspaceReason.value !== 'activation'
+        && workspaceStore.activeWorkspaceId === workspaceId) {
+        failedWorkspaceRoute.value = ''
+        void completeRoute(workspaceId, ++workspaceChange)
+      }
+      return
+    }
+    if (!sessionId) return
+    if (ownsRouteSession(workspaceId)) openRouteSession(workspaceId)
+    else {
+      loadedWorkspaceId.value = ''
+      void completeRoute(workspaceId, ++workspaceChange)
     }
   }, { flush: 'sync' })
 
@@ -163,8 +168,7 @@ export function useAppOrchestrator() {
     await runRecoverableTask('sync workspaces', workspaceStore.syncFromBackend)
     if (disposed) return
     workspacesReady = true
-    const change = ++workspaceChange
-    await runRecoverableTask('synchronize initial workspace route', () => synchronizeRouteWorkspace(change))
+    await activateRouteWorkspace()
   })
 
   watch(
@@ -172,13 +176,13 @@ export function useAppOrchestrator() {
     ([workspaceId, sessionId]) => {
       chatStore.setWorkspaceContext(String(workspaceId || 'default'), String(sessionId || 'default'))
     },
-    { immediate: true },
+    { immediate: true, flush: 'sync' },
   )
 
   watch(
-    () => workspaceStore.activeWorkspace.companion_profile_id,
+    () => workspaceStore.activeWorkspace.companion_profile_id || 'default',
     async (companionId) => {
-      if (companionId && companionId !== companionStore.activeCompanionId) {
+      if (workspaceRouteReady.value && companionId !== companionStore.activeCompanionId) {
         companionStore.setActiveCompanion(companionId)
         await runRecoverableTask('apply companion runtime after workspace profile change', applyActiveCompanionRuntime)
       }
@@ -186,8 +190,10 @@ export function useAppOrchestrator() {
   )
 
   return {
-    applyActiveCompanionRuntime,
-    handleCompanionChange,
-    changeWorkspace,
+    workspaceRouteReady,
+    failedWorkspaceRoute,
+    failedWorkspaceReason,
+    retryWorkspaceNavigation,
+    handleCompanionChange: (companionId: string) => workspaceRouteReady.value ? updateCompanionBinding(companionId) : undefined,
   }
 }

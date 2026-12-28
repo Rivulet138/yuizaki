@@ -17,7 +17,7 @@
                   : t("tools.stream.capabilityLocalOnly")
               : t("tools.state.notConnected")
           }}
-          路 {{ panel.streamRiskLabel(item.riskLevel) }}</small
+          · {{ panel.streamRiskLabel(item.riskLevel) }}</small
         >
       </div>
       <el-button
@@ -86,14 +86,6 @@
           ? t("tools.stream.executionDone")
           : t("tools.stream.executionFailed")
     }}</strong>
-    <span>{{ panel.actionResult }}</span>
-    <el-button
-      v-if="panel.uncertainStreamRequest"
-      size="small"
-      plain
-      @click="panel.reconcileStreamExecution"
-      >{{ t("tools.recovery.queryOriginal") }}</el-button
-    >
   </div>
   <div class="stream-actions-heading">
     <strong>{{ t("tools.stream.auditTitle") }}</strong>
@@ -114,13 +106,15 @@
       <div>
         <strong>{{ action.action }}</strong>
         <small
-          >{{ panel.formatStreamActionStatus(action.status) }} 路
+          >{{ panel.formatStreamActionStatus(action.status) }} ·
           {{ panel.formatStreamEventTime(action.at) }}</small
         >
       </div>
-      <small v-if="action.verificationStatus || action.errorCode">{{
-        action.verificationStatus || action.errorCode
-      }}</small>
+      <small v-if="action.verificationStatus">{{ t('tools.stream.verificationLabel', { status: verificationStatusLabel(action.verificationStatus) }) }}</small>
+      <details v-if="action.errorCode">
+        <summary>{{ t('tools.diagnosticDetails') }}</summary>
+        <code>{{ action.errorCode }}</code>
+      </details>
     </div>
   </div>
   <el-empty
@@ -142,6 +136,12 @@ import type { useToolPanelStream } from "../composables/useToolPanelStream";
 type Props = { panel: UnwrapNestedRefs<ReturnType<typeof useToolPanelStream>> };
 const props = defineProps<Props>();
 const panel = toRef(props, "panel");
+const verificationStatusLabel = (status?: string) => {
+  if (status === 'verified') return t('tools.stream.verificationVerified')
+  if (status === 'unverified') return t('tools.stream.verificationUnverified')
+  if (status === 'failed') return t('tools.stream.verificationFailed')
+  return t('tools.stream.verificationUnknown')
+}
 </script>
 
 <style scoped>

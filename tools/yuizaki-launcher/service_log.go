@@ -10,14 +10,13 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"time"
 )
 
 type logHub struct {
-	mu      sync.Mutex
-	file    *os.File
-	fileErr bool
-	repeats map[string]*repeatedLog
+	mu       sync.Mutex
+	file     *os.File
+	terminal io.Writer
+	fileErr  bool
 }
 
 var successfulAccessLog = regexp.MustCompile(`^INFO:\s+\S+\s+-\s+"[A-Z]+\s+\S+\s+HTTP/\S+"\s+[23][0-9]{2}(?:\s|$)`)
@@ -75,10 +74,10 @@ func (r *commandRunner) stream(name string, reader io.Reader) {
 		if name == "electron" {
 			line = formatPluginLog(line)
 		}
-		r.cfg.logger.Log(name, line)
+		r.cfg.logger.Detail(name, line)
 	}
 	if err := scanner.Err(); err != nil && !isBenignLogStreamClose(err) {
-		r.cfg.logger.Log(name, "日志读取失败 · "+err.Error())
+		r.cfg.logger.Detail(name, "日志读取失败 · "+err.Error())
 	}
 }
 
@@ -96,13 +95,18 @@ func newLogHub(logDir string) (*logHub, error) {
 func (l *logHub) Log(source, message string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.logImportant(source, message)
+	l.writeLog(source, message, true)
+}
+
+func (l *logHub) Detail(source, message string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.writeLog(source, message, false)
 }
 
 func (l *logHub) Close() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.flushRepeatedLogs(time.Now(), true)
 	if l.file != nil {
 		_ = l.file.Close()
 	}

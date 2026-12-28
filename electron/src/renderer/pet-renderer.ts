@@ -1043,7 +1043,7 @@ class PetRenderer {
 			getLive2dRuntime: () => this.live2dRuntime,
 			setLive2dRuntime: (runtime) => { this.live2dRuntime = runtime; },
 			getVrmRuntime: () => this.vrmRuntime,
-			setVrmRuntime: (runtime) => { this.vrmRuntime = runtime; },
+			clearVrmRuntime: () => { this.vrmRuntime = null; },
 			setApp: (app) => { this.app = app; },
 		});
 	}

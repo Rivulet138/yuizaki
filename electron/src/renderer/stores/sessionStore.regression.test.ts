@@ -26,6 +26,17 @@ describe('session list request ownership', () => {
   })
   afterEach(() => { disposePinia(pinia) })
 
+  it('does not retain the previous workspace session when the new session list fails', async () => {
+    const store = useSessionStore()
+    store.sessions = [session('a', 'A')]
+    store.setActiveSession('a')
+    mocks.workspace.activeWorkspace = { id: 'B' }
+    mocks.request.mockRejectedValueOnce(new Error('offline'))
+    await expect(store.loadSessions()).rejects.toThrow('offline')
+    expect(store.activeSessionId).toBe('default')
+    expect(store.activeSession).toBeNull()
+  })
+
   it('keeps fast workspace B results when slow workspace A returns later', async () => {
     const slow = deferred()
     const fast = deferred()

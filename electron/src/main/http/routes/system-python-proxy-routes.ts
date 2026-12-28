@@ -331,7 +331,7 @@ export const isPythonBlobProxyPath = (pathname: string): boolean =>
 export const isProactivePythonProxyRoute = (method: string, pathname: string): boolean =>
   (method === 'GET' && pathname === '/api/system/proactive/settings')
   || (method === 'PATCH' && pathname === '/api/system/proactive/settings')
-  || (method === 'POST' && pathname === '/api/system/proactive/feedback')
+  || ((method === 'GET' || method === 'POST') && pathname === '/api/system/proactive/feedback')
   || (method === 'GET' && pathname === '/api/system/proactive/feedback-summary')
   || (method === 'POST' && /^\/api\/system\/companion-runtime\/opportunities\/outcome\/[^/]+$/.test(pathname))
   || (method === 'POST' && /^\/api\/system\/heartbeat\/goals\/[^/]+\/cancel$/.test(pathname))

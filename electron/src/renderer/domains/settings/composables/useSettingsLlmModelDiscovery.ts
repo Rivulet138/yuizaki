@@ -148,11 +148,14 @@ export const useSettingsLlmModelDiscovery = (deps: SettingsLlmModelDiscoveryDepe
             count: result.models.length,
             selected: llmModelAutoSelected.value ? t('settings.llm.modelsSelected', { model: form.llm.model }) : '',
           })
-        : result.message || t('settings.llm.modelsEmpty')
+        : t('settings.llm.modelsEmpty')
     } else if (result) {
       llmModels.value = []
-      llmModelStatus.value = result.message || t('settings.llm.modelsFailed')
+      llmModelStatus.value = t('settings.llm.modelsFailed')
       llmModelAutoSelected.value = false
+    }
+    if (result?.message && (!result.ok || !result.models.length)) {
+      console.info('[Settings] Model list lookup:', result.message)
     }
   }
   const scheduleLlmModelDiscovery = (options?: LlmModelDiscoveryOptions) => {

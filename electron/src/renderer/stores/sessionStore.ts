@@ -38,19 +38,21 @@ export const useSessionStore = defineStore('session', () => {
   const workspaceStore = useWorkspaceStore()
   let loadEpoch = 0
 
-  watch(() => workspaceStore.activeWorkspace?.id, () => {
+  const preferredSession = (workspaceId?: string | null) => {
+    const scope = normalizeWorkspaceId(workspaceId)
+    const belongsToWorkspace = (item: SessionRecord) => normalizeWorkspaceId(item.workspace_id) === scope
+    return sessions.value.find(item => item.id === activeSessionId.value && belongsToWorkspace(item))
+      ?? sessions.value.find(belongsToWorkspace)
+      ?? null
+  }
+
+  watch(() => workspaceStore.activeWorkspace?.id, (workspaceId) => {
     loadEpoch += 1
     loading.value = false
+    activeSessionId.value = preferredSession(workspaceId)?.id || 'default'
   }, { flush: 'sync' })
 
-  const activeSession = computed(() => {
-    const current = sessions.value.find((item) => item.id === activeSessionId.value)
-    if (current) return current
-    const workspaceStore = useWorkspaceStore()
-    const workspaceId = normalizeWorkspaceId(workspaceStore.activeWorkspace?.id)
-    return sessions.value.find((item) => normalizeWorkspaceId(item.workspace_id) === workspaceId)
-      ?? null
-  })
+  const activeSession = computed(() => preferredSession(workspaceStore.activeWorkspace?.id))
 
   const loadSessions = async () => {
     const epoch = ++loadEpoch
@@ -68,12 +70,7 @@ export const useSessionStore = defineStore('session', () => {
             workspace_id: normalizeWorkspaceId(session.workspace_id),
           }))
         : []
-      const activeSession = sessions.value.find((item) => item.id === activeSessionId.value)
-      const activeSessionMatchesWorkspace = normalizeWorkspaceId(activeSession?.workspace_id) === normalizeWorkspaceId(workspaceId)
-      if (!activeSessionMatchesWorkspace) {
-        const workspaceSession = sessions.value.find((item) => normalizeWorkspaceId(item.workspace_id) === normalizeWorkspaceId(workspaceId))
-        activeSessionId.value = workspaceSession?.id || 'default'
-      }
+      activeSessionId.value = preferredSession(workspaceId)?.id || 'default'
     } finally {
       if (epoch === loadEpoch) loading.value = false
     }

@@ -21,6 +21,7 @@ Yuizaki is a local, single-user AI desktop pet Agent, not a hardened public serv
 - Disallowed browser origins are still rejected with `403`, which is the check that keeps a random web page from driving the app. Python loopback and Socket.IO traffic retain their local trust model; optional non-loopback clients require the backend token.
 - Native desktop-action control routes are the exception: they require a separate Electron-issued host token even on loopback.
 - API keys belong in `python/.env` or local settings and must never be committed or logged.
+- When sharing [launcher diagnostics](docs/QUICKSTART.md), redact API keys, control tokens (including URL query values), user data and machine-specific paths. Running with `--check` does not start a listener; browser and desktop modes use the same local control service. Do not change security settings just to pass startup.
 - Microphone capture requires explicit voice mode and desktop permission.
 - Vision is disabled until enabled and requested by an Agent turn.
 - MCP is opt-in: the launcher leaves it stopped unless started with `--with-mcp` or `YUIZAKI_WITH_MCP=1`. `--no-mcp` forces it off.

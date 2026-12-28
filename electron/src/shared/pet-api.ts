@@ -6,6 +6,7 @@
  */
 import type { DesktopActionResult, DesktopActionStatus } from './desktop-action'
 import type {
+  OnboardingBackendStartRequest,
   OnboardingCancelRunRequest,
   OnboardingDeviceProbeReport,
   OnboardingProbeRequest,
@@ -28,7 +29,7 @@ export interface PetApi {
   }
   onboarding?: {
     snapshot(): Promise<OnboardingReadinessSnapshot>
-    startBackend(): Promise<OnboardingReadinessSnapshot>
+    startBackend(request?: OnboardingBackendStartRequest): Promise<OnboardingReadinessSnapshot>
     cancelBackend(): Promise<OnboardingReadinessSnapshot>
     cancelRun(request: OnboardingCancelRunRequest): Promise<OnboardingReadinessSnapshot>
     reportDeviceProbe(report: OnboardingDeviceProbeReport): Promise<OnboardingReadinessSnapshot>

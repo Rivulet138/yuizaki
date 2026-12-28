@@ -1,28 +1,29 @@
 <template>
   <PanelShell :title="t('infrastructure.title')" tone="admin">
+    <template #actions>
+      <el-button plain :loading="runtimeDiagnosticExporting" @click="downloadRuntimeDiagnostic">
+        <el-icon><Download /></el-icon>
+        {{ t('infrastructure.exportDiagnostic') }}
+      </el-button>
+    </template>
     <div class="infra-console">
-      <section class="infra-hero">
-          <div class="hero-copy">
-          <strong>{{ t('infrastructure.title') }}</strong>
-          <span>{{ serviceStatusLabel }}，{{ envStatusLabel }}</span>
+      <details class="infra-runtime" @toggle="loadDeployment">
+        <summary>{{ t('navigation.deploy.title') }}</summary>
+        <div v-if="deploymentOpen" class="runtime-content">
+          <DeployPanel @history-changed="runtimeReadiness?.refresh(false)" />
+          <RuntimeReadiness ref="runtimeReadiness" />
         </div>
-        <div class="hero-actions">
-          <el-button type="primary" :loading="refreshing" @click="refreshAll">{{ t('infrastructure.refresh') }}</el-button>
-          <el-button plain :loading="runtimeDiagnosticExporting" @click="downloadRuntimeDiagnostic">
-            <el-icon><Download /></el-icon>
-            {{ t('infrastructure.exportDiagnostic') }}
-          </el-button>
-        </div>
-      </section>
+      </details>
 
       <section class="infra-grid">
         <el-card class="panel-card status-card" shadow="never">
           <template #header>
             <div class="card-head">
               <div>
-                <strong>{{ t('infrastructure.status') }}</strong>
+                <strong>{{ t('infrastructure.desktopSnapshot') }}</strong>
               </div>
               <el-tag :type="serviceStatusTagType">{{ serviceStatusLabel }}</el-tag>
+              <el-button plain size="small" :loading="diagnosticsRequest.loading" @click="loadDiagnostics">{{ t('infrastructure.refreshSnapshot') }}</el-button>
             </div>
           </template>
           <AsyncState :loading="diagnosticsRequest.loading" :error="diagnosticsRequest.error" :show-retry="false">
@@ -33,7 +34,7 @@
                   <strong>{{ item.label }}</strong>
                   <span>{{ item.detail }}</span>
                 </div>
-                <el-tag size="small" :type="item.ok ? 'success' : 'danger'">{{ item.ok ? t('infrastructure.normal') : t('infrastructure.error') }}</el-tag>
+                <el-tag v-if="item.ok !== null" size="small" :type="item.ok ? 'success' : 'danger'">{{ item.ok ? t('infrastructure.normal') : t('infrastructure.error') }}</el-tag>
               </article>
             </div>
             <el-empty v-else :description="t('infrastructure.noSnapshot')" :image-size="64" />
@@ -46,15 +47,21 @@
               <div>
                 <strong>{{ t('infrastructure.dependencies') }}</strong>
               </div>
+              <el-tag v-if="diagnostics" type="info">{{ envStatusLabel }}</el-tag>
             </div>
           </template>
           <AsyncState :loading="diagnosticsRequest.loading" :error="diagnosticsRequest.error" :show-retry="false">
             <div v-if="diagnostics" class="env-list">
               <div v-for="item in envChecks" :key="item.label" class="env-item">
                 <span>{{ item.label }}</span>
-                <strong>{{ item.value }}</strong>
                 <el-tag size="small" :type="item.ok ? 'success' : 'danger'">{{ item.ok ? t('infrastructure.exists') : t('infrastructure.missing') }}</el-tag>
               </div>
+              <details>
+                <summary>{{ t('infrastructure.details') }}</summary>
+                <ul>
+                  <li v-for="item in envChecks" :key="item.label">{{ item.label }} · <code>{{ item.value }}</code></li>
+                </ul>
+              </details>
             </div>
             <el-empty v-if="!diagnostics" :description="t('infrastructure.waitingSnapshot')" :image-size="64" />
           </AsyncState>
@@ -124,13 +131,16 @@
           </template>
           <AsyncState :loading="diagnosticsRequest.loading" :error="diagnosticsRequest.error" :show-retry="false">
             <div v-if="diagnostics && runtimeExceptions.length" class="exception-list">
-              <article v-for="item in runtimeExceptions.slice(0, 6)" :key="`${item.timestamp}-${item.type}`" class="exception-item">
-                <div>
-                  <strong>{{ item.type }}</strong>
-                  <span>{{ item.timestamp }}</span>
-                </div>
-                <p>{{ item.detail }}</p>
-              </article>
+              <details>
+                <summary>{{ t('infrastructure.details') }}</summary>
+                <article v-for="item in runtimeExceptions.slice(0, 6)" :key="`${item.timestamp}-${item.type}`" class="exception-item">
+                  <div>
+                    <strong>{{ item.type }}</strong>
+                    <span>{{ item.timestamp }}</span>
+                  </div>
+                  <p>{{ redactDiagnosticText(item.detail) }}</p>
+                </article>
+              </details>
             </div>
             <el-empty v-else-if="diagnostics" :description="t('infrastructure.noRuntimeException')" :image-size="64" />
             <el-empty v-else :description="t('infrastructure.waitingSnapshot')" :image-size="64" />
@@ -140,7 +150,6 @@
 
       <InfrastructureLogs :domain="domain" @refresh="refreshLogs" @toggle="handleLogsToggle" />
     </div>
-    <InfrastructureDeploymentSection />
   </PanelShell>
 </template>
 
@@ -156,7 +165,8 @@ import { ElCard } from 'element-plus'
 import 'element-plus/es/components/card/style/css'
 import { ElTag } from 'element-plus'
 import 'element-plus/es/components/tag/style/css'
-import { computed, onMounted, ref } from 'vue'
+import { ref } from 'vue'
+import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { ElCollapse, ElCollapseItem, ElSkeleton } from 'element-plus'
 import 'element-plus/es/components/collapse/style/css'
@@ -165,9 +175,11 @@ import 'element-plus/es/components/skeleton/style/css'
 import { Download } from '@element-plus/icons-vue'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
+import RuntimeReadiness from '@/domains/onboarding/components/RuntimeReadiness.vue'
 import { t } from '@/i18n'
+import { redactDiagnosticText } from '@/app/runtime/companionDiagnosticExport'
 import InfrastructureBackupCard from '../components/InfrastructureBackupCard.vue'
-import InfrastructureDeploymentSection from '../components/InfrastructureDeploymentSection.vue'
+import DeployPanel from '@/domains/deploy/views/DeployPanel.vue'
 import InfrastructureLogs from '../components/InfrastructureLogs.vue'
 import InfrastructureRuntimeCard from '../components/InfrastructureRuntimeCard.vue'
 import { useInfrastructureApiSnapshots } from '../composables/useInfrastructureApiSnapshots'
@@ -219,7 +231,11 @@ const {
   updateStats,
 } = useInfrastructureApiSnapshots(workspaceStore)
 
-const refreshing = computed(() => diagnosticsRequest.loading || logsRequest.loading || backupTargetsRequest.loading)
+const deploymentOpen = ref(false)
+const runtimeReadiness = ref<InstanceType<typeof RuntimeReadiness> | null>(null)
+const loadDeployment = (event: Event) => {
+  deploymentOpen.value = (event.currentTarget as HTMLDetailsElement).open
+}
 const logsLoaded = ref(false)
 
 const refreshAll = async () => {
@@ -238,63 +254,29 @@ const handleLogsToggle = (event: Event) => {
   if (details?.open && !logsLoaded.value) void refreshLogs()
 }
 
-onMounted(() => {
-  void refreshAll()
-  void refreshLogs()
+usePanelLifecycle(refreshAll, () => {
+  diagnosticsRequest.reset()
+  logsRequest.reset()
+  backupTargetsRequest.reset()
 })
 </script>
 
 <style scoped>
-.infra-console {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
+.infra-console,
+.runtime-content {
+  display: grid;
+  gap: 16px;
 }
 
-.infra-hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 20px;
-  padding: 16px;
+.infra-runtime {
+  padding: 12px 16px;
   border: 1px solid var(--yui-panel-outline, var(--yui-border));
   border-radius: var(--yui-radius-card);
   background: var(--yui-panel-surface, var(--yui-surface-raised));
-  background-clip: padding-box;
-  color: var(--yui-text);
-  box-shadow: var(--yui-panel-shadow, var(--yui-shadow-card));
 }
 
-.infra-hero h2 {
-  margin: 8px 0;
-  font-size: 30px;
-  line-height: 1.08;
-  letter-spacing: 0;
-}
-
-.infra-hero p {
-  max-width: 780px;
-  margin: 0;
-  color: var(--yui-muted);
-  line-height: 1.7;
-}
-
-.hero-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 18px;
-  color: var(--yui-muted);
-  font-size: 12px;
-}
-
-.section-kicker {
-  color: var(--yui-accent);
-  font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 0;
-  text-transform: uppercase;
-}
+.infra-runtime > summary { cursor: pointer; padding-block: 6px; font-weight: 600; }
+.runtime-content { margin-top: 12px; }
 
 .infra-grid {
   display: grid;
@@ -413,14 +395,6 @@ onMounted(() => {
   font-weight: 700;
 }
 
-.env-item strong {
-  flex: 1;
-  color: #64748b;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 12px;
-  text-align: right;
-}
-
 .root-path {
   margin-top: 12px;
   overflow: hidden;
@@ -452,16 +426,6 @@ onMounted(() => {
 }
 
 @media (max-width: 760px) {
-  .infra-hero {
-    grid-template-columns: 1fr;
-  }
-
-  .infra-hero {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .hero-actions,
   :where(.infra-console) :deep(.card-head) {
     align-items: flex-start;
   }

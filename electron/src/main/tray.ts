@@ -78,12 +78,6 @@ export class PetTray {
     const state = this.stateResolver?.()
     const contextMenu = Menu.buildFromTemplate([
       {
-        label: '打开控制面板',
-        click: () => {
-          void this.openControlPanel('pet')
-        },
-      },
-      {
         label: '打开对话中心',
         click: () => {
           void this.openControlPanel('chat')
@@ -97,15 +91,6 @@ export class PetTray {
         },
       },
       {
-        label: '切换拖动模式',
-        type: 'checkbox',
-        checked: Boolean(state?.interactMode),
-        click: () => {
-          this.toggleInteractHandler?.()
-          this.refreshMenu(live2dWindow)
-        },
-      },
-      {
         label: '鼠标穿透',
         type: 'checkbox',
         checked: Boolean(state?.clickThrough),
@@ -115,26 +100,46 @@ export class PetTray {
         },
       },
       {
-        label: '锁定位置',
-        type: 'checkbox',
-        checked: Boolean(state?.locked),
-        click: () => {
-          this.toggleLockHandler?.()
-          this.refreshMenu(live2dWindow)
-        },
-      },
-      {
-        label: '贴到右下角',
-        click: () => {
-          this.dockBottomRightHandler?.()
-          this.refreshMenu(live2dWindow)
-        },
-      },
-      {
-        label: '重新加载 Live2D',
-        click: () => {
-          this.reloadHandler?.()
-        },
+        label: '桌宠控制',
+        submenu: [
+          {
+            label: '打开控制面板',
+            click: () => {
+              void this.openControlPanel('pet')
+            },
+          },
+          {
+            label: '切换拖动模式',
+            type: 'checkbox',
+            checked: Boolean(state?.interactMode),
+            click: () => {
+              this.toggleInteractHandler?.()
+              this.refreshMenu(live2dWindow)
+            },
+          },
+          {
+            label: '锁定位置',
+            type: 'checkbox',
+            checked: Boolean(state?.locked),
+            click: () => {
+              this.toggleLockHandler?.()
+              this.refreshMenu(live2dWindow)
+            },
+          },
+          {
+            label: '贴到右下角',
+            click: () => {
+              this.dockBottomRightHandler?.()
+              this.refreshMenu(live2dWindow)
+            },
+          },
+          {
+            label: '重新加载 Live2D',
+            click: () => {
+              this.reloadHandler?.()
+            },
+          },
+        ],
       },
       {
         label: this.voiceBindingAvailable
@@ -145,6 +150,12 @@ export class PetTray {
         },
       },
       { type: 'separator' },
+      {
+        label: '系统设置',
+        click: () => {
+          void this.openControlPanel('settings')
+        },
+      },
       {
         label: '退出',
         click: () => {

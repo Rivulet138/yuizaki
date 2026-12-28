@@ -6,7 +6,6 @@
           <strong>{{ t('governance.rememberedRules', { count: permissionRows.length }) }}</strong>
         </div>
         <div class="action-row">
-          <el-button plain size="small" :loading="permissionsRequest.loading" @click="loadPermissions">{{ t('governance.refresh') }}</el-button>
           <el-button size="small" type="danger" :disabled="permissionRows.length === 0" :loading="clearPermissionsRequest.loading" @click="clearAllPermissions">{{ t('governance.clear') }}</el-button>
         </div>
       </div>
@@ -24,7 +23,11 @@
         <article v-for="row in permissionRows" :key="row.key" class="permission-item" :class="row.approved ? 'approved' : 'denied'">
           <div>
             <strong>{{ row.key }}</strong>
-            <span>{{ capabilityLabel(row.capabilityType, row.capabilityKind) }} · {{ t('governance.risk', { value: riskLabel(row.riskLevel) }) }}</span>
+            <span>{{ decisionLabel(row.approved ? 'remembered_allow' : 'remembered_deny') }} · {{ t('governance.risk', { value: riskLabel(row.riskLevel) }) }}</span>
+            <details v-if="row.capabilityType || row.capabilityKind || row.riskLevel">
+              <summary>{{ t('governance.auditDetails') }}</summary>
+              <code>{{ [row.capabilityType, row.capabilityKind, row.riskLevel].filter(Boolean).join(' · ') }}</code>
+            </details>
           </div>
           <el-button
             type="danger"
@@ -61,7 +64,6 @@ const props = defineProps<{
     | 'permissionsRequest'
     | 'revokePermissionRequest'
     | 'clearPermissionsRequest'
-    | 'loadPermissions'
     | 'revokePermission'
     | 'clearPermissions'>
 }>()
@@ -70,11 +72,10 @@ const {
   permissionsRequest,
   revokePermissionRequest,
   clearPermissionsRequest,
-  loadPermissions,
   revokePermission,
   clearPermissions,
 } = props.system
-const { capabilityLabel, riskLabel } = createGovernancePresentation(t)
+const { decisionLabel, riskLabel } = createGovernancePresentation(t)
 
 const revokingPermissionKeys = reactive(new Set<string>())
 const permissionMutationError = computed(() => revokePermissionRequest.error || clearPermissionsRequest.error)
@@ -87,8 +88,8 @@ const permissionRows = computed(() => {
     return {
       key,
       approved,
-      capabilityType: latest?.capability_type || 'tool',
-      capabilityKind: latest?.capability_kind || 'tool',
+      capabilityType: latest?.capability_type ?? null,
+      capabilityKind: latest?.capability_kind ?? null,
       riskLevel: latest?.risk_level || null,
     }
   })

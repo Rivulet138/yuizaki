@@ -1,32 +1,12 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import { enabledNavigationModules } from './navigation/modules'
 
-const routes: RouteRecordRaw[] = enabledNavigationModules().map((module) => {
-  const path = `/w/:workspaceId/${module.id}/:sessionId?`
-  const meta = { title: module.title, desc: module.desc }
-
-  if (module.id === 'deploy') {
-    return {
-      path,
-      name: module.id,
-      redirect: (to) => {
-        const workspaceId = encodeURIComponent(String(to.params.workspaceId || 'default'))
-        const sessionId = to.params.sessionId
-        return sessionId
-          ? `/w/${workspaceId}/infrastructure/${encodeURIComponent(String(sessionId))}`
-          : `/w/${workspaceId}/infrastructure`
-      },
-      meta,
-    }
-  }
-
-  return {
-    path,
-    name: module.id,
-    component: module.loader ?? module.component,
-    meta,
-  }
-})
+const routes: RouteRecordRaw[] = enabledNavigationModules().map((module) => ({
+  path: `/w/:workspaceId/${module.id}/:sessionId?`,
+  name: module.id,
+  component: module.loader,
+  meta: { title: module.title, desc: module.desc },
+}))
 
 routes.unshift({
   path: '/',
@@ -38,19 +18,7 @@ routes.unshift({
   redirect: (to) => `/w/${encodeURIComponent(String(to.params.workspaceId || 'default'))}/chat`
 })
 
-// 桌宠总览已移除，保留旧链接到对话中心，避免书签或历史状态进入通用默认页。
-routes.push({
-  path: '/w/:workspaceId/companion/:sessionId?',
-  redirect: (to) => {
-    const workspaceId = encodeURIComponent(String(to.params.workspaceId || 'default'))
-    const sessionId = to.params.sessionId
-    return sessionId
-      ? `/w/${workspaceId}/chat/${encodeURIComponent(String(sessionId))}`
-      : `/w/${workspaceId}/chat`
-  },
-})
-
-// Fallback 路由
+// Unknown paths use the normal entry point.
 routes.push({
   path: '/:pathMatch(.*)*',
   redirect: '/w/default/chat'

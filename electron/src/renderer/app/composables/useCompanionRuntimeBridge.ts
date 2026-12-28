@@ -6,12 +6,11 @@ import { resolveCompanionEmbodimentDelivery, type CompanionEmbodimentIntent } fr
 import { useChatStore } from '@/stores/chatStore'
 import { useCompanionStore } from '@/stores/companionStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
-import { petControlClient, settingsClient, systemClient } from '@/api/client'
-import { workspaceClient } from '@/api/clients/workspace-client'
+import { petControlClient, systemClient } from '@/api/client'
 import { parseProactiveOpportunityIdentity } from '@/../shared/proactive'
-import { currentLocale } from '@/i18n'
+import { currentLocale, t } from '@/i18n'
+import { ElMessage } from 'element-plus'
 import { hasUnauthorizedMarker } from '@/api/clients/http-client'
-import { syncCompanionVoiceSettings } from './companion-voice-settings'
 import { useProactiveControls } from './useProactiveControls'
 import {
   createCompanionRuntimeController,
@@ -24,6 +23,9 @@ import {
 let runtimeController: CompanionRuntimeController | null = null
 let runtimeVisibilityHandler: (() => void) | null = null
 let stopPetLinkWatcher: WatchStopHandle | null = null
+let companionProjectionTail: Promise<void> = Promise.resolve()
+let companionProjectionSequence = 0
+let idleProfileSequence = 0
 export const reportCompanionRuntimeSinkError = (failure: { sink: CompanionRuntimeSinkName; message: string }) => {
   const payload = {
     event: 'companion_runtime.sink_failure',
@@ -96,7 +98,7 @@ export function useCompanionRuntimeBridge() {
         durationMs: 1000,
       }), { source: 'automation' as const, ...context })
     },
-advice: (message: string) => { chatStore.appendLocalAdvice(message, 'heartbeat') },
+    advice: (message: string) => { chatStore.appendLocalAdvice(message, 'heartbeat') },
     notification: (message: string) => chatStore.addNotification(message),
   }
 
@@ -135,11 +137,14 @@ advice: (message: string) => { chatStore.appendLocalAdvice(message, 'heartbeat')
       sinks: runtimeSinks,
       onSinkError: reportCompanionRuntimeSinkError,
       onPollResult: reportCompanionRuntimePollResult,
-      reportOpportunityOutcome: async (jobId, requestId, outcome, reason) => { await systemClient.resolveCompanionOpportunity(jobId, {
-        request_id: requestId,
-        outcome,
-        ...(reason ? { reason } : {}),
-      }) },
+      reportOpportunityOutcome: async (jobId, requestId, outcome, reason) => {
+        const result = await systemClient.resolveCompanionOpportunity(jobId, {
+          request_id: requestId,
+          outcome,
+          ...(reason ? { reason } : {}),
+        })
+        if (result.ok && outcome === 'delivered') proactiveControls.feedbackDeliveryRevision.value += 1
+      },
     })
     installCompanionRuntimeController(runtimeController)
   }
@@ -196,13 +201,23 @@ advice: (message: string) => { chatStore.appendLocalAdvice(message, 'heartbeat')
   }
 
   const syncCompanionIdleProfile = async () => {
+    const sequence = ++idleProfileSequence
+    const workspaceId = workspaceStore.activeWorkspaceId
+    const companion = companionStore.activeCompanion
     const baseProfile = buildIdleProfileFromCompanion()
     if (!baseProfile) {
       return
     }
+    const isCurrent = () => sequence === idleProfileSequence && workspaceId === workspaceStore.activeWorkspaceId
+      && companion === companionStore.activeCompanion
 
     try {
       const runtime = await systemClient.companionRuntime(4)
+      if (!isCurrent()) return
+      if (runtime.active_workspace_id !== workspaceId || runtime.active_companion?.id !== companion?.id) {
+        await petControlClient.updateCompanionIdleProfile(baseProfile)
+        return
+      }
       const summary = runtime.relationship?.summary
       await petControlClient.updateCompanionIdleProfile({
         ...baseProfile,
@@ -218,6 +233,7 @@ advice: (message: string) => { chatStore.appendLocalAdvice(message, 'heartbeat')
         recentGratitudeCount: summary?.recent_gratitude_count,
       })
     } catch (error) {
+      if (!isCurrent()) return
       logger.warn('Failed to sync relationship runtime idle profile, using companion fallback:', error)
       try {
         await petControlClient.updateCompanionIdleProfile(baseProfile)
@@ -227,40 +243,42 @@ advice: (message: string) => { chatStore.appendLocalAdvice(message, 'heartbeat')
     }
   }
 
-  const applyActiveCompanionRuntime = async () => {
+  const applyActiveCompanionRuntime = () => {
+    const workspaceId = workspaceStore.activeWorkspaceId
     const companion = companionStore.activeCompanion
-    if (!companion) {
-      chatStore.setCompanionPersonaPrompt(null)
-      return
-    }
-
-    chatStore.setCompanionPersonaPrompt(companion.persona_prompt || null)
-
-    if (companion.model_id) {
-      const modelType = companion.model_type === 'live2d' || companion.model_type === 'vrm' ? companion.model_type : undefined
-      try {
-        await petControlClient.setModelSelection(companion.model_id, modelType)
-      } catch (error) {
-        logger.warn('Failed to sync companion model selection:', error)
+    const sequence = ++companionProjectionSequence
+    const isCurrent = () => sequence === companionProjectionSequence && workspaceId === workspaceStore.activeWorkspaceId
+      && companion === companionStore.activeCompanion
+    chatStore.setCompanionPersonaPrompt(companion?.persona_prompt || null)
+    const projection = companionProjectionTail.then(async () => {
+      if (!companion || !isCurrent()) return
+      if (companion.model_id) {
+        const modelType = companion.model_type === 'live2d' || companion.model_type === 'vrm' ? companion.model_type : undefined
+        try {
+          await petControlClient.setModelSelection(companion.model_id, modelType)
+        } catch (error) {
+          logger.warn('Failed to sync companion model selection:', error)
+        }
       }
-    }
-
-    await syncCompanionIdleProfile()
-
-    if (companion.voice_profile && typeof companion.voice_profile === 'object') {
-      await syncCompanionVoiceSettings(settingsClient, companion.voice_profile)
-    }
+      if (!isCurrent()) return
+      await syncCompanionIdleProfile()
+    })
+    companionProjectionTail = projection.catch(() => undefined)
+    return projection
   }
 
-  const handleCompanionChange = async (companionId: string) => {
-    try {
-      await workspaceClient.update(workspaceStore.activeWorkspaceId, { companion_profile_id: companionId })
-      await workspaceStore.syncFromBackend()
-    } catch (error) {
+  let companionBindingTail: Promise<void> = Promise.resolve()
+  const handleCompanionChange = (companionId: string) => {
+    const workspaceId = workspaceStore.activeWorkspaceId
+    // The orchestrator applies the active workspace's acknowledged binding.
+    // Failed writes or writes to a workspace left in the meantime do not switch the pet locally.
+    companionBindingTail = companionBindingTail.then(async () => {
+      await workspaceStore.updateWorkspaceRemote(workspaceId, { companion_profile_id: companionId })
+    }).catch(error => {
       logger.error('Failed to update workspace companion binding', error)
-    }
-    companionStore.setActiveCompanion(companionId)
-    await applyActiveCompanionRuntime()
+      if (workspaceStore.activeWorkspaceId === workspaceId) ElMessage.error(t('dialogs.workspace.saveFailed'))
+    })
+    return companionBindingTail
   }
 
   return {
@@ -269,7 +287,6 @@ advice: (message: string) => { chatStore.appendLocalAdvice(message, 'heartbeat')
     handleCompanionChange,
     syncCompanionIdleProfile,
     runtimeState: controller.state,
-    runtimeSnapshot: controller.lastSnapshot,
     presentationState: controller.presentationState,
     startCompanionRuntime,
     stopCompanionRuntime,

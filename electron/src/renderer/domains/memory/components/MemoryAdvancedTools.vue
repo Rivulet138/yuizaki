@@ -2,18 +2,24 @@
   <div class="advanced-tools">
     <section>
       <div class="section-head"><div><h3>{{ t('memoryView.searchStatusTitle') }}</h3></div><el-tag :type="indexStatusTone">{{ indexStatusLabel }}</el-tag></div>
-      <dl><div><dt>{{ t('memoryView.saved') }}</dt><dd>{{ docCount }}</dd></div><div><dt>{{ t('memoryView.indexCount') }}</dt><dd>{{ indexStatus?.count ?? '-' }}</dd></div><div><dt>{{ t('memoryView.searchStatusTitle') }}</dt><dd>{{ indexAvailabilityLabel }}</dd></div></dl>
+      <dl><div><dt>{{ t('memoryView.saved') }}</dt><dd>{{ docCount }}</dd></div><div><dt>{{ t('memoryView.searchStatusTitle') }}</dt><dd>{{ indexAvailabilityLabel }}</dd></div></dl>
       <p v-if="indexStatus?.message" class="status-text" role="status">{{ indexStatus.message }}</p>
       <div v-if="rebuildActive && !rebuildMonitorError" class="rebuild-progress" role="status">
         <el-progress :percentage="rebuildProgress" :stroke-width="8" />
         <span>{{ rebuildProgressText }}</span>
       </div>
-      <p v-else-if="rebuildJob?.last_error" class="status-text rebuild-error" role="alert">{{ rebuildJob.last_error }}</p>
-      <p v-if="rebuildMonitorError" class="status-text rebuild-error" role="alert">{{ rebuildMonitorError }}</p>
-      <p v-if="rebuildJob && !rebuildActive" role="status">{{ t('memoryView.latestRebuild') }}: {{ rebuildJob.state }}</p>
+      <div v-else-if="rebuildJob?.last_error" class="status-text rebuild-error" role="alert">
+        <p>{{ t('memoryView.rebuildFailed') }}</p>
+        <details><summary>{{ t('memoryView.technicalDetails') }}</summary><pre>{{ rebuildJob.last_error }}</pre></details>
+      </div>
+      <div v-if="rebuildMonitorError" class="status-text rebuild-error" role="alert">
+        <p>{{ t('memoryView.rebuildMonitorFailed') }}</p>
+        <details><summary>{{ t('memoryView.technicalDetails') }}</summary><pre>{{ rebuildMonitorError }}</pre></details>
+      </div>
+      <p v-if="rebuildJob && !rebuildActive" role="status">{{ t('memoryView.latestRebuild') }}: {{ t('settings.memory.rebuildState.' + rebuildJob.state) }}</p>
       <div class="button-row">
         <el-button plain :loading="indexStatusRefreshing" @click="emit('refresh-index-status')">{{ t('memoryView.recheckIndex') }}</el-button>
-        <el-button plain :loading="rebuildIndexLoading" :disabled="rebuildActive" @click="emit('rebuild-index')">{{ rebuildJob?.recoverable ? t('memoryView.rebuildIndexRecoverable') : t('memoryView.rebuildIndex') }}</el-button>
+        <el-button plain :loading="rebuildIndexLoading" :disabled="rebuildActive || indexStatus?.backend === 'inmemory'" @click="emit('rebuild-index')">{{ rebuildJob?.recoverable ? t('memoryView.rebuildIndexRecoverable') : t('memoryView.rebuildIndex') }}</el-button>
         <el-button v-if="rebuildActive" plain type="warning" @click="emit('cancel-rebuild-index')">{{ t('memoryView.cancelRebuild') }}</el-button>
       </div>
     </section>

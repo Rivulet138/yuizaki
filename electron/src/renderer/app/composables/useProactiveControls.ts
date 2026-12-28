@@ -70,6 +70,8 @@ export const createProactiveControls = (
   const pendingFeedback = ref(new Set<string>())
   const acknowledgedFeedback = ref(new Map<string, ProactiveFeedbackKind>())
   const feedbackSummary = ref<ProactiveFeedbackSummary | null>(null)
+  const feedbackSummaryRevision = ref(0)
+  const feedbackDeliveryRevision = ref(0)
   const hiddenFrameIds = ref(new Set<string>())
   const feedbackIds = new Map<string, string>()
   let contextGeneration = 0
@@ -110,8 +112,9 @@ export const createProactiveControls = (
   const isCurrent = (target: RequestContext): boolean =>
     target.generation === contextGeneration && target.workspaceId === getWorkspaceId()
 
-  const refreshSummary = async (target: RequestContext) => {
-    if (!api.feedbackSummary) return
+  const loadFeedbackSummary = async (expectedWorkspaceId = getWorkspaceId()) => {
+    if (!api.feedbackSummary || expectedWorkspaceId !== getWorkspaceId()) return
+    const target = context()
     const sequence = ++summarySequence
     try {
       const candidate = await api.feedbackSummary(target.workspaceId)
@@ -149,13 +152,11 @@ export const createProactiveControls = (
       loaded.value = true
       policyClosed.value = false
       migrateLegacyPreset()
-      void refreshSummary(target)
       return true
     } catch (loadError) {
       if (!current()) return false
       settings.value = createFailClosedProactiveSettings()
       frames.value = []
-      feedbackSummary.value = null
       loaded.value = false
       policyClosed.value = true
       error.value = loadError instanceof Error ? loadError.message : 'proactive_load_failed'
@@ -215,6 +216,7 @@ export const createProactiveControls = (
       if (!isCurrent(target)) return false
       if (!result.ok) throw new Error('activity_frame_delete_rejected')
       frames.value = frames.value.filter((frame) => frame.frameId !== frameId)
+      feedbackSummaryRevision.value += 1
       return true
     } catch (deleteError) {
       if (!isCurrent(target)) return false
@@ -238,7 +240,9 @@ export const createProactiveControls = (
       if (!isCurrent(target)) return false
       if (result.workspaceId !== target.workspaceId) throw new Error('proactive_workspace_mismatch')
       hiddenFrameIds.value = new Set()
-      return await load()
+      const reloaded = await load()
+      if (isCurrent(target)) feedbackSummaryRevision.value += 1
+      return reloaded
     } catch (rebuildError) {
       if (!isCurrent(target)) return false
       error.value = rebuildError instanceof Error ? rebuildError.message : 'activity_frame_rebuild_failed'
@@ -251,8 +255,10 @@ export const createProactiveControls = (
   const submitFeedback = async (
     opportunity: ProactiveOpportunityIdentity,
     feedback: ProactiveFeedbackKind,
+    expectedWorkspaceId: string,
   ): Promise<boolean> => {
     const target = context()
+    if (expectedWorkspaceId !== target.workspaceId || opportunity.expiresAt * 1_000 <= Date.now()) return false
     const identity = feedbackIdentity(opportunity, feedback)
     const changesSettings = feedback === 'never_source'
     if (pendingFeedback.value.has(identity) || (changesSettings && pendingSettingsWrites.has(target.workspaceId))) return false
@@ -269,7 +275,7 @@ export const createProactiveControls = (
     pendingFeedback.value = new Set(pendingFeedback.value).add(identity)
     error.value = null
     try {
-      const result = await api.feedback({ ...opportunity, feedback, feedbackId }, target.workspaceId)
+      const result = await api.feedback({ ...opportunity, feedback, feedbackId, latestDelivered: true }, target.workspaceId)
       if (!isCurrent(target)) return false
       if (!result.ok) throw new Error('proactive_feedback_rejected')
       acknowledgedFeedback.value = new Map(acknowledgedFeedback.value).set(
@@ -286,9 +292,8 @@ export const createProactiveControls = (
         loaded.value = false
         policyClosed.value = true
         readbackSettings = true
-      } else {
-        void refreshSummary(target)
       }
+      feedbackSummaryRevision.value += 1
       feedbackIds.delete(identity)
       return true
     } catch (feedbackError) {
@@ -335,8 +340,11 @@ export const createProactiveControls = (
     rebuilding,
     error,
     acknowledgedFeedback,
+    feedbackDeliveryRevision,
     feedbackSummary,
+    feedbackSummaryRevision,
     load,
+    loadFeedbackSummary,
     updateSettings,
     deleteFrame,
     rebuildFrames,

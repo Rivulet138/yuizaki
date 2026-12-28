@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as httpClient from '../api/clients/http-client'
 import { AudioPlayer, getAudioPlayer, getAudioPlayerEventBridge, type PcmPlaybackDetail } from './player'
+import { playbackMuted, togglePlaybackMute } from './playback-mute'
 
 const audioElements: MockAudio[] = []
 
@@ -12,6 +13,7 @@ class MockAudio extends EventTarget {
   src = ''
   currentTime = 0
   duration = 0
+  muted = false
   play = vi.fn(async () => undefined)
   pause = vi.fn()
   load = vi.fn()
@@ -27,8 +29,26 @@ class MockCustomEvent<T> extends Event {
 
 describe('AudioPlayer PCM streaming', () => {
   afterEach(() => {
+    if (playbackMuted.value) togglePlaybackMute()
     vi.unstubAllGlobals()
     vi.restoreAllMocks()
+  })
+
+  it('mutes both newly created and already playing TTS output without stopping playback', async () => {
+    audioElements.length = 0
+    vi.stubGlobal('Audio', MockAudio)
+    vi.stubGlobal('window', new EventTarget())
+    vi.stubGlobal('CustomEvent', MockCustomEvent)
+    togglePlaybackMute()
+    await getAudioPlayer().play('blob:voice', { version: 1, petLinkEnabled: false })
+
+    const audio = audioElements[0]!
+    expect(audio.muted).toBe(true)
+    expect(audio.play).toHaveBeenCalledOnce()
+    togglePlaybackMute()
+    expect(audio.muted).toBe(false)
+    expect(audio.pause).not.toHaveBeenCalled()
+    getAudioPlayer().stop()
   })
 
   it('plays every PCM chunk when several chunks share one Genie sequence', async () => {

@@ -29,9 +29,8 @@ vi.mock('@/utils/petControl', () => ({ petControl: {
   getCatalog: () => mocks.catalog(),
 } }))
 vi.mock('@/i18n', () => ({ t: (key: string) => key, useI18n: () => ({ t: (key: string) => key }) }))
-vi.mock('@/stores/chatStore', () => ({ useChatStore: () => ({ state: {} }) }))
+vi.mock('@/stores/chatStore', () => ({ useChatStore: () => ({ state: {}, chatOptions: { tts_enabled: false } }) }))
 vi.mock('@/net/socketClient', () => ({ getSocketClient: () => ({ connected: { value: false } }) }))
-vi.mock('./AppSidebar.vue', () => ({ default: { render: () => null } }))
 vi.mock('element-plus', () => ({ ElIcon: {} }))
 vi.mock('element-plus/es/components/icon/style/css', () => ({}))
 vi.mock('@/api/clients/http-client', () => ({ resolveBackendUrl: (url: string) => mocks.resolveUrl(url) }))
@@ -530,27 +529,17 @@ describe('browser model replacement lifecycle', () => {
     expect(model.stopLipSync).toHaveBeenCalledTimes(1)
   })
 
-  it('ignores shell shortcuts and hidden zero sizes, then measures width again on activation', async () => {
+  it('keeps the split layout width across hidden zero sizes and remeasures on activation', async () => {
     await mount(BrowserStageView)
     const state = Reflect.get(stageInstance, 'setupState') as Record<string, unknown>
     const main = state.mainEl as Element
-    state.immersive = true
-    state.chatOpen = false
     await setVisible(false)
     main.clientWidth = 0
     resizeCallback([{ contentRect: { width: 0 } }] as ResizeObserverEntry[], {} as ResizeObserver)
-    window.dispatchEvent(new CustomEvent('yuizaki:input-action', { detail: { action: 'openPanel' } }))
-    window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
-    expect(state.immersive).toBe(true)
-    expect(state.chatOpen).toBe(false)
     expect(state.mainWidth).toBe(1000)
     main.clientWidth = 800
     await setVisible(true)
     expect(state.mainWidth).toBe(800)
-    window.dispatchEvent(new CustomEvent('yuizaki:input-action', { detail: { action: 'openPanel' } }))
-    expect(state.chatOpen).toBe(true)
-    window.dispatchEvent(Object.assign(new Event('keydown'), { key: 'Escape' }))
-    expect(state.chatOpen).toBe(false)
   })
 
   it('refreshes immediately on reactivation and discards the previous activation catalog', async () => {

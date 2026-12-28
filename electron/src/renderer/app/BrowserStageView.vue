@@ -1,55 +1,14 @@
 <template>
   <div class="browser-stage" :style="stageStyle">
-    <AppSidebar
-      class="stage-sidebar"
-      :active-workspace-id="activeWorkspace.id"
-      :menus="menus"
-      @open-workspace-settings="$emit('open-workspace-settings')"
-    />
     <div class="stage-content">
       <main
         ref="mainEl"
         class="stage-main"
-        :class="{ 'is-immersive': immersive }"
         :style="layoutStyle"
       >
-        <aside
-          id="stage-chat"
-          v-show="chatOpen"
-          class="stage-window stage-chat-window"
-          :aria-label="immersive ? t('chat.stage.history') : t('chat.title')"
-        >
+        <aside class="stage-window stage-chat-window" :aria-label="t('chat.title')">
           <header class="stage-window-header">
-            <strong>{{
-              immersive ? t("chat.stage.history") : t("chat.title")
-            }}</strong>
-            <div class="stage-header-actions">
-              <button
-                ref="modeButton"
-                class="stage-text-button"
-                type="button"
-                @click="setImmersive(!immersive)"
-              >
-                <el-icon
-                  ><component
-                    :is="immersive ? ChatDotRound : Headset" /></el-icon
-                >{{
-                  immersive
-                    ? t("chat.stage.textMode")
-                    : t("chat.stage.voiceMode")
-                }}
-              </button>
-              <button
-                v-if="immersive"
-                class="stage-icon-button"
-                type="button"
-                :title="t('chat.stage.close')"
-                :aria-label="t('chat.stage.close')"
-                @click="chatOpen = false"
-              >
-                <el-icon><Close /></el-icon>
-              </button>
-            </div>
+            <strong>{{ t("chat.title") }}</strong>
           </header>
           <slot name="status" />
           <div class="stage-window-body chat-mode">
@@ -62,7 +21,6 @@
           </div>
         </aside>
         <div
-          v-if="!immersive"
           class="stage-splitter"
           role="separator"
           tabindex="0"
@@ -88,11 +46,21 @@
             ref="petStageRef"
             @zoom-change="modelZoom = $event"
           />
-          <div class="stage-scene-actions">
-            <details class="stage-model-menu">
+          <div class="stage-scene-actions" role="group" :aria-label="t('chat.stage.controls')">
+            <button
+              class="stage-icon-button"
+              type="button"
+              :aria-label="t('chat.stage.mute')"
+              :aria-pressed="muted"
+              :title="t(muted ? 'chat.stage.unmute' : 'chat.stage.mute')"
+              @click="togglePlaybackMute"
+            >
+              <el-icon aria-hidden="true"><MuteNotification v-if="muted" /><Headset v-else /></el-icon>
+            </button>
+            <details class="stage-model-menu" @keydown.esc="closeModelMenu" @focusout="closeModelMenuOnBlur">
               <summary
-                :title="t('chat.stage.modelZoom')"
-                :aria-label="t('chat.stage.modelZoom')"
+                :title="t('chat.stage.modelOptions')"
+                :aria-label="t('chat.stage.modelOptions')"
               >
                 <el-icon><MoreFilled /></el-icon>
               </summary>
@@ -101,97 +69,48 @@
                 role="group"
                 :aria-label="t('chat.stage.modelZoom')"
               >
-                <button
-                  class="stage-icon-button"
-                  type="button"
-                  :title="t('chat.stage.zoomOut')"
-                  :aria-label="t('chat.stage.zoomOut')"
-                  :disabled="modelZoom <= MODEL_ZOOM_MIN"
-                  @click="petStageRef?.adjustZoom(-0.1)"
-                >
-                  <el-icon><ZoomOut /></el-icon>
-                </button>
-                <button
-                  class="stage-icon-button"
-                  type="button"
-                  :title="t('chat.stage.zoomReset')"
-                  :aria-label="t('chat.stage.zoomReset')"
-                  @click="petStageRef?.resetZoom()"
-                >
-                  <el-icon><Refresh /></el-icon>
-                </button>
-                <button
-                  class="stage-icon-button"
-                  type="button"
-                  :title="t('chat.stage.zoomIn')"
-                  :aria-label="t('chat.stage.zoomIn')"
-                  :disabled="modelZoom >= MODEL_ZOOM_MAX"
-                  @click="petStageRef?.adjustZoom(0.1)"
-                >
-                  <el-icon><ZoomIn /></el-icon>
-                </button>
+                <span class="stage-model-menu-label">{{ t("chat.stage.modelZoom") }}</span>
+                <div class="stage-model-zoom-row">
+                  <button
+                    class="stage-icon-button"
+                    type="button"
+                    :title="t('chat.stage.zoomOut')"
+                    :aria-label="t('chat.stage.zoomOut')"
+                    :disabled="modelZoom <= MODEL_ZOOM_MIN"
+                    @click="petStageRef?.adjustZoom(-0.1)"
+                  >
+                    <el-icon><ZoomOut /></el-icon>
+                  </button>
+                  <output class="stage-model-zoom-value">{{ Math.round(modelZoom * 100) }}%</output>
+                  <button
+                    class="stage-icon-button"
+                    type="button"
+                    :title="t('chat.stage.zoomIn')"
+                    :aria-label="t('chat.stage.zoomIn')"
+                    :disabled="modelZoom >= MODEL_ZOOM_MAX"
+                    @click="petStageRef?.adjustZoom(0.1)"
+                  >
+                    <el-icon><ZoomIn /></el-icon>
+                  </button>
+                  <button
+                    class="stage-icon-button"
+                    type="button"
+                    :title="t('chat.stage.zoomReset')"
+                    :aria-label="t('chat.stage.zoomReset')"
+                    @click="petStageRef?.resetZoom()"
+                  >
+                    <el-icon><Refresh /></el-icon>
+                  </button>
+                </div>
               </div>
             </details>
-            <button
-              v-if="immersive"
-              ref="textModeButton"
-              class="stage-text-button"
-              type="button"
-              @click="setImmersive(false)"
-            >
-              <el-icon><ChatDotRound /></el-icon>{{ t("chat.stage.textMode") }}
-            </button>
           </div>
-          <div v-if="!immersive" class="stage-presence" role="status">
+          <div class="stage-presence" role="status">
             <span
               class="stage-presence-dot"
               :class="{ active: busy || chatStore.state.isRecording }"
             ></span
             ><span>{{ statusLabel }}</span>
-          </div>
-          <div v-else class="stage-voice-dock">
-            <p v-if="subtitleText" class="stage-subtitles" aria-live="polite">
-              {{ subtitleText }}
-            </p>
-            <div class="stage-voice-controls">
-              <span class="stage-voice-status" role="status">{{
-                statusLabel
-              }}</span>
-              <button
-                class="stage-text-button stage-mic-button"
-                :class="{ active: chatStore.state.isRecording }"
-                type="button"
-                :aria-pressed="chatStore.state.isRecording"
-                :disabled="!realtimeConnected && !chatStore.state.isRecording"
-                @click="toggleVoice"
-              >
-                <el-icon><Microphone /></el-icon
-                >{{
-                  chatStore.state.isRecording
-                    ? t("chatPanel.voice.stopRecording")
-                    : t("chatPanel.voice.voiceInput")
-                }}
-              </button>
-              <button
-                class="stage-icon-button"
-                type="button"
-                :disabled="!busy"
-                :title="t('chatPanel.voice.stopResponse')"
-                :aria-label="t('chatPanel.voice.stopResponse')"
-                @click="chatStore.interrupt()"
-              >
-                <el-icon><Mute /></el-icon>
-              </button>
-              <button
-                class="stage-text-button"
-                type="button"
-                :aria-expanded="chatOpen"
-                aria-controls="stage-chat"
-                @click="chatOpen = !chatOpen"
-              >
-                <el-icon><ChatDotRound /></el-icon>{{ t("chat.stage.history") }}
-              </button>
-            </div>
           </div>
         </section>
       </main>
@@ -204,37 +123,25 @@ import { ElIcon } from "element-plus";
 import "element-plus/es/components/icon/style/css";
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from "vue";
 import {
-  ChatDotRound,
-  Close,
   Headset,
-  Microphone,
   MoreFilled,
-  Mute,
+  MuteNotification,
   Refresh,
   ZoomIn,
   ZoomOut,
 } from "@element-plus/icons-vue";
-import type { NavigationModule } from "@/navigation/types";
-import type { WorkspaceRecord } from "@/../shared/workspace";
 import { useI18n } from "@/i18n";
 import { useChatStore } from "@/stores/chatStore";
 import { getSocketClient } from "@/net/socketClient";
-import AppSidebar from "./AppSidebar.vue";
+import { playbackMuted as muted, togglePlaybackMute } from "@/audio/playback-mute";
 import BrowserPetStage from "./BrowserPetStage.vue";
 
 const props = defineProps<{
   currentWallpaper: string;
-  menus: NavigationModule[];
-  activeWorkspace: WorkspaceRecord;
 }>();
-defineEmits<{ "open-workspace-settings": [] }>();
 const { t } = useI18n();
 const chatStore = useChatStore();
 const realtimeConnected = getSocketClient().connected;
-const modeButton = ref<HTMLButtonElement | null>(null);
-const textModeButton = ref<HTMLButtonElement | null>(null);
-const chatOpen = ref(true);
-const immersive = ref(false);
 const mainEl = ref<HTMLElement | null>(null);
 const mainWidth = ref(1000);
 const preferredAvatarWidth = ref<number | null>(null);
@@ -282,18 +189,18 @@ const statusLabel = computed(() => {
   if (chatStore.state.isGenerating) return t("chat.status.thinking");
   return t("chat.stage.idle");
 });
-const subtitleText = computed(() => {
-  const state = chatStore.state;
-  return (
-    state.asrPartialText ||
-    state.ttsPlaybackText ||
-    state.currentText ||
-    [...state.messages]
-      .reverse()
-      .find((message) => message.role === "assistant")?.content ||
-    ""
-  );
-});
+const closeModelMenu = (event: KeyboardEvent): void => {
+  const menu = event.currentTarget as HTMLDetailsElement;
+  if (!menu.open) return;
+  event.preventDefault();
+  event.stopPropagation();
+  menu.open = false;
+  menu.querySelector("summary")?.focus();
+};
+const closeModelMenuOnBlur = (event: FocusEvent): void => {
+  const menu = event.currentTarget as HTMLDetailsElement;
+  if (event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget)) menu.open = false;
+};
 let resizeObserver: ResizeObserver | null = null;
 let dragging = false;
 let active = false;
@@ -330,36 +237,6 @@ const finishResize = (): void => {
   dragging = false;
   setAvatarWidth(avatarWidth.value);
 };
-const setImmersive = (value: boolean): void => {
-  immersive.value = value;
-  chatOpen.value = !value;
-  void nextTick(() =>
-    (value ? textModeButton.value : modeButton.value)?.focus(),
-  );
-};
-const toggleVoice = (): void => {
-  window.dispatchEvent(
-    new CustomEvent("yuizaki:input-action", {
-      detail: {
-        action: chatStore.state.isRecording ? "stopVoice" : "startVoice",
-      },
-    }),
-  );
-};
-const handleInputAction = (event: Event): void => {
-  if (!active) return;
-  if (
-    (event as CustomEvent<{ action?: string }>).detail?.action === "openPanel"
-  )
-    chatOpen.value = true;
-};
-const handleEscape = (event: KeyboardEvent): void => {
-  if (!active) return;
-  if (!event.defaultPrevented && event.key === "Escape" && immersive.value) {
-    if (chatOpen.value) chatOpen.value = false;
-    else setImmersive(false);
-  }
-};
 onMounted(() => {
   try {
     const stored = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
@@ -377,8 +254,6 @@ onMounted(() => {
 const activateStage = (): void => {
   if (active) return;
   active = true;
-  window.addEventListener("yuizaki:input-action", handleInputAction);
-  window.addEventListener("keydown", handleEscape);
   void nextTick(() => {
     if (!active || !mainEl.value) return;
     const width = mainEl.value.clientWidth;
@@ -390,8 +265,6 @@ const deactivateStage = (): void => {
   active = false;
   dragging = false;
   resizeObserver?.disconnect();
-  window.removeEventListener("yuizaki:input-action", handleInputAction);
-  window.removeEventListener("keydown", handleEscape);
 };
 onActivated(activateStage);
 onDeactivated(deactivateStage);
@@ -402,9 +275,7 @@ onBeforeUnmount(deactivateStage);
 .stage-display,
 .stage-window,
 .stage-window-header,
-.stage-text-button,
-.stage-icon-button,
-.stage-voice-dock {
+.stage-icon-button {
   box-sizing: border-box;
 }
 .browser-stage {
@@ -428,16 +299,6 @@ onBeforeUnmount(deactivateStage);
   z-index: 0;
   content: "";
   background: #edf2f7 var(--stage-wallpaper) center / cover no-repeat;
-}
-:global(.yuizaki-bg.browser-mode .stage-sidebar.sidebar) {
-  position: relative;
-  flex: 0 0 202px;
-  height: 100%;
-  z-index: 5;
-  background: var(--stage-chrome-surface);
-  background-image: none;
-  border-color: var(--stage-border);
-  backdrop-filter: blur(4px);
 }
 .stage-content {
   position: relative;
@@ -473,17 +334,16 @@ onBeforeUnmount(deactivateStage);
 .stage-scene-actions {
   position: absolute;
   top: 12px;
-  left: 12px;
   right: 12px;
   z-index: 4;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  pointer-events: none;
-}
-.stage-scene-actions > * {
-  pointer-events: auto;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--stage-border);
+  border-radius: 12px;
+  background: var(--stage-chrome-surface);
+  backdrop-filter: blur(10px);
 }
 .stage-model-menu {
   position: relative;
@@ -495,9 +355,7 @@ onBeforeUnmount(deactivateStage);
   place-items: center;
   list-style: none;
   cursor: pointer;
-  border: 1px solid var(--stage-border);
   border-radius: 8px;
-  background: var(--stage-chrome-surface);
   color: var(--yui-text);
 }
 .stage-model-menu summary::-webkit-details-marker {
@@ -506,48 +364,57 @@ onBeforeUnmount(deactivateStage);
 .stage-display-zoom-controls {
   position: absolute;
   top: 40px;
-  left: 0;
-  display: flex;
-  gap: 4px;
-  padding: 6px;
+  right: -3px;
+  display: grid;
+  gap: 8px;
+  padding: 10px;
   border: 1px solid var(--stage-border);
   border-radius: 10px;
   background: var(--stage-window-surface);
   box-shadow: var(--yui-shadow-card);
 }
-.stage-icon-button,
-.stage-text-button {
+.stage-model-menu-label {
+  color: var(--yui-muted);
+  font-size: 12px;
+}
+.stage-model-zoom-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.stage-model-zoom-value {
+  min-width: 3.5em;
+  text-align: center;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.stage-icon-button {
   display: inline-flex;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
-  gap: 6px;
   min-height: 32px;
-  padding: 5px 10px;
-  border: 1px solid var(--stage-border);
+  width: 32px;
+  padding: 0;
+  border: 0;
   border-radius: 8px;
   color: var(--yui-text);
-  background: var(--stage-chrome-surface);
+  background: transparent;
   font: inherit;
   font-size: 12px;
   cursor: pointer;
 }
-.stage-icon-button {
-  width: 32px;
-  padding: 0;
-}
 .stage-icon-button:hover:not(:disabled),
-.stage-text-button:hover {
+.stage-icon-button[aria-pressed="true"],
+.stage-model-menu summary:hover,
+.stage-model-menu[open] > summary {
   background: var(--yui-surface-raised);
-  border-color: var(--yui-border-strong);
 }
-.stage-text-button:disabled,
 .stage-icon-button:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
 .stage-icon-button:focus-visible,
-.stage-text-button:focus-visible,
 summary:focus-visible,
 .stage-splitter:focus-visible {
   outline: 2px solid var(--yui-accent, #477aab);
@@ -625,10 +492,6 @@ summary:focus-visible,
   font-size: 14px;
   font-weight: 600;
 }
-.stage-header-actions {
-  display: flex;
-  gap: 8px;
-}
 .stage-window-body {
   position: relative;
   flex: 1;
@@ -648,68 +511,6 @@ summary:focus-visible,
 }
 .stage-window-body :deep(.session-rail-pane) {
   background: var(--yui-surface);
-}
-.stage-main.is-immersive {
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-areas: "model";
-}
-.is-immersive .stage-display {
-  grid-area: 1 / 1;
-}
-.is-immersive .stage-window {
-  grid-area: model;
-  position: absolute;
-  top: 12px;
-  left: 12px;
-  bottom: 12px;
-  width: min(460px, calc(100% - 24px));
-  box-shadow: var(--yui-shadow-card);
-}
-.stage-voice-dock {
-  position: absolute;
-  z-index: 3;
-  bottom: 20px;
-  left: 50%;
-  width: min(720px, calc(100% - 40px));
-  padding: 16px;
-  transform: translateX(-50%);
-  border: 1px solid var(--stage-border);
-  border-radius: 16px;
-  background: var(--stage-chrome-surface);
-  backdrop-filter: blur(12px);
-}
-.stage-subtitles {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-  margin: 0 0 14px;
-  color: var(--yui-text);
-  font-size: 16px;
-  line-height: 1.6;
-  text-align: center;
-  overflow-wrap: anywhere;
-}
-.stage-voice-controls {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.stage-voice-status {
-  margin-right: 8px;
-  color: var(--yui-text);
-  font-size: 12px;
-}
-.stage-mic-button.active {
-  border-color: var(--yui-accent);
-  background: var(--yui-surface-raised);
-}
-@media (max-width: 980px) {
-  :global(.yuizaki-bg.browser-mode .stage-sidebar.sidebar) {
-    flex-basis: 76px;
-  }
 }
 @media (max-width: 860px) {
   .stage-main {
@@ -732,31 +533,17 @@ summary:focus-visible,
     bottom: 12px;
     transform: none;
   }
-  .stage-main.is-immersive {
-    grid-template-rows: minmax(0, 1fr);
-  }
   .stage-window-header {
     padding: 8px 12px;
   }
-  .stage-voice-dock {
-    bottom: 12px;
-    width: calc(100% - 24px);
-    padding: 12px;
-  }
-  .stage-voice-status {
-    flex-basis: 100%;
-    text-align: center;
-    margin: 0;
-  }
-}
-@media (max-width: 760px) {
-  :global(.yuizaki-bg.browser-mode .stage-sidebar.sidebar) {
-    flex-basis: 64px;
-  }
 }
 @media (max-width: 860px) and (max-height: 640px) {
-  .stage-main:not(.is-immersive) {
+  .stage-main {
     grid-template-rows: 110px minmax(0, 1fr);
+  }
+  .stage-display-zoom-controls {
+    top: 0;
+    right: calc(200% + 12px);
   }
 }
 </style>

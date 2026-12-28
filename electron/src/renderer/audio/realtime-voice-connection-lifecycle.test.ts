@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { openRealtimeVoiceConnection } from './realtime-voice-connection'
 import { RealtimeVoiceSession } from './realtime-voice'
+import { playbackMuted, togglePlaybackMute } from './playback-mute'
 
 vi.mock('./realtime-voice-connection', () => ({
   openRealtimeVoiceConnection: vi.fn(),
@@ -12,9 +13,9 @@ const openConnection = vi.mocked(openRealtimeVoiceConnection)
 function mockConnection() {
   const channel = { readyState: 'open', close: vi.fn() }
   const peer = { connectionState: 'connected', ontrack: vi.fn(), onconnectionstatechange: vi.fn(), close: vi.fn() }
-  const track = { stop: vi.fn() }
+  const track = { enabled: true, stop: vi.fn() }
   const stream = { getTracks: () => [track] }
-  const audio = { srcObject: stream, pause: vi.fn(), remove: vi.fn() }
+  const audio = { muted: false, srcObject: stream, pause: vi.fn(), remove: vi.fn() }
   openConnection.mockImplementation(async (options, lifecycle) => {
     lifecycle.disposeConnection()
     lifecycle.setStatus('connecting')
@@ -45,8 +46,29 @@ describe('RealtimeVoiceSession connection lifecycle', () => {
   })
 
   afterEach(() => {
+    if (playbackMuted.value) togglePlaybackMute()
     vi.useRealTimers()
     vi.unstubAllGlobals()
+  })
+
+  it('mutes only remote playback across reconnects and releases closed output elements', async () => {
+    const first = mockConnection()
+    const session = new RealtimeVoiceSession()
+    await session.connect(options)
+    togglePlaybackMute()
+    expect(first.audio.muted).toBe(true)
+    expect(first.track.enabled).toBe(true)
+    expect(first.track.stop).not.toHaveBeenCalled()
+    expect(openConnection).toHaveBeenCalledOnce()
+    session.close()
+
+    const second = mockConnection()
+    await session.connect(options)
+    expect(second.audio.muted).toBe(true)
+    togglePlaybackMute()
+    expect(second.audio.muted).toBe(false)
+    expect(first.audio.muted).toBe(true)
+    session.close()
   })
 
   it('shares an in-flight connection and reuses the matching session until it expires', async () => {

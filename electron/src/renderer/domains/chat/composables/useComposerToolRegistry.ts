@@ -1,11 +1,10 @@
 import { computed, type Component, type ComputedRef, type Ref } from 'vue'
-import { FolderOpened, FullScreen, Headset, MagicStick, Microphone, RefreshRight, Search } from '@element-plus/icons-vue'
+import { FolderOpened, Headset, MagicStick, Microphone, RefreshRight, Search } from '@element-plus/icons-vue'
 import type { ChatOptions } from '@/../shared/types'
 
 export type ComposerToolId =
   | 'attach'
   | 'quickPhrases'
-  | 'expandInput'
   | 'voiceInput'
   | 'webSearch'
   | 'translate'
@@ -24,8 +23,6 @@ export interface ComposerToolDefinition {
 export const primaryComposerToolOrder: ComposerToolId[] = [
   'attach',
   'quickPhrases',
-  'expandInput',
-  'voiceInput',
   'webSearch',
   'translate',
   'voiceStatus',
@@ -42,7 +39,6 @@ interface ComposerToolRegistryOptions {
   toolsExpanded: Ref<boolean>
   triggerFilePicker: () => void | Promise<void>
   openQuickPhrases: () => void | Promise<void>
-  openExpandedComposer: () => void | Promise<void>
   toggleMic: () => void | Promise<void>
   toggleWebSearch: () => void | Promise<void>
   translateComposerInput: () => void | Promise<void>
@@ -66,18 +62,12 @@ export const useComposerToolRegistry = (options: ComposerToolRegistryOptions): {
       icon: MagicStick,
       run: options.openQuickPhrases,
     },
-    expandInput: {
-      id: 'expandInput',
-      label: options.t('chat.tool.expandInput'),
-      icon: FullScreen,
-      run: options.openExpandedComposer,
-    },
     voiceInput: {
       id: 'voiceInput',
       label: options.isRecording.value ? options.t('chat.tool.endRecording') : options.t('chat.tool.voiceInput'),
       icon: Microphone,
       active: options.isRecording.value,
-      disabled: !options.isConnected.value,
+      disabled: !options.isConnected.value && !options.isRecording.value,
       run: options.toggleMic,
     },
     webSearch: {

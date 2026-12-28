@@ -33,7 +33,6 @@ import { ElButton, ElInput } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/input/style/css'
 import { t } from '@/i18n'
-import { describeFailure } from '@/shared/errors/describe-error'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useSessionStore, type SessionPersonaOverrides } from '@/stores/sessionStore'
 
@@ -106,7 +105,8 @@ const persist = async (value: SessionPersonaOverrides | null) => {
     if (serialize(drafts[id].value) === sentDraft) drafts[id] = { value: JSON.parse(remote), base: remote }
     else drafts[id].base = remote
   } catch (failure) {
-    if (!disposed) errors[id] = describeFailure(failure, t('promptPanel.persona.sessionSaveFailed'))
+    console.warn('[SessionPersonaOverrides] Could not save session settings:', failure)
+    if (!disposed) errors[id] = t('promptPanel.persona.sessionSaveFailed')
   } finally { pending[id] = false }
 }
 const save = () => draft.value && dirty.value ? persist(draft.value.value) : Promise.resolve()
@@ -116,7 +116,10 @@ const loadSessions = async () => {
   loading.value = true
   loadError.value = ''
   try { await sessionStore.loadSessions() }
-  catch (failure) { if (!disposed && epoch === loadEpoch) loadError.value = describeFailure(failure, t('promptPanel.persona.sessionLoadFailed')) }
+  catch (failure) {
+    console.warn('[SessionPersonaOverrides] Could not load sessions:', failure)
+    if (!disposed && epoch === loadEpoch) loadError.value = t('promptPanel.persona.sessionLoadFailed')
+  }
   finally { if (!disposed && epoch === loadEpoch) loading.value = false }
 }
 watch(workspaceId, () => { void loadSessions() })

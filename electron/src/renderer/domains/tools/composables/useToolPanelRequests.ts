@@ -8,9 +8,6 @@ export function useToolPanelRequests() {
   );
 
   const listLabels = computed<Record<string, string>>(() => ({
-    plugins: t("tools.recovery.list.plugins"),
-    capabilities: t("tools.recovery.list.capabilities"),
-    history: t("tools.recovery.list.history"),
     stream: t("tools.recovery.list.stream"),
     events: t("tools.recovery.list.events"),
     drafts: t("tools.recovery.list.drafts"),
@@ -19,7 +16,6 @@ export function useToolPanelRequests() {
     obs: t("tools.recovery.list.obs"),
     twitch: t("tools.recovery.list.twitch"),
     skills: t("tools.recovery.list.skills"),
-    mcp: "MCP",
   }));
 
   let pageGeneration = 0;

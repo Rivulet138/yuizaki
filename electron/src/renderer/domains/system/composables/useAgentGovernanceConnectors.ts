@@ -12,6 +12,7 @@ import type { useSystemDomain } from './useSystemDomain'
 export function useAgentGovernanceConnectors(
   system: ReturnType<typeof useSystemDomain>,
   isPageActive: () => boolean,
+  shouldPollBridge: () => boolean,
 ) {
   const {
     connectors,
@@ -527,11 +528,11 @@ export function useAgentGovernanceConnectors(
   const syncBridgePolling = () => {
     stopBridgePolling()
     const pending = ['awaiting_scan', 'starting'].includes(qqBridge.value?.state || '')
-    if (!isPageActive() || !pending || bridgePollInFlight) return
+    if (!shouldPollBridge() || !pending || bridgePollInFlight) return
     if (bridgePollAttempts >= 60) { bridgePollingError.value = t('governance.bridgePollLimit'); return }
     bridgePollTimer = setTimeout(async () => {
       bridgePollTimer = null
-      if (!isPageActive()) return
+      if (!shouldPollBridge()) return
       bridgePollInFlight = true
       bridgePollAttempts += 1
       try { await loadQqBridge() } catch { /* request state carries the error */ }

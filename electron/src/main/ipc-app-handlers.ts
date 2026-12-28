@@ -3,16 +3,6 @@ import { assertTrustedIpcSender } from './trusted-renderer-url'
 import type { IpcContext } from './ipc-handlers'
 
 export function registerPythonHandlers(ctx: IpcContext): void {
-  ipcMain.handle('python:start', async (event) => {
-    assertTrustedIpcSender(event)
-    try {
-      await ctx.pythonService.start()
-      return { success: true }
-    } catch (error) {
-      return { success: false, error: String(error) }
-    }
-  })
-
   ipcMain.handle('python:stop', async (event) => {
     assertTrustedIpcSender(event)
     try {

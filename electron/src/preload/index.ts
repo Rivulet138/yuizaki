@@ -34,6 +34,7 @@ import type {
   DesktopActionStatus,
 } from '../shared/desktop-action'
 import type {
+  OnboardingBackendStartRequest,
   OnboardingProbeRequest,
   OnboardingReadinessSnapshot,
   OnboardingRepairRequest,
@@ -54,7 +55,8 @@ const sendLipSyncLevel = (level: number, active: boolean, source: PetLipSyncLeve
 const api = {
   onboarding: Object.freeze({
     snapshot: () => ipcRenderer.invoke('onboarding:snapshot') as Promise<OnboardingReadinessSnapshot>,
-    startBackend: () => ipcRenderer.invoke('onboarding:start-backend') as Promise<OnboardingReadinessSnapshot>,
+    startBackend: (request?: OnboardingBackendStartRequest) =>
+      ipcRenderer.invoke('onboarding:start-backend', request ?? {}) as Promise<OnboardingReadinessSnapshot>,
     cancelBackend: () => ipcRenderer.invoke('onboarding:cancel-backend') as Promise<OnboardingReadinessSnapshot>,
     cancelRun: (request: OnboardingCancelRunRequest) =>
       ipcRenderer.invoke('onboarding:cancel-run', request) as Promise<OnboardingReadinessSnapshot>,
@@ -68,7 +70,6 @@ const api = {
       ipcRenderer.invoke('onboarding:run-repair', request) as Promise<OnboardingReadinessSnapshot>,
   }),
   python: {
-    start: () => ipcRenderer.invoke('python:start'),
     stop: () => ipcRenderer.invoke('python:stop'),
     health: () => ipcRenderer.invoke('python:health'),
   },

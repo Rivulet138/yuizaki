@@ -15,6 +15,10 @@
           <div>
             <strong>{{ permissionAuditTitle(item) }}</strong>
             <span>{{ formatMcpTimestamp(item.timestamp) }} · {{ decisionLabel(item.decision) }} · {{ t('governance.risk', { value: riskLabel(item.risk_level) }) }}</span>
+            <details>
+              <summary>{{ t('governance.auditDetails') }}</summary>
+              <code>{{ item.decision }} · {{ item.risk_level || '—' }}</code>
+            </details>
           </div>
         </article>
       </div>

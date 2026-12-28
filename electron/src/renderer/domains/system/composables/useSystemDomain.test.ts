@@ -4,6 +4,7 @@ import { useSystemDomain } from './useSystemDomain'
 
 vi.mock('@/api/client', () => ({ systemClient: {
   connectorDeliveries: vi.fn(), connectorAccount: vi.fn(), logoutConnectorAccount: vi.fn(), probeConnector: vi.fn(),
+  permissions: vi.fn(), revokePermission: vi.fn(), clearPermissions: vi.fn(),
 } }))
 const deferred = <T>() => {
   let resolve!: (value: T) => void
@@ -12,6 +13,19 @@ const deferred = <T>() => {
   return { promise, resolve, reject }
 }
 beforeEach(() => vi.resetAllMocks())
+
+it('does not restore a revoked permission from a GET started before the mutation acknowledgement', async () => {
+  const old = deferred<any>()
+  const cleared = { remembered: {}, audit: [] }
+  vi.mocked(systemClient.permissions).mockReturnValueOnce(old.promise).mockResolvedValueOnce(cleared as any)
+  vi.mocked(systemClient.revokePermission).mockResolvedValue({ ok: true, ...cleared } as any)
+  const domain = useSystemDomain()
+  const reading = domain.loadPermissions()
+  await domain.revokePermission('example')
+  old.resolve({ remembered: { example: 'allow' }, audit: [] })
+  await reading
+  expect(domain.permissions.value).toEqual(cleared)
+})
 
 describe('connector snapshot isolation', () => {
   it('keeps deliveries and recovery for all four connectors loaded in parallel', async () => {

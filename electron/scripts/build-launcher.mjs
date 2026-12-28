@@ -13,6 +13,7 @@ const requestedTarget = process.argv
 const requestedArch = process.argv
   .find(argument => argument.startsWith('--arch='))
   ?.slice('--arch='.length) || (process.arch === 'arm64' ? 'arm64' : 'amd64')
+const installForUser = process.argv.includes('--install')
 
 const hostTarget = process.platform === 'win32' ? 'windows' : process.platform
 const validTargets = new Set(['current', 'windows', 'linux', 'darwin', 'all'])
@@ -30,11 +31,24 @@ const targets = requestedTarget === 'all'
   ? ['windows', 'linux', 'darwin']
   : [requestedTarget === 'current' ? hostTarget : requestedTarget]
 
+if (installForUser &&
+  (hostTarget !== 'windows' || targets.length !== 1 || targets[0] !== 'windows' ||
+    requestedArch !== (process.arch === 'arm64' ? 'arm64' : 'amd64') ||
+    !path.isAbsolute(process.env.LOCALAPPDATA || ''))) {
+  console.error('[ERROR] --install requires a native Windows build and a valid LOCALAPPDATA directory')
+  process.exit(2)
+}
+
+const outputDir = installForUser
+  ? path.join(process.env.LOCALAPPDATA, 'Programs', 'YuizakiSourceLauncher')
+  : projectRoot
+if (installForUser) fs.mkdirSync(outputDir, { recursive: true })
+
 for (const target of targets) {
   const outputName = target === 'windows'
     ? 'YuizakiLauncher.exe'
     : target === 'darwin' ? 'YuizakiLauncher-macos' : 'YuizakiLauncher'
-  const output = path.join(projectRoot, outputName)
+  const output = path.join(outputDir, outputName)
   const result = spawnSync('go', [
     'build',
     '-trimpath',
@@ -61,4 +75,11 @@ for (const target of targets) {
   if (result.status !== 0) process.exit(result.status ?? 1)
   if (target !== 'windows' && process.platform !== 'win32') fs.chmodSync(output, 0o755)
   console.log(`[OK] Built ${target}/${requestedArch}: ${output}`)
+  if (installForUser) {
+    const shortcut = spawnSync(output, ['install-desktop'], { cwd: projectRoot, stdio: 'inherit' })
+    if (shortcut.error || shortcut.status !== 0) {
+      console.error(`[ERROR] Could not create Yuizaki Source shortcuts${shortcut.error ? ': ' + shortcut.error.message : ''}`)
+      process.exit(shortcut.status || 1)
+    }
+  }
 }

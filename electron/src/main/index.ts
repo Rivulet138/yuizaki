@@ -144,8 +144,7 @@ async function openPanel(tab?: string): Promise<void> {
     const browserUrl = new URL(controlServer.panelUrl)
     browserUrl.searchParams.set('browser_only', '1')
     controlServer.authorizePanelUrl(browserUrl)
-    const normalizedTab = tab === 'companion' ? 'chat' : (tab || 'chat')
-    browserUrl.hash = `/w/default/${normalizedTab}`
+    browserUrl.hash = `/w/default/${tab || 'chat'}`
     await shell.openExternal(browserUrl.toString())
     return
   }
@@ -429,7 +428,7 @@ async function createApp(): Promise<void> {
   petShortcuts = new PetShortcuts(
     live2dWindow,
     togglePetLock,
-    () => { void openPanel('companion') },
+    () => { void openPanel('chat') },
     () => sendVoiceShortcut('shortcut:start-mic'),
     () => sendVoiceShortcut('shortcut:stop-mic'),
     () => petWindow?.send('shortcut:toggle-vision'),

@@ -15,6 +15,11 @@ import { definePanelMessages } from './definePanelMessages'
  */
 export const agentTracePanelMessages = definePanelMessages({
   'zh-CN': {
+    'trace.status.unknown': '状态未知',
+    'trace.status.running': '进行中',
+    'trace.status.timedOut': '超时',
+    'trace.status.skipped': '已跳过',
+    'trace.detail.errorDetails': '查看此步骤的错误详情',
     'trace.title': '任务追踪',
     'trace.action.exportDiagnostic': '导出诊断',
     'trace.action.refresh': '刷新',
@@ -191,6 +196,11 @@ export const agentTracePanelMessages = definePanelMessages({
     'trace.confirm.deleteConfirm': '删除任务',
   },
   'en-US': {
+    'trace.status.unknown': 'Status unknown',
+    'trace.status.running': 'In progress',
+    'trace.status.timedOut': 'Timed out',
+    'trace.status.skipped': 'Skipped',
+    'trace.detail.errorDetails': 'View step error details',
     'trace.title': 'Task traces',
     'trace.action.exportDiagnostic': 'Export diagnostics',
     'trace.action.refresh': 'Refresh',
@@ -367,6 +377,11 @@ export const agentTracePanelMessages = definePanelMessages({
     'trace.confirm.deleteConfirm': 'Delete task',
   },
   'ja-JP': {
+    'trace.status.unknown': '不明',
+    'trace.status.running': '進行中',
+    'trace.status.timedOut': 'タイムアウト',
+    'trace.status.skipped': 'スキップ済み',
+    'trace.detail.errorDetails': 'この手順のエラー詳細を表示',
     'trace.title': 'タスクトレース',
     'trace.action.exportDiagnostic': '診断をエクスポート',
     'trace.action.refresh': '更新',

@@ -23,7 +23,7 @@ Yuizaki 将本地运行配置保存在 `python/.env` 和 `python/config/settings
 | `core` | Backend, SQLite, OCR foundations, Electron, and required runtime packages |
 | `full` | Core plus Sherpa ASR, Genie TTS, embeddings, Qdrant, and model helpers |
 
-The launcher selects the platform lock file under `python/`, installs Electron with `npm ci`, creates `python/.venv`, and validates the installed packages. Electron and node-mcp are installed with `npm ci`; the node-mcp install runs only when MCP is enabled for that launch. Use `YUIZAKI_INSTALL_PROFILE=full` before setup so the local ASR/TTS/embedding dependencies are installed. The model weights themselves remain first-run downloads in Settings > Resources and are not embedded in the installer. Native model compatibility still depends on the operating system, CPU, GPU, and model files.
+`setup` only configures `python/.env`. Normal `start` selects the platform lock under `python/`, creates `python/.venv` if needed, and syncs mismatched dependencies. It uses `npm ci` for Electron and, when enabled, the local Playwright MCP sidecar. Select `full` in `setup` or set `YUIZAKI_INSTALL_PROFILE=full` for the `start` process to install the optional Python runtime packages. Model weights remain separate downloads in **Settings → Resources**. See the [launcher options](QUICKSTART.md) for preflight, no-install, logs, and startup troubleshooting.
 
 Launcher builds require Go 1.27+ (`tools/yuizaki-launcher/go.mod`); the release workflows pin the same version.
 
@@ -301,7 +301,7 @@ Use application cleanup and backup flows while services are running. Review [Thi
 
 ## Packaging / 打包
 
-Electron Builder scripts create local installers:
+Electron Builder scripts create installer artifacts, separate from the root source launcher. Run these from a prepared development checkout; rebuilding `YuizakiLauncher.exe` alone does not rebuild or replace an installer or an already installed app:
 
 ```powershell
 cd electron

@@ -66,6 +66,7 @@ from modules.system.relationship_runtime import (
     build_recent_relationship_history_provider,
     build_relationship_memory_writer,
     build_relationship_summary_provider,
+    collect_relationship_events,
 )
 from modules.system.runtime_composition import build_runtime_handlers
 from modules.system.runtime_config import (
@@ -446,11 +447,14 @@ async def app_lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     _heartbeat_scheduler = HeartbeatScheduler(
         interval_seconds=DEFAULT_HEARTBEAT_INTERVAL_SECONDS,
         trace_provider=lambda: _retrieval_pipeline.last_trace if _retrieval_pipeline else None,
-        companion_provider=lambda: db_repo.get_workspace_companion(_get_active_workspace_id()) if db_repo else None,
+        companion_provider=lambda workspace_id: db_repo.get_workspace_companion(workspace_id) if db_repo else None,
         companion_persist=lambda companion_id, updates: db_repo.update_companion(companion_id, updates) if db_repo else None,
-        relationship_memory_writer=lambda payload: _write_relationship_memory(payload),
-        relationship_history_provider=lambda: _recent_relationship_history(),
-        relationship_summary_provider=lambda: _relationship_evolution_summary(),
+        relationship_memory_writer=_write_relationship_memory,
+        relationship_history_provider=lambda workspace_id, companion_id: collect_relationship_events(
+            memory_store=_get_memory_store(), companion_id=companion_id, workspace_id=workspace_id,
+            allowed_scopes={"global", "workspace"}, limit=5,
+        ),
+        relationship_summary_provider=summarize_relationship_events,
         workspace_id_provider=_get_active_workspace_id,
         job_event_log=sio_server.job_events,
         goal_store=HeartbeatGoalStore(),

@@ -91,9 +91,8 @@ func (r *commandRunner) preflight(ctx context.Context) error {
 	if !runtimeDependenciesReady(r.cfg) {
 		return fmt.Errorf("runtime dependencies are incomplete; rerun without --check to install them")
 	}
-	if _, err := existingPythonRuntime(ctx, r.cfg.pythonDir, pythonInstallProfile(r.cfg)); err != nil {
-		return err
-	}
+	// ensureFirstRun already validates the Python version and Electron binary
+	// during dependency sync. Only probe the backend imports here.
 	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	python := exec.CommandContext(checkCtx, pythonExecutable(r.cfg.pythonDir), "-c", "import uvicorn, fastapi")
@@ -101,13 +100,25 @@ func (r *commandRunner) preflight(ctx context.Context) error {
 	if output, err := python.CombinedOutput(); err != nil {
 		return fmt.Errorf("Python runtime check failed; run setup to repair dependencies: %w: %s", err, strings.TrimSpace(string(output)))
 	}
-	return r.checkElectronRuntime(ctx)
+	return nil
 }
 
 func (r *commandRunner) checkElectronRuntime(ctx context.Context) error {
 	checkCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	electron := exec.CommandContext(checkCtx, nodeExecutable(), "-e", "const fs = require('fs'); const path = require('path'); const binary = require('electron'); if (typeof binary !== 'string' || !fs.existsSync(binary) || fs.readFileSync(path.join(path.dirname(require.resolve('electron')), 'dist', 'version'), 'utf8').trim().replace(/^v/, '') !== require('electron/package.json').version) throw new Error('Electron binary is missing or outdated')")
+	// Importing the Electron package may download the runtime if it is missing.
+	electron := exec.CommandContext(checkCtx, nodeExecutable(), "-e", `
+const fs = require('fs')
+const path = require('path')
+const dir = path.dirname(require.resolve('electron'))
+const dist = path.join(dir, 'dist')
+const target = fs.readFileSync(path.join(dir, 'path.txt'), 'utf8').trim()
+if (!target) throw new Error('Electron binary name is missing')
+const binary = path.join(process.env.ELECTRON_OVERRIDE_DIST_PATH || dist, target)
+const version = fs.readFileSync(path.join(dist, 'version'), 'utf8').trim().replace(/^v/, '')
+if (!fs.statSync(binary).isFile() || version !== require('electron/package.json').version) {
+	throw new Error('Electron binary is missing or outdated')
+}`)
 	electron.Dir = r.cfg.electronDir
 	electron.Env = r.cfg.envList()
 	configureChildProcess(electron)

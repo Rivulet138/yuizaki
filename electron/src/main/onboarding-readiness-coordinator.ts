@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import type { PythonService } from './python'
 import { OnboardingReadinessStore } from './onboarding-readiness-store'
 import {
+  ONBOARDING_DEVICE_PROBE_IDS,
   ONBOARDING_REQUIRED_TEXT_PROBES,
   ONBOARDING_SCHEMA_VERSION,
   isOnboardingProbeId,
   isOnboardingProbeMessageKey,
   isOnboardingRepairActionId,
+  type OnboardingBackendStartRequest,
   type OnboardingProbeId,
   type OnboardingProbeRequest,
   type OnboardingProbeResult,
@@ -19,6 +21,7 @@ import {
 } from '../shared/onboarding-readiness'
 
 type FetchLike = typeof fetch
+type PythonScanPayload = Partial<Record<'schemaVersion' | 'runId' | 'revision' | 'state' | 'startedAt' | 'probes', unknown>>
 
 export interface DesktopRuntimeFacts {
   platform: string
@@ -170,13 +173,34 @@ const normalizePythonProbe = (value: unknown): OnboardingProbeResult | null => {
   }
 }
 
+const selectPythonProbeResults = (
+  probes: unknown[],
+  requestedIds: OnboardingProbeId[],
+  startedAt: unknown,
+): OnboardingProbeResult[] => {
+  const results = new Map<OnboardingProbeId, OnboardingProbeResult>()
+  for (const value of probes) {
+    const probe = normalizePythonProbe(value)
+    if (probe) results.set(probe.id, probe)
+  }
+  const included = new Set(requestedIds)
+  const started = typeof startedAt === 'string' ? Date.parse(startedAt) : NaN
+  // Python expands dependencies and returns its full history. Follow dependencies
+  // only when their result was recorded during the current Python run.
+  for (const id of included) {
+    for (const dependency of results.get(id)?.dependencies ?? []) {
+      const checkedAt = results.get(dependency)?.evidence['checkedAt']
+      if (typeof checkedAt === 'string' && Date.parse(checkedAt) >= started) included.add(dependency)
+    }
+  }
+  return [...results.values()].filter(probe => included.has(probe.id))
+}
+
 export class OnboardingReadinessCoordinator {
   private operationGeneration = 0
-  private scanGeneration = 0
   private activeScan: {
     localRunId: string
     pythonRunId?: string
-    pythonRevision?: number
     controller: AbortController
     promise: Promise<OnboardingReadinessSnapshot>
   } | null = null
@@ -197,41 +221,51 @@ export class OnboardingReadinessCoordinator {
     return this.store.get()
   }
 
-  async startBackend(): Promise<OnboardingReadinessSnapshot> {
+  async startBackend({ checkTextReadiness = true }: OnboardingBackendStartRequest = {}): Promise<OnboardingReadinessSnapshot> {
+    this.requireIdle()
     const generation = ++this.operationGeneration
     this.updateBackendProbe('running', 'Starting backend')
     try {
       await this.pythonService.start()
       if (generation !== this.operationGeneration) return this.snapshot()
       this.updateBackendProbe('ready', 'Backend is available')
-      return await this.runProbe({})
     } catch (error) {
       if (generation !== this.operationGeneration) return this.snapshot()
       this.updateBackendProbe('failed', this.safeError(error))
       return this.snapshot()
     }
+    if (!checkTextReadiness) return this.snapshot()
+    return this.runProbe({ probeIds: [...ONBOARDING_REQUIRED_TEXT_PROBES] })
   }
 
   async cancelBackend(): Promise<OnboardingReadinessSnapshot> {
-    this.operationGeneration += 1
-    await this.pythonService.cancelStart()
-    this.updateBackendProbe('cancelled', 'Backend start cancelled')
+    const current = this.snapshot()
+    if (current.operation !== 'backend_start') return current
+    const generation = ++this.operationGeneration
+    try {
+      await this.pythonService.cancelStart()
+      if (generation === this.operationGeneration) this.updateBackendProbe('cancelled', 'Backend start cancelled')
+    } catch (error) {
+      if (generation === this.operationGeneration) this.updateBackendProbe('failed', this.safeError(error))
+      throw error
+    }
     return this.snapshot()
   }
 
-  async runProbe(request: OnboardingProbeRequest): Promise<OnboardingReadinessSnapshot> {
-    if (this.activeScan) {
-      const previous = this.activeScan
-      previous.controller.abort()
-      if (previous.pythonRunId) await this.cancelPythonRun(previous.pythonRunId)
-      await previous.promise.catch(() => this.snapshot())
+  private requireIdle(): void {
+    if (this.activeScan || this.snapshot().operation !== 'idle') {
+      throw new Error('A readiness check or backend start is already in progress')
     }
-    const generation = ++this.scanGeneration
+  }
+
+  async runProbe(request: OnboardingProbeRequest): Promise<OnboardingReadinessSnapshot> {
+    this.requireIdle()
     const runId = randomUUID()
     const controller = new AbortController()
     const deadline = setTimeout(() => controller.abort(), this.scanTimeoutMs)
-    const promise = this.executeRunProbe(request, runId, generation, controller.signal)
-    this.activeScan = { localRunId: runId, controller, promise }
+    const promise = this.executeRunProbe(request, runId, controller.signal)
+    const active = { localRunId: runId, controller, promise }
+    this.activeScan = active
     try {
       return await promise
     } finally {
@@ -242,9 +276,9 @@ export class OnboardingReadinessCoordinator {
 
   async cancelRun(request: OnboardingCancelRunRequest): Promise<OnboardingReadinessSnapshot> {
     const active = this.activeScan
-    if (!active || (request.runId !== active.pythonRunId && request.runId !== active.localRunId)) throw new Error('Stale onboarding runId')
+    if (!active || this.snapshot().operation !== 'probe_scan' ||
+      (request.runId !== active.pythonRunId && request.runId !== active.localRunId)) throw new Error('Stale onboarding runId')
     active.controller.abort()
-    if (active.pythonRunId) await this.cancelPythonRun(active.pythonRunId)
     await active.promise.catch(() => this.snapshot())
     return this.snapshot()
   }
@@ -271,41 +305,44 @@ export class OnboardingReadinessCoordinator {
   private async executeRunProbe(
     request: OnboardingProbeRequest,
     runId: string,
-    generation: number,
     signal: AbortSignal,
   ): Promise<OnboardingReadinessSnapshot> {
     const startedAt = new Date().toISOString()
     const selected = request.probeIds?.length ? new Set(request.probeIds) : null
     const base = this.snapshot()
+    const checksText = !selected || ONBOARDING_REQUIRED_TEXT_PROBES.some(id => selected.has(id))
+    const previousTextReadiness = !checksText && base.readyForText
     this.store.set({
       ...base,
       runId,
       revision: base.revision + 1,
       state: 'running',
       operation: 'probe_scan',
-      readyForText: false,
+      readyForText: previousTextReadiness,
       startedAt,
       completedAt: null,
     })
 
     const hostProbes = await this.collectHostProbes(selected, signal)
     const pythonSnapshot = await this.collectPythonSnapshot(request, signal)
-    if (generation !== this.scanGeneration) return this.snapshot()
-    if (signal.aborted) {
+    if (signal.aborted || pythonSnapshot?.state === 'cancelled') {
+      const pythonRunId = this.activeScan?.pythonRunId
+      if (signal.aborted && pythonRunId) await this.cancelPythonRun(pythonRunId)
       const cancelled = this.snapshot()
       return this.store.set({
         ...cancelled,
         revision: cancelled.revision + 1,
         state: 'cancelled',
         operation: 'idle',
-        readyForText: false,
+        readyForText: previousTextReadiness,
         completedAt: new Date().toISOString(),
-        probes: cancelled.probes.map((probe) => probe.status === 'running' ? { ...probe, status: 'cancelled' } : probe),
       })
     }
-    const existing = this.snapshot().probes.filter((probe) => !hostProbes.some((host) => host.id === probe.id))
-    const selectedPythonIds = request.probeIds?.length ? request.probeIds.filter((id) => PYTHON_PROBE_IDS.includes(id)) : PYTHON_PROBE_IDS
-    const pythonProbes = pythonSnapshot?.probes.map(normalizePythonProbe).filter((probe): probe is OnboardingProbeResult => probe !== null) ?? []
+    const existing = this.snapshot().probes
+    const selectedPythonIds = PYTHON_PROBE_IDS.filter(id => !selected || selected.has(id))
+    const pythonProbes = pythonSnapshot
+      ? selectPythonProbeResults(pythonSnapshot.probes, selectedPythonIds, pythonSnapshot.startedAt)
+      : []
     const returnedPythonIds = new Set(pythonProbes.map((probe) => probe.id))
     const unavailablePythonProbes = selectedPythonIds
       .filter((id) => !returnedPythonIds.has(id))
@@ -318,10 +355,19 @@ export class OnboardingReadinessCoordinator {
         `probe.retry:${id}`,
         { category: 'transport' },
       ))
+    // A service scan cannot supersede a real user-gesture device test, even if
+    // the report arrived after collecting the host probes.
+    const testedDevices = existing.filter(probe => ONBOARDING_DEVICE_PROBE_IDS.some(id => id === probe.id)
+      && probe.evidence['source'] === 'user_gesture')
     const merged = new Map<OnboardingProbeId, OnboardingProbeResult>()
-    for (const probe of [...existing, ...unavailablePythonProbes, ...pythonProbes, ...hostProbes]) merged.set(probe.id, probe)
+    for (const probe of [...existing, ...unavailablePythonProbes, ...pythonProbes, ...hostProbes, ...testedDevices]) merged.set(probe.id, probe)
     const probes = [...merged.values()]
-    const readyForText = ONBOARDING_REQUIRED_TEXT_PROBES.every((id) => probes.find((probe) => probe.id === id)?.status === 'ready')
+    const textStatusChanged = pythonProbes.some(probe => probe.requiredForText
+      && existing.find(previous => previous.id === probe.id)?.status !== probe.status)
+    // An unchanged dependency cannot restore readiness invalidated by a cancelled text check.
+    const readyForText = checksText || textStatusChanged
+      ? ONBOARDING_REQUIRED_TEXT_PROBES.every(id => probes.find(probe => probe.id === id)?.status === 'ready')
+      : previousTextReadiness
     const completedAt = new Date().toISOString()
     return this.store.set({
       schemaVersion: ONBOARDING_SCHEMA_VERSION,
@@ -343,7 +389,7 @@ export class OnboardingReadinessCoordinator {
 
   async runRepair(actionId: OnboardingRepairActionId): Promise<OnboardingReadinessSnapshot> {
     if (!isOnboardingRepairActionId(actionId)) throw new Error('Unknown onboarding repair action')
-    if (actionId === 'backend.retry') return this.startBackend()
+    if (actionId === 'backend.retry') return this.startBackend({ checkTextReadiness: false })
     if (actionId === 'avatar.reload') this.repairPorts.reloadAvatar()
     else if (actionId === 'mcp.refresh_existing') await this.repairPorts.refreshMcp()
     else if (actionId === 'logs.open') await this.repairPorts.openLogs()
@@ -445,7 +491,7 @@ export class OnboardingReadinessCoordinator {
     })
   }
 
-  private async collectPythonSnapshot(request: OnboardingProbeRequest, signal: AbortSignal): Promise<{ runId: string; probes: unknown[] } | null> {
+  private async collectPythonSnapshot(request: OnboardingProbeRequest, signal: AbortSignal): Promise<{ runId: string; state: unknown; startedAt: unknown; probes: unknown[] } | null> {
     const pythonProbeIds = request.probeIds?.length ? request.probeIds.filter((id) => !id.startsWith('host.')) : undefined
     if (pythonProbeIds?.length === 0) return null
     try {
@@ -465,13 +511,12 @@ export class OnboardingReadinessCoordinator {
         signal,
       })
       if (!response.ok) return null
-      let payload = await response.json() as { schemaVersion?: unknown; runId?: unknown; revision?: unknown; state?: unknown; probes?: unknown }
-      if (signal.aborted) return null
+      let payload = await response.json() as PythonScanPayload
       const pythonRunId = typeof payload.runId === 'string' ? payload.runId.trim() : ''
       let pythonRevision = Number.isInteger(payload.revision) ? Number(payload.revision) : -1
       if (payload.schemaVersion !== ONBOARDING_SCHEMA_VERSION || !pythonRunId || pythonRevision < 0 || !this.activeScan) return null
       this.activeScan.pythonRunId = pythonRunId
-      this.activeScan.pythonRevision = pythonRevision
+      if (signal.aborted) return null
       const current = this.snapshot()
       this.store.set({ ...current, runId: pythonRunId, revision: current.revision + 1 })
       while (payload.state === 'running' && !signal.aborted) {
@@ -491,15 +536,16 @@ export class OnboardingReadinessCoordinator {
           signal,
         })
         if (!poll.ok) return null
-        const nextPayload = await poll.json() as { schemaVersion?: unknown; runId?: unknown; revision?: unknown; state?: unknown; probes?: unknown }
+        const nextPayload = await poll.json() as PythonScanPayload
         const nextRevision = Number.isInteger(nextPayload.revision) ? Number(nextPayload.revision) : -1
         if (nextPayload.schemaVersion !== ONBOARDING_SCHEMA_VERSION || nextPayload.runId !== pythonRunId || nextRevision < pythonRevision) return null
         pythonRevision = nextRevision
-        if (this.activeScan?.pythonRunId === pythonRunId) this.activeScan.pythonRevision = pythonRevision
         payload = nextPayload
       }
       return Array.isArray(payload.probes) ? {
         runId: pythonRunId,
+        state: payload.state,
+        startedAt: payload.startedAt,
         probes: payload.probes,
       } : null
     } catch {
@@ -530,8 +576,14 @@ export class OnboardingReadinessCoordinator {
 
   private updateBackendProbe(status: OnboardingProbeResult['status'], message: string): void {
     const current = this.snapshot()
-    const probe = hostProbe('backend.service', 'Backend service', status, true, message, 'backend.retry')
-    const probes = [...current.probes.filter((candidate) => candidate.id !== probe.id), probe]
+    const probe = hostProbe('backend.service', 'Backend service', status, true, message, 'backend.retry', {
+      source: 'electron.backend_start',
+    })
+    const probes = [
+      ...current.probes.filter(candidate => candidate.id !== probe.id &&
+        (status !== 'running' || !REQUIRED_TEXT_IDS.has(candidate.id))),
+      probe,
+    ]
     const readyForText = ONBOARDING_REQUIRED_TEXT_PROBES.every((id) => probes.find((candidate) => candidate.id === id)?.status === 'ready')
     this.store.set({
       ...current,
@@ -539,7 +591,6 @@ export class OnboardingReadinessCoordinator {
       state: status === 'running' ? 'running' : readyForText ? 'ready' : status === 'cancelled' ? 'cancelled' : 'blocked',
       operation: status === 'running' ? 'backend_start' : 'idle',
       readyForText,
-      completedAt: status === 'running' ? null : new Date().toISOString(),
       probes,
     })
   }

@@ -6,10 +6,12 @@ import asyncio
 import logging
 import time
 import weakref
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+from modules.tts.companion_voice import CompanionVoiceOverride
 from modules.tts.genie_runtime import generate_wav as _generate_wav
 from modules.tts.latency_metrics import (
     _CANCEL_LATENCY_SAMPLES,
@@ -38,6 +40,28 @@ def _genie_runtime_lock() -> asyncio.Lock:
 class TTSInferenceMixin:
     """Own Genie inference serialization, PCM streaming, and cancellation."""
 
+    @asynccontextmanager
+    async def _use_companion_reference(self, voice: CompanionVoiceOverride | None) -> AsyncIterator[None]:
+        if voice is None or not (voice.ref_audio or voice.ref_text):
+            yield
+            return
+
+        scope = self._companion_reference(voice)
+        setup = asyncio.create_task(asyncio.to_thread(scope.__enter__))
+        try:
+            await asyncio.shield(setup)
+            yield
+        finally:
+            # Keep the engine locked until setup and restoration have finished, even on interruption.
+            result, = await asyncio.gather(setup, return_exceptions=True)
+            if not isinstance(result, BaseException):
+                restore = asyncio.create_task(asyncio.to_thread(scope.__exit__, None, None, None))
+                try:
+                    await asyncio.shield(restore)
+                except asyncio.CancelledError:
+                    await asyncio.gather(restore, return_exceptions=True)
+                    raise
+
     async def _run_cancellable_pcm_inference(
         self,
         ws: Any,
@@ -45,9 +69,13 @@ class TTSInferenceMixin:
         text: str,
         sequence: int,
         language: str,
+        voice: CompanionVoiceOverride | None,
     ) -> bool:
         """Forward Genie async PCM chunks without writing a temporary WAV file."""
-        async with self._inference_lock, _genie_runtime_lock():
+        async with self._inference_lock, _genie_runtime_lock(), self._use_companion_reference(voice):
+            if gen.invalidated or gen.cancel.is_set():
+                return False
+
             async def _consume() -> bool:
                 try:
                     stream = self._genie.tts_async(
@@ -77,6 +105,7 @@ class TTSInferenceMixin:
                 chunk_index = 0
                 async for raw_chunk in stream:
                     if gen.invalidated or gen.cancel.is_set():
+                        await self._stop_active_inference()
                         return False
                     raw_audio: object = raw_chunk
                     visemes: list[dict[str, Any]] = []
@@ -137,6 +166,7 @@ class TTSInferenceMixin:
                     gen.mark("tts_cancel_requested")
                 if not worker.done():
                     await self._stop_active_inference()
+                    worker.cancel()
                 await asyncio.gather(worker, return_exceptions=True)
                 if hasattr(gen, "mark"):
                     gen.mark("tts_cancelled")
@@ -151,6 +181,7 @@ class TTSInferenceMixin:
         text: str,
         wav_path: Path,
         language: str,
+        voice: CompanionVoiceOverride | None,
     ) -> None:
         """Keep the engine serialized until a cancelled worker has really stopped."""
         async with self._inference_lock:
@@ -164,6 +195,7 @@ class TTSInferenceMixin:
                 language,
                 cancellable=True,
                 generation=gen,
+                voice=voice,
                 task_name=f"genie-tts-inference-{getattr(gen, 'generation_id', 'unknown')}",
             )
 
@@ -173,12 +205,15 @@ class TTSInferenceMixin:
         *args: Any,
         cancellable: bool = False,
         generation: Any = None,
+        voice: CompanionVoiceOverride | None = None,
         operation_timing: dict[str, float] | None = None,
         task_name: str,
     ) -> Any:
         """Run one blocking Genie call without releasing shared state during cancellation."""
         queued_at = time.perf_counter()
-        async with _genie_runtime_lock():
+        async with _genie_runtime_lock(), self._use_companion_reference(voice):
+            if generation is not None and (generation.invalidated or generation.cancel.is_set()):
+                return None
             operation_started = time.perf_counter()
             if operation_timing is not None:
                 operation_timing["queue_ms"] = (operation_started - queued_at) * 1000

@@ -7,20 +7,18 @@ const mocks = vi.hoisted(() => ({
   workspace: {} as Record<string, unknown>, session: {} as Record<string, unknown>, chat: {} as Record<string, unknown>,
   syncFromBackend: vi.fn(), activate: vi.fn(), loadSessions: vi.fn(), loadHistory: vi.fn(),
   initChatStore: vi.fn(), setWorkspaceContext: vi.fn(), loadCompanions: vi.fn(), setActiveCompanion: vi.fn(),
-  applyRuntime: vi.fn(), setModelSelection: vi.fn(), warn: vi.fn(),
+  applyRuntime: vi.fn(), syncIdle: vi.fn(), updateBinding: vi.fn(), warn: vi.fn(),
 }))
 vi.mock('@/stores/workspaceStore', () => ({ useWorkspaceStore: () => mocks.workspace }))
 vi.mock('@/stores/sessionStore', () => ({ useSessionStore: () => mocks.session }))
 vi.mock('@/stores/chatStore', () => ({ useChatStore: () => mocks.chat }))
 vi.mock('@/stores/companionStore', () => ({ useCompanionStore: () => ({
-  loadCompanions: mocks.loadCompanions, setActiveCompanion: mocks.setActiveCompanion,
+  activeCompanionId: 'default', loadCompanions: mocks.loadCompanions, setActiveCompanion: mocks.setActiveCompanion,
 }) }))
 vi.mock('../composables/useCompanionRuntimeBridge', () => ({ useCompanionRuntimeBridge: () => ({
-  applyActiveCompanionRuntime: mocks.applyRuntime, handleCompanionChange: vi.fn(),
+  applyActiveCompanionRuntime: mocks.applyRuntime, syncCompanionIdleProfile: mocks.syncIdle, handleCompanionChange: mocks.updateBinding,
 }) }))
-vi.mock('@/api/client', () => ({ petControlClient: { setModelSelection: mocks.setModelSelection } }))
 vi.mock('@/logger', () => ({ logger: { warn: mocks.warn } }))
-vi.mock('@/navigation/modules', () => ({ isPanelKey: (key: string) => ['chat', 'settings', 'memory', 'prompt'].includes(key) }))
 
 const renderer = createRenderer<object, object>({
   createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
@@ -42,7 +40,7 @@ describe('app workspace route ownership', () => {
   let router: Router
   let orchestrator: ReturnType<typeof useAppOrchestrator>
   let workspace: { activeWorkspaceId: string; workspaces: ReturnType<typeof workspaces> }
-  let session: { activeSessionId: string }
+  let session: { activeSessionId: string; sessions: { id: string; workspace_id: string }[] }
   let chat: { workspaceId: string; sessionId: string }
 
   beforeEach(() => {
@@ -50,7 +48,7 @@ describe('app workspace route ownership', () => {
     vi.stubGlobal('window', { location: { href: 'http://app.test/#/w/audit-a/settings' } })
     vi.stubGlobal('document', { documentElement: { dataset: {} } })
     workspace = reactive({ activeWorkspaceId: 'default', workspaces: workspaces().slice(0, 1) })
-    session = reactive({ activeSessionId: 'default' })
+    session = reactive({ activeSessionId: 'default', sessions: [] })
     chat = { workspaceId: '', sessionId: '' }
     mocks.workspace = Object.assign(workspace, {
       get activeWorkspace() { return workspace.workspaces.find(item => item.id === workspace.activeWorkspaceId) || workspace.workspaces[0]! },
@@ -59,7 +57,10 @@ describe('app workspace route ownership', () => {
     // Keep the store getters reactive when its selected workspace/session changes.
     Object.defineProperty(mocks.workspace, 'activeWorkspace', { get: () => workspace.workspaces.find(item => item.id === workspace.activeWorkspaceId) || workspace.workspaces[0]! })
     mocks.session = session
-    Object.assign(mocks.session, { loadSessions: mocks.loadSessions })
+    Object.assign(mocks.session, {
+      loadSessions: mocks.loadSessions,
+      setActiveSession: (id: string) => { session.activeSessionId = id },
+    })
     Object.defineProperty(mocks.session, 'activeSession', { configurable: true, get: () => session.activeSessionId === 'default' ? null : { id: session.activeSessionId } })
     mocks.chat = { initChatStore: mocks.initChatStore, loadHistory: mocks.loadHistory, setWorkspaceContext: mocks.setWorkspaceContext }
     mocks.setWorkspaceContext.mockImplementation((workspaceId: string, sessionId: string) => { chat.workspaceId = workspaceId; chat.sessionId = sessionId })
@@ -72,7 +73,7 @@ describe('app workspace route ownership', () => {
     mocks.loadCompanions.mockResolvedValue(undefined)
     mocks.applyRuntime.mockResolvedValue(undefined)
     mocks.loadHistory.mockResolvedValue(undefined)
-    mocks.setModelSelection.mockResolvedValue(undefined)
+    mocks.syncIdle.mockResolvedValue(undefined)
     router = createRouter({ history: createMemoryHistory(), routes: [
       { path: '/', component: {} },
       { path: '/w/:workspaceId/:tab/:sessionId?', component: {} },
@@ -142,20 +143,99 @@ describe('app workspace route ownership', () => {
     expect(mocks.activate).not.toHaveBeenCalledWith('missing')
   })
 
-  it('preserves explicit workspace switching, saved tab and pet model restoration', async () => {
+  it('restores the confirmed route on failure and retries the rejected workspace', async () => {
     await mount()
-    await orchestrator.changeWorkspace('audit-b')
+    mocks.activate.mockRejectedValueOnce(new Error('activation rejected'))
+    await router.push('/w/audit-b/memory')
+    await flush()
+    expect(workspace.activeWorkspaceId).toBe('audit-a')
+    expect(router.currentRoute.value.path).toBe('/w/audit-a/settings')
+    expect(orchestrator.workspaceRouteReady.value).toBe(true)
+    expect(orchestrator.failedWorkspaceRoute.value).toBe('/w/audit-b/memory')
+    orchestrator.retryWorkspaceNavigation()
     await flush()
     expect(workspace.activeWorkspaceId).toBe('audit-b')
-    expect(router.currentRoute.value.path).toBe('/w/audit-b/memory/audit-b-session')
-    expect(mocks.setModelSelection).toHaveBeenCalledExactlyOnceWith('audit-b-model', 'vrm')
+    expect(router.currentRoute.value.path).toBe('/w/audit-b/memory')
+    expect(orchestrator.failedWorkspaceRoute.value).toBe('')
+    expect(mocks.applyRuntime).toHaveBeenCalledTimes(1)
+    expect(mocks.syncIdle).toHaveBeenCalled()
   })
 
-  it.each(['route', 'explicit'] as const)('does not resume an old %s synchronization after selecting another route', async (mode) => {
+  it('only opens the requested session after its workspace is acknowledged', async () => {
+    await mount()
+    session.sessions = [{ id: 'selected', workspace_id: 'audit-b' }]
+    const pending = deferred()
+    mocks.activate.mockImplementationOnce(async (id: string) => { await pending.promise; workspace.activeWorkspaceId = id })
+    await router.push('/w/audit-b/chat/selected')
+    await flush()
+    expect(orchestrator.workspaceRouteReady.value).toBe(false)
+    expect(chat.workspaceId).toBe('audit-a')
+    orchestrator.handleCompanionChange('other-role')
+    expect(mocks.updateBinding).not.toHaveBeenCalled()
+    await router.replace('/w/audit-b/chat/selected?view=thread')
+    pending.resolve()
+    await flush()
+    expect(orchestrator.workspaceRouteReady.value).toBe(true)
+    orchestrator.handleCompanionChange('other-role')
+    expect(mocks.updateBinding).toHaveBeenCalledExactlyOnceWith('other-role')
+    expect(mocks.loadHistory).toHaveBeenLastCalledWith('selected', 'audit-b')
+    expect(mocks.activate.mock.calls.filter(([id]) => id === 'audit-b')).toHaveLength(1)
+  })
+
+  it('honors same-workspace session links and Back without reactivating the workspace', async () => {
+    session.sessions = [
+      { id: 'one', workspace_id: 'audit-a' },
+      { id: 'two', workspace_id: 'audit-a' },
+    ]
+    await mount('/w/audit-a/chat/one')
+    await router.push('/w/audit-a/chat/two')
+    await flush()
+    expect(session.activeSessionId).toBe('two')
+    expect(mocks.loadHistory).toHaveBeenLastCalledWith('two', 'audit-a')
+    router.back()
+    await flush()
+    expect(session.activeSessionId).toBe('one')
+    expect(mocks.loadHistory).toHaveBeenLastCalledWith('one', 'audit-a')
+    expect(mocks.activate).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not open the wrong conversation when a deep-linked session cannot be confirmed', async () => {
+    await mount()
+    mocks.loadSessions.mockRejectedValueOnce(new Error('session list unavailable'))
+    await router.push('/w/audit-b/chat/selected')
+    await flush()
+    expect(workspace.activeWorkspaceId).toBe('audit-b')
+    expect(orchestrator.workspaceRouteReady.value).toBe(false)
+    expect(orchestrator.failedWorkspaceReason.value).toBe('sessions')
+    expect(mocks.loadHistory).toHaveBeenCalledTimes(1)
+    await orchestrator.retryWorkspaceNavigation()
+    expect(orchestrator.failedWorkspaceReason.value).toBe('session-not-found')
+    expect(orchestrator.workspaceRouteReady.value).toBe(false)
+    session.sessions = [{ id: 'selected', workspace_id: 'audit-b' }]
+    await orchestrator.retryWorkspaceNavigation()
+    expect(orchestrator.workspaceRouteReady.value).toBe(true)
+    expect(mocks.loadHistory).toHaveBeenLastCalledWith('selected', 'audit-b')
+    expect(mocks.activate.mock.calls.filter(([id]) => id === 'audit-b')).toHaveLength(1)
+  })
+
+  it('keeps the original retry target if confirming the recovery route also fails', async () => {
+    await mount()
+    mocks.activate.mockRejectedValueOnce(new Error('B unavailable')).mockRejectedValueOnce(new Error('A unavailable'))
+    await router.push('/w/audit-b/memory')
+    await flush()
+    expect(router.currentRoute.value.path).toBe('/w/audit-a/settings')
+    expect(orchestrator.failedWorkspaceRoute.value).toBe('/w/audit-b/memory')
+    await orchestrator.retryWorkspaceNavigation()
+    await flush()
+    expect(router.currentRoute.value.path).toBe('/w/audit-b/memory')
+    expect(orchestrator.workspaceRouteReady.value).toBe(true)
+  })
+
+  it('does not resume an old synchronization after selecting another route', async () => {
     await mount('/w/default/settings')
     const pending = deferred()
     mocks.activate.mockImplementationOnce(async (id: string) => { workspace.activeWorkspaceId = id; await pending.promise })
-    const switching = mode === 'explicit' ? orchestrator.changeWorkspace('audit-a') : router.push('/w/audit-a/settings')
+    const switching = router.push('/w/audit-a/settings')
     await flush()
     await router.push('/w/audit-b/prompt')
     await flush()
@@ -167,7 +247,6 @@ describe('app workspace route ownership', () => {
     expect(chat.workspaceId).toBe('audit-b')
     expect(mocks.loadSessions).toHaveBeenCalledTimes(loads)
     expect(router.currentRoute.value.path).toBe('/w/audit-b/prompt')
-    expect(mocks.setModelSelection).not.toHaveBeenCalled()
   })
 
   it('invalidates an old synchronization through an A/B/A route round trip', async () => {
@@ -188,11 +267,11 @@ describe('app workspace route ownership', () => {
     expect(router.currentRoute.value.path).toBe('/w/audit-a/prompt')
   })
 
-  it('does not navigate or restore an old model after a superseded session load', async () => {
+  it('does not publish readiness after a superseded session load', async () => {
     await mount()
     const pending = deferred()
     mocks.loadSessions.mockReturnValueOnce(pending.promise)
-    const switching = orchestrator.changeWorkspace('audit-b')
+    const switching = router.push('/w/audit-b/memory')
     await flush()
     await router.push('/w/audit-a/prompt')
     await flush()
@@ -201,15 +280,15 @@ describe('app workspace route ownership', () => {
     await flush()
     expect(workspace.activeWorkspaceId).toBe('audit-a')
     expect(router.currentRoute.value.path).toBe('/w/audit-a/prompt')
-    expect(mocks.setModelSelection).not.toHaveBeenCalled()
+    expect(orchestrator.workspaceRouteReady.value).toBe(true)
   })
 
-  it('does not resume a pending explicit synchronization after unmount', async () => {
+  it('does not resume a pending workspace synchronization after unmount', async () => {
     await mount()
     const push = vi.spyOn(router, 'push')
     const pending = deferred()
     mocks.activate.mockImplementationOnce(async (id: string) => { workspace.activeWorkspaceId = id; await pending.promise })
-    const switching = orchestrator.changeWorkspace('audit-b')
+    const switching = router.replace('/w/audit-b/memory')
     await flush()
     const loads = mocks.loadSessions.mock.calls.length
     app!.unmount(); app = undefined
@@ -217,20 +296,5 @@ describe('app workspace route ownership', () => {
     await switching
     expect(mocks.loadSessions).toHaveBeenCalledTimes(loads)
     expect(push).not.toHaveBeenCalled()
-    expect(mocks.setModelSelection).not.toHaveBeenCalled()
-  })
-
-  it('does not navigate after a model restoration is superseded by another route', async () => {
-    await mount()
-    const pending = deferred()
-    mocks.setModelSelection.mockReturnValueOnce(pending.promise)
-    const switching = orchestrator.changeWorkspace('audit-b')
-    await flush()
-    await router.push('/w/audit-a/prompt')
-    await flush()
-    pending.resolve()
-    await switching
-    expect(workspace.activeWorkspaceId).toBe('audit-a')
-    expect(router.currentRoute.value.path).toBe('/w/audit-a/prompt')
   })
 })

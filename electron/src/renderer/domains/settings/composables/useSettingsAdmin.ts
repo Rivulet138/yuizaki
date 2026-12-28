@@ -22,14 +22,14 @@ type SettingsAdminDependencies = Pick<ReturnType<typeof useSettingsDomain>, 'set
   & Pick<SettingsAdminActionsOptions<unknown>, 'recordSettingsSaved' | 'refreshRuntimeApplication'>
   & {
     storeState: SettingsState
-    isSystemSectionVisible: () => boolean
+    isAdminSectionVisible: () => boolean
   }
 
 export function useSettingsAdmin(deps: SettingsAdminDependencies) {
   const {
     settings, settingsRequest, loadSettings, storeState, saveOwner,
     captureFormDraft, hydratePreservingDraft, beginSettingsMutation, finishSettingsMutation,
-    recordSettingsSaved, refreshRuntimeApplication, isSystemSectionVisible, isCredentialKey, isSensitiveDeleting,
+    recordSettingsSaved, refreshRuntimeApplication, isAdminSectionVisible, isCredentialKey, isSensitiveDeleting,
     setSensitiveDeleting, removeQueuedCredential, publishCredentialDeletion,
   } = deps
 
@@ -115,7 +115,7 @@ export function useSettingsAdmin(deps: SettingsAdminDependencies) {
   watch([lookupKey, setKey, setValueJson, setValueMode, deleteKey], () => { keyError.value = '' })
 
   watch(adminCollapseNames, (names) => {
-    if (isSystemSectionVisible() && names.includes('metadata')) void loadSettingsAdmin()
+    if (isAdminSectionVisible() && names.includes('metadata')) void loadSettingsAdmin()
   })
 
   return {

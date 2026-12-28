@@ -45,6 +45,10 @@
                         <strong>{{ step.tool }}</strong>
                         <code>{{ formatArgs(step.args) }}</code>
                       </div>
+                      <details v-if="step.error" class="step-error">
+                        <summary>{{ t('trace.detail.errorDetails') }}</summary>
+                        <p>{{ redactDiagnosticText(step.error) }}</p>
+                      </details>
                       <div v-if="step.reply_preview" class="reply-preview">{{ step.reply_preview }}</div>
                     </div>
                   </article>
@@ -77,7 +81,7 @@
                   <article v-for="(entry, index) in selectedTrace.schedulerEntries" :key="`scheduler-${index}`" class="loop-log-card">
                     <div class="log-card-title">
                       <el-tag size="small" type="info" effect="light">{{ entry.mode || 'schedule' }}</el-tag>
-                      <el-tag size="small" :type="statusTagType(entry.status || 'pending')" effect="light">{{ entry.status || 'pending' }}</el-tag>
+                      <el-tag size="small" :type="statusTagType(entry.status)" effect="light">{{ statusLabel(entry.status) }}</el-tag>
                       <span>{{ formatTime(entry.timestamp) }}</span>
                     </div>
                     <p>{{ entry.task_name || '-' }}</p>
@@ -97,7 +101,7 @@
                   <div v-for="(entry, index) in selectedTrace.entries" :key="index" class="raw-line">
                     <span>{{ formatTime(entry.timestamp) }}</span>
                     <strong>{{ traceTypeLabel(entry.traceType) }}</strong>
-                    <em>{{ entry.kind || entry.status || entry.stage || '-' }}</em>
+                    <em>{{ [entry.kind, entry.status, entry.stage].filter(Boolean).join(' · ') || '-' }}</em>
                     <code>{{ entry.task_name || entry.goal || entry.summary || '' }}</code>
                   </div>
                 </div>
@@ -112,6 +116,7 @@ import { ElEmpty, ElTag } from 'element-plus'
 import 'element-plus/es/components/empty/style/css'
 import 'element-plus/es/components/tag/style/css'
 import { t } from '@/i18n'
+import { redactDiagnosticText } from '@/app/runtime/companionDiagnosticExport'
 import type { TraceGroup, TagType } from '../agentTraceProjection'
 
 const props = defineProps<{

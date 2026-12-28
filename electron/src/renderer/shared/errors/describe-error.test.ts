@@ -27,14 +27,15 @@ describe('explainError', () => {
   it('falls back to the HTTP status when the code is unknown', () => {
     const explanation = explainError(httpError({ status: 401, code: 'something_new', message: 'Token not provided' }))
     expect(explanation.title).toContain('身份验证')
-    expect(explanation.action).toContain('Token not provided')
+    expect(explanation.action).not.toContain('Token not provided')
     expect(explanation.code).toBe('something_new')
     expect(explanation.status).toBe(401)
   })
 
   it('keeps a readable backend sentence instead of showing a code', () => {
     const explanation = explainError(httpError({ status: 500, message: '数据库暂时不可用' }))
-    expect(explanation.title).toContain('数据库暂时不可用')
+    expect(explanation.title).toContain('操作失败')
+    expect(explanation.title).not.toContain('数据库暂时不可用')
   })
 
   it('never surfaces a bare http_ wrapper or an empty sentence', () => {
@@ -60,12 +61,12 @@ describe('describeError', () => {
     const text = describeError(httpError({ code: 'qq_bridge_hash_mismatch' }))
     expect(text).toContain('校验失败')
     expect(text).toContain('sha256')
-    expect(text).toContain('qq_bridge_hash_mismatch')
+    expect(text).not.toContain('qq_bridge_hash_mismatch')
   })
 
-  it('does not repeat the code when the sentence already contains it', () => {
+  it('does not show a machine code in the ordinary view', () => {
     const text = describeError(httpError({ status: 409, code: 'connector_disabled' }))
-    expect(text.split('connector_disabled').length - 1).toBe(1)
+    expect(text).not.toContain('connector_disabled')
   })
 
   it('always returns a non-empty string', () => {
@@ -84,7 +85,7 @@ describe('describeFailure', () => {
   it('prefers the shared explanation when only an HTTP status arrives', () => {
     const text = describeFailure(httpError({ status: 503, message: 'upstream down' }), '保存失败')
     expect(text).toContain('服务暂时不可用')
-    expect(text).toContain('upstream down')
+    expect(text).not.toContain('upstream down')
   })
 
   it('keeps the caller context for an unidentifiable failure', () => {
@@ -103,5 +104,10 @@ describe('describeFailure', () => {
   it('does not leak a raw transport message for unidentified failures', () => {
     const text = describeFailure(httpError({ message: 'Network Error' }), '连接失败')
     expect(text).toBe('连接失败')
+  })
+
+  it('does not expose raw exceptions even without a caller-supplied message', () => {
+    expect(describeError(new Error('TypeError: stack trace in C:/app/main.js'))).not.toContain('TypeError')
+    expect(describeError(httpError({ code: 'new_machine_code' }))).not.toContain('new_machine_code')
   })
 })

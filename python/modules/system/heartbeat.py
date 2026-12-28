@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -18,16 +17,10 @@ from .companion_policy import (
 )
 from .heartbeat_goal_store import HeartbeatGoalStore
 from .heartbeat_goals import HeartbeatGoalMixin
-from .heartbeat_opportunities import (
-    HeartbeatOpportunityMixin,
-    OPPORTUNITY_EXPIRY_RETRY_BASE_SECONDS,
-    OPPORTUNITY_EXPIRY_RETRY_MAX_SECONDS,
-)
+from .heartbeat_opportunities import HeartbeatOpportunityMixin
 
 logger = logging.getLogger(__name__)
 DEFAULT_HEARTBEAT_INTERVAL_SECONDS = 60
-OPPORTUNITY_EXPIRY_RETRY_BASE_SECONDS = 0.05
-OPPORTUNITY_EXPIRY_RETRY_MAX_SECONDS = 5.0
 
 
 @dataclass
@@ -103,22 +96,31 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
     async def _run(self):
         while self.state.running:
             await asyncio.sleep(self.state.interval_seconds)
-            self.state.tick_count += 1
-            self.state.last_tick_at = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
-            self._sync_companion_defaults()
-            self._update_persona_state()
-            self._emit_behavior_events()
-            self._persist_companion_state()
-            await self._persist_relationship_memory_nonblocking()
-            self.state.events.append({
-                'tick': self.state.tick_count,
-                'at': self.state.last_tick_at,
-                'persona': dict(self.state.persona),
-            })
-            self.state.events = self.state.events[-50:]
+            await self._tick()
 
-    def _sync_companion_defaults(self):
-        companion = self._companion_provider() if self._companion_provider else None
+    async def _tick(self) -> None:
+        workspace_id = self._workspace_id_provider() if self._workspace_id_provider else 'default'
+        companion = self._companion_provider(workspace_id) if self._companion_provider else None
+        scope = {'workspace_id': workspace_id, 'companion_id': companion.get('id') if isinstance(companion, dict) else None}
+        previous = self.state.last_relationship_snapshot or {}
+        if any(previous.get(key) != value for key, value in scope.items()):
+            self.state.persona = {'mood': 'neutral', 'energy': 1.0, 'affinity': 0.5}
+            self.state.last_relationship_snapshot = dict(scope)
+        self.state.tick_count += 1
+        self.state.last_tick_at = datetime.now(UTC).isoformat().replace('+00:00', 'Z')
+        self._sync_companion_defaults(companion)
+        self._update_persona_state()
+        self._emit_behavior_events(scope, companion)
+        self._persist_companion_state(companion)
+        self.state.events = [*self.state.events[-49:], {
+            **scope,
+            'tick': self.state.tick_count,
+            'at': self.state.last_tick_at,
+            'persona': dict(self.state.persona),
+        }]
+        await self._persist_relationship_memory_nonblocking(workspace_id, companion)
+
+    def _sync_companion_defaults(self, companion: Any):
         if not isinstance(companion, dict):
             return
         emotion_state = companion.get('emotion_state')
@@ -152,19 +154,26 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
             'mood': mood,
         })
 
-    def _emit_behavior_events(self):
+    def _emit_behavior_events(self, scope: dict[str, Any], companion: Any):
         mood = self.state.persona['mood']
-        companion = self._companion_provider() if self._companion_provider else None
         companion_name = companion.get('name') if isinstance(companion, dict) else None
         temperament = companion.get('temperament') if isinstance(companion, dict) else None
         attachment_style = companion.get('attachment_style') if isinstance(companion, dict) else None
         support_style = companion.get('support_style') if isinstance(companion, dict) else None
         event: dict[str, Any] | None = None
-        recent_same_type = self.state.behavior_events[-1]['type'] if self.state.behavior_events else None
+        recent_same_type = next((
+            item['type'] for item in reversed(self.state.behavior_events)
+            if all(item.get(key) == value for key, value in scope.items())
+        ), None)
         latest_trace = self._trace_provider() if self._trace_provider else None
-        trace_layers = latest_trace.get('layers', []) if isinstance(latest_trace, dict) else []
-        recall_count = int(latest_trace.get('recall_count', 0)) if isinstance(latest_trace, dict) else 0
-        relationship_history = self._relationship_history_provider() if self._relationship_history_provider else []
+        if not isinstance(latest_trace, dict) or latest_trace.get('workspace_id') != scope['workspace_id']:
+            latest_trace = {}
+        trace_layers = latest_trace.get('layers', [])
+        recall_count = int(latest_trace.get('recall_count', 0))
+        relationship_history = (
+            self._relationship_history_provider(scope['workspace_id'], scope['companion_id'])
+            if self._relationship_history_provider and scope['companion_id'] else []
+        )
         recent_kinds = [
             str(kind)
             for item in relationship_history
@@ -172,7 +181,7 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
             for kind in [item.get('kind')]
             if kind
         ]
-        relationship_summary = self._relationship_summary_provider() if self._relationship_summary_provider else {}
+        relationship_summary = self._relationship_summary_provider(relationship_history) if self._relationship_summary_provider else {}
 
         proactive_state = evaluate_proactive_policy(
             mood=str(mood),
@@ -251,12 +260,13 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
             event['companion'] = companion_name
 
         if event and event['type'] != recent_same_type:
+            event.update(scope)
             event['tick'] = self.state.tick_count
             event['at'] = self.state.last_tick_at
             # Once the durable proactive policy service is bound, legacy
             # relationship behavior remains presentation-only and cannot emit
             # a second, ungoverned proactive opportunity source.
-            if not self._proactive_policy_authority and self._emit_opportunity_job(event):
+            if not self._proactive_policy_authority and self._emit_opportunity_job(event, workspace_id=scope['workspace_id']):
                 self.state.behavior_events.append(event)
                 self.state.behavior_events = self.state.behavior_events[-20:]
             self.state.last_relationship_snapshot = {
@@ -265,8 +275,7 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
                 'behavior_profile': behavior_profile,
             }
 
-    def _persist_companion_state(self):
-        companion = self._companion_provider() if self._companion_provider else None
+    def _persist_companion_state(self, companion: Any):
         if not self._companion_persist or not isinstance(companion, dict) or not companion.get('id'):
             return
         self._companion_persist(str(companion['id']), {
@@ -275,18 +284,17 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
             'energy_state': float(self.state.persona['energy']),
         })
 
-    async def _persist_relationship_memory_nonblocking(self):
+    async def _persist_relationship_memory_nonblocking(self, workspace_id: str, companion: Any):
         if not self._relationship_memory_writer or self.state.tick_count % 5 != 0:
             return
         try:
-            await asyncio.to_thread(self._persist_relationship_memory)
+            await asyncio.to_thread(self._persist_relationship_memory, workspace_id, companion)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.exception("Failed to persist heartbeat relationship memory")
 
-    def _persist_relationship_memory(self):
-        companion = self._companion_provider() if self._companion_provider else None
+    def _persist_relationship_memory(self, workspace_id: str, companion: Any):
         if not self._relationship_memory_writer or not isinstance(companion, dict) or not companion.get('id'):
             return
         if self.state.tick_count % 5 != 0:
@@ -298,14 +306,23 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
             'energy': float(self.state.persona['energy']),
         }
         event_kind = 'state_snapshot'
-        if previous:
+        if 'mood' in previous:
             if previous.get('mood') != current['mood']:
                 event_kind = 'mood_shift'
             elif current['affinity'] - float(previous.get('affinity', current['affinity'])) >= 0.05:
                 event_kind = 'trust_shift'
             elif current['energy'] <= 0.35:
                 event_kind = 'care_signal'
-        self._relationship_memory_writer({
+        writer = self._relationship_memory_writer
+        bind_workspace = getattr(writer, 'for_workspace', None)
+        if callable(bind_workspace):
+            current_companion = self._companion_provider(workspace_id) if self._companion_provider else None
+            if not isinstance(current_companion, dict) or current_companion.get('id') != companion['id']:
+                return
+            writer = bind_workspace(workspace_id)
+        writer({
+            'workspace_id': workspace_id,
+            'scope': 'workspace',
             'text': f"結崎 {companion.get('name', companion.get('id'))} 产生了一次关系事件: kind={event_kind}, mood={current['mood']}, affinity={current['affinity']:.3f}, energy={current['energy']:.3f}",
             'kind': event_kind,
             'source_id': str(companion['id']),
@@ -325,4 +342,4 @@ class HeartbeatScheduler(HeartbeatOpportunityMixin, HeartbeatGoalMixin):
                 },
             },
         })
-        self.state.last_relationship_snapshot = current
+        self.state.last_relationship_snapshot = {**previous, **current}

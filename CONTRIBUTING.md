@@ -26,12 +26,13 @@ Do not commit API keys, personal data, chat history, screenshots, model weights,
 
 ## 开发环境 / Development setup
 
-从 `electron` 执行 `npm run prepare:launcher` 构建根目录启动器；首次运行会自动安装选定的 `core` 或 `full` 配置。
+Windows 本机开发：从 `electron` 在普通 PowerShell 中运行 `npm run install:launcher:win`，使用 **Yuizaki Source** 快捷方式。仅需要根目录构建产物时用 `npm run prepare:launcher:win`；Linux 用 `npm run prepare:launcher:linux`。`setup` 写配置；正常 `start` 按需安装所选 `core` 或 `full` 依赖。
 
 使用 `python/.venv` 中的项目 Python 环境。将 provider 凭据保存在已忽略的 `python/.env` 文件中。
 
-Build the root launcher from `electron` with `npm run prepare:launcher`; its
-first run installs the selected `core` or `full` profile automatically.
+On Windows, run `npm run install:launcher:win` from `electron` in a regular PowerShell session and use **Yuizaki Source**. Use `npm run prepare:launcher:win` or
+`npm run prepare:launcher:linux` to build the root artifact only. `setup` configures it; normal `start` installs
+the selected `core` or `full` profile as needed.
 
 Use the project Python environment in `python/.venv`. Keep provider credentials in the ignored `python/.env` file.
 
@@ -62,6 +63,8 @@ npm test
 cd ..\tools\yuizaki-launcher
 go test ./...
 ```
+
+`npm run start:check` 只检查 Electron 的入口文件，`Launcher start --check` 是依赖预检；两者都不实际启动 Electron。启动器变更应另用平台启动器运行 `start` 或 `start --smoke`，记录控制服务、后端和窗口的实际结果。 / `npm run start:check` checks entry files, while `Launcher start --check` checks runtime dependencies. Neither launches Electron. For launcher changes, run `start` or `start --smoke` separately and report the actual control-service, backend, and window results.
 
 When the change touches memory, streaming, connectors, or voice, run the same replay gates CI uses (plus the fail-closed `platform_release_check.py` contract for release CLI changes):
 

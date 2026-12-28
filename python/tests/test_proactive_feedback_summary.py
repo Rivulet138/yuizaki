@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -65,6 +66,7 @@ def _turn_event(source_id: str, *, committed_at: float | None = None) -> dict[st
 
 
 def _service(tmp_path):
+    now = time.time()
     store = ActivityFrameStore(tmp_path / "activity.sqlite3")
     frame = ActivityFrame(
         frame_id="frame-1",
@@ -73,9 +75,9 @@ def _service(tmp_path):
         source_kind="completed_turn_followup",
         source_id="source-1",
         source_event_id="event-1",
-        source_created_at=1_800_000_000,
-        created_at=1_800_000_000,
-        expires_at=1_900_000_000,
+        source_created_at=now - 30,
+        created_at=now - 30,
+        expires_at=now + 86400,
         projection_version="activity-frame.v1",
         policy_version="proactive-policy.v1",
         signals={"activityCategory": "conversation"},
@@ -83,7 +85,7 @@ def _service(tmp_path):
     assert store.upsert_frame(frame)
     store.patch_settings(
         "workspace-1",
-        {"enabled": True, "quiet_hours_enabled": False},
+        {"enabled": True, "quiet_hours_enabled": False, "cooldown_seconds": 0},
         expected_revision=0,
     )
     assert store.reserve_opportunity(
@@ -93,10 +95,65 @@ def _service(tmp_path):
         frame_id="frame-1",
         source_kind="completed_turn_followup",
         local_date="2026-08-30",
-        expires_at=1_850_000_000,
-        now=1_800_100_000,
+        expires_at=now + 600,
+        now=now - 20,
     )
     return ActivityFrameService(store, SimpleNamespace())
+
+
+def test_feedback_targets_latest_persisted_delivery_in_the_requested_workspace(tmp_path):
+    service = _service(tmp_path)
+    store = service.store
+    workspace = "workspace-1"
+    now = time.time()
+    source_kind = "completed_turn_followup"
+    payload = {
+        "feedbackId": "feedback-delivered",
+        "jobId": "job-1",
+        "requestId": "request-1",
+        "sourceKind": source_kind,
+        "kind": "useful",
+        "latestDelivered": True,
+    }
+
+    assert service.feedback_opportunity(workspace)["opportunity"] is None
+    with pytest.raises(LookupError):
+        service.feedback(workspace, payload)
+    assert store.resolve_opportunity(
+        workspace_id=workspace, job_id="job-1", request_id="request-1",
+        source_kind=source_kind, outcome="delivered", now=now - 15,
+    )
+    frame = store.get_frame(workspace, "frame-1")
+    assert frame is not None
+    second = replace(frame, frame_id="frame-2", source_id="source-2", source_event_id="event-2")
+    assert store.upsert_frame(second)
+    assert store.reserve_opportunity(
+        workspace, job_id="job-2", request_id="request-2", frame_id=second.frame_id,
+        source_kind=source_kind, local_date="2026-08-30", expires_at=now + 300, now=now - 10,
+    )
+    assert service.feedback_opportunity(workspace)["opportunity"]["jobId"] == "job-1"
+    assert service.feedback_opportunity("workspace-2") == {"workspaceId": "workspace-2", "opportunity": None}
+    assert store.resolve_opportunity(
+        workspace_id=workspace, job_id="job-2", request_id="request-2",
+        source_kind=source_kind, outcome="delivered", now=now - 5,
+    )
+    assert service.feedback_opportunity(workspace)["opportunity"]["jobId"] == "job-2"
+    with pytest.raises(LookupError):
+        service.feedback(workspace, payload)
+    latest = {**payload, "jobId": "job-2", "requestId": "request-2"}
+    with pytest.raises(LookupError):
+        service.feedback("workspace-2", latest)
+    assert service.feedback(workspace, latest)["duplicate"] is False
+    with pytest.raises(LookupError):
+        store.record_feedback(
+            workspace, feedback_id="expired-feedback", job_id="job-2", request_id="request-2",
+            source_kind=source_kind, kind="useful", latest_delivered=True, now=now + 301,
+        )
+    assert service.delete_frame(workspace, second.frame_id)
+    assert service.feedback_opportunity(workspace)["opportunity"] is None
+    assert service.feedback(workspace, latest)["duplicate"] is True
+    with pytest.raises(LookupError):
+        service.feedback(workspace, {**latest, "feedbackId": "stale-feedback"})
 
 
 def test_snooze_feedback_is_persisted_and_visible_in_summary(tmp_path) -> None:

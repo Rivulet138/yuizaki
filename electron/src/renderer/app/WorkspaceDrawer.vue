@@ -25,7 +25,7 @@
       <section class="drawer-section">
         <div class="section-heading">
           <h3>{{ t('workspaceDrawer.avatar.title') }}</h3>
-          <router-link :to="canonicalRoute('pet')" class="text-link" data-testid="workspace-companion-manage">
+          <router-link :to="canonicalRoute('pet')" class="text-link" data-testid="workspace-companion-manage" @click.left.exact="emit('update:visible', false)">
             {{ t('workspaceDrawer.avatar.manage') }}
           </router-link>
         </div>
@@ -40,64 +40,51 @@
 
       <el-divider />
 
-      <section class="drawer-section" :aria-label="t('workspaceDrawer.runtime.aria')">
-        <h3>{{ t('workspaceDrawer.runtime.title') }}</h3>
-        <label class="toggle-row">
-          <span>
-            <strong>{{ t('workspaceDrawer.runtime.mute') }}</strong>
-          </span>
-          <input
-            data-testid="workspace-mute"
-            type="checkbox"
-            :checked="muted"
-            :aria-label="t('workspaceDrawer.runtime.mute')"
-            @change="emitMuted($event)"
-          />
-        </label>
-      </section>
-
-      <el-divider />
-
       <ProactiveSettingsSection
         :visible="visible"
         :workspace-id="workspace.id"
-        :opportunity="proactiveOpportunity"
       />
 
       <el-divider />
 
-      <section class="drawer-section">
-        <h3>{{ t('workspaceDrawer.capabilities.title') }}</h3>
-        <el-form label-position="top" class="w-full">
-          <el-form-item :label="t('workspaceDrawer.capabilities.modelProfile')">
-            <el-select :model-value="workspace.llm_profile_id || ''" class="w-full" @change="updateField('llm_profile_id', $event || null)">
-              <el-option :label="t('workspaceDrawer.capabilities.globalModel')" value="" />
-              <el-option v-for="profile in modelProfiles" :key="profile.id" :label="profile.label" :value="profile.id" />
-            </el-select>
-          </el-form-item>
-          <el-form-item :label="t('workspaceDrawer.capabilities.model')">
-            <el-input :model-value="workspace.default_model || ''" :placeholder="t('workspaceDrawer.capabilities.profileModel')" @change="updateField('default_model', $event)" />
-          </el-form-item>
-          <el-form-item :label="t('workspaceDrawer.capabilities.plugins')">
-            <el-select :model-value="workspace.plugin_preset == null ? 'global' : 'custom'" class="w-full" @change="updateField('plugin_preset', $event === 'global' ? null : optionalPlugins.filter(plugin => plugin.enabled).map(plugin => plugin.id))">
-              <el-option :label="t('workspaceDrawer.capabilities.globalPlugins')" value="global" />
-              <el-option :label="t('workspaceDrawer.capabilities.customPlugins')" value="custom" />
-            </el-select>
-            <el-select v-if="workspace.plugin_preset != null" :model-value="workspace.plugin_preset" multiple class="w-full" @change="updateField('plugin_preset', $event)">
-              <el-option v-for="plugin in optionalPlugins" :key="plugin.id" :label="plugin.name" :value="plugin.id" :disabled="!plugin.enabled || !plugin.loaded" />
-            </el-select>
-          </el-form-item>
-        </el-form>
-        <div class="summary-link">
-          <span>{{ t('workspaceDrawer.capabilities.memory') }}</span><strong>{{ memoryScopeSummary }}</strong>
+      <details v-if="visible" class="drawer-capabilities" @toggle="onCapabilitiesToggle">
+        <summary>{{ t('workspaceDrawer.capabilities.title') }}</summary>
+        <div v-if="capabilitiesOpen" class="drawer-section">
+          <el-form label-position="top" class="w-full">
+            <el-form-item :label="t('workspaceDrawer.capabilities.modelProfile')">
+              <p v-if="profilesStatus === 'error'" role="alert">{{ t('workspaceDrawer.capabilities.profilesFailed') }}</p>
+              <p v-else-if="profilesStatus === 'loading'" role="status">{{ t('ui.loading') }}</p>
+              <el-select :model-value="workspace.llm_profile_id || ''" :disabled="profilesStatus !== 'ready'" class="w-full" @change="updateField('llm_profile_id', $event || null)">
+                <el-option :label="t('workspaceDrawer.capabilities.globalModel')" value="" />
+                <el-option v-for="profile in modelProfiles" :key="profile.id" :label="profile.label" :value="profile.id" />
+              </el-select>
+            </el-form-item>
+            <el-form-item :label="t('workspaceDrawer.capabilities.model')">
+              <el-input :model-value="workspace.default_model || ''" :placeholder="t('workspaceDrawer.capabilities.profileModel')" @change="updateField('default_model', $event)" />
+            </el-form-item>
+            <el-form-item :label="t('workspaceDrawer.capabilities.plugins')">
+              <p v-if="pluginsStatus === 'error'" role="alert">{{ t('workspaceDrawer.capabilities.pluginsFailed') }}</p>
+              <p v-else-if="pluginsStatus === 'loading'" role="status">{{ t('ui.loading') }}</p>
+              <el-select :model-value="workspace.plugin_preset == null ? 'global' : 'custom'" :disabled="pluginsStatus !== 'ready'" class="w-full" @change="updateField('plugin_preset', $event === 'global' ? null : optionalPlugins.filter(plugin => plugin.enabled).map(plugin => plugin.id))">
+                <el-option :label="t('workspaceDrawer.capabilities.globalPlugins')" value="global" />
+                <el-option :label="t('workspaceDrawer.capabilities.customPlugins')" value="custom" />
+              </el-select>
+              <el-select v-if="workspace.plugin_preset != null" :model-value="workspace.plugin_preset" :disabled="pluginsStatus !== 'ready'" multiple class="w-full" @change="updateField('plugin_preset', $event)">
+                <el-option v-for="plugin in optionalPlugins" :key="plugin.id" :label="plugin.name" :value="plugin.id" :disabled="!plugin.enabled || !plugin.loaded" />
+              </el-select>
+            </el-form-item>
+          </el-form>
+          <div class="summary-link">
+            <span>{{ t('workspaceDrawer.capabilities.memory') }}</span><strong>{{ memoryScopeSummary }}</strong>
+          </div>
+          <div class="summary-link">
+            <span>{{ t('workspaceDrawer.capabilities.tools') }}</span><strong>{{ toolSummary }}</strong>
+          </div>
+          <div class="summary-link">
+            <span>MCP</span><strong>{{ workspace.mcp_preset_id || t('workspaceDrawer.capabilities.allMcp') }}</strong>
+          </div>
         </div>
-        <div class="summary-link">
-          <span>{{ t('workspaceDrawer.capabilities.tools') }}</span><strong>{{ toolSummary }}</strong>
-        </div>
-        <div class="summary-link">
-          <span>MCP</span><strong>{{ workspace.mcp_preset_id || t('workspaceDrawer.capabilities.allMcp') }}</strong>
-        </div>
-      </section>
+      </details>
     </div>
   </el-drawer>
 </template>
@@ -115,12 +102,9 @@ import 'element-plus/es/components/drawer/style/css'
 import 'element-plus/es/components/form/style/css'
 import 'element-plus/es/components/form-item/style/css'
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
 import { settingsClient, systemClient } from '@/api/client'
 import type { PluginSnapshot } from '@/../shared/agent'
 import type { LlmProviderProfile } from '@/api/clients/settings-client'
-import type { CompanionRuntimeSnapshot } from '@/../shared/agent'
-import { parseProactiveOpportunityIdentity } from '@/../shared/proactive'
 import type { WorkspaceRecord } from '@/../shared/workspace'
 import type { CompanionRecord } from '@/api/clients/companion-client'
 import { useI18n } from '@/i18n'
@@ -131,47 +115,47 @@ const props = defineProps<{
   workspace: WorkspaceRecord
   companions: CompanionRecord[]
   activeCompanion: CompanionRecord | null
-  muted: boolean
-  runtimeSnapshot?: CompanionRuntimeSnapshot | null
 }>()
 
 const emit = defineEmits<{
   (e: 'update:visible', value: boolean): void
   (e: 'update-field', field: string, value: string | string[] | null): void
-  (e: 'set-muted', value: boolean): void
 }>()
 
 const { t } = useI18n()
 const availableProfiles = ref<Record<string, LlmProviderProfile>>({})
 const optionalPlugins = ref<PluginSnapshot[]>([])
+const capabilitiesOpen = ref(false)
+type CapabilityStatus = 'loading' | 'ready' | 'error'
+const profilesStatus = ref<CapabilityStatus>('loading')
+const pluginsStatus = ref<CapabilityStatus>('loading')
 const modelProfiles = computed(() => Object.entries(availableProfiles.value).map(([id, profile]) => ({
   id,
   label: `${id} · ${profile.model || profile.provider || id}`,
 })))
-watch(() => props.visible, async (visible) => {
-  if (!visible) return
-  try {
-    const [settings, plugins] = await Promise.all([settingsClient.load(), systemClient.agentPlugins()])
+const onCapabilitiesToggle = (event: Event) => {
+  capabilitiesOpen.value = props.visible && (event.currentTarget as HTMLDetailsElement).open
+}
+watch(() => props.visible, (visible) => { if (!visible) capabilitiesOpen.value = false }, { flush: 'sync' })
+watch(capabilitiesOpen, (open, _old, onCleanup) => {
+  if (!open) return
+  let active = true
+  onCleanup(() => { active = false })
+  profilesStatus.value = 'loading'
+  pluginsStatus.value = 'loading'
+  void settingsClient.load().then((settings) => {
+    if (!active) return
     availableProfiles.value = settings.llm.profiles || {}
+    profilesStatus.value = 'ready'
+  }).catch(() => { if (active) profilesStatus.value = 'error' })
+  void systemClient.agentPlugins().then((plugins) => {
+    if (!active) return
     optionalPlugins.value = plugins.plugins.filter(plugin => plugin.workspace_optional)
-  } catch {
-    ElMessage.error(t('workspaceDrawer.capabilities.loadFailed'))
-  }
-}, { immediate: true })
-const proactiveOpportunity = computed(() => {
-  const events = props.runtimeSnapshot?.heartbeat?.behavior_events ?? []
-  for (let index = events.length - 1; index >= 0; index -= 1) {
-    const identity = parseProactiveOpportunityIdentity(events[index])
-    if (identity) return identity
-  }
-  return null
-})
+    pluginsStatus.value = 'ready'
+  }).catch(() => { if (active) pluginsStatus.value = 'error' })
+}, { flush: 'sync' })
 const updateField = (field: string, value: string | string[] | null) => emit('update-field', field, value)
 const canonicalRoute = (panel: string) => `/w/${encodeURIComponent(props.workspace.id)}/${panel}`
-const emitMuted = (value: Event) => {
-  if (!(value.target instanceof HTMLInputElement)) return
-  emit('set-muted', value.target.checked)
-}
 
 const memoryScopeSummary = computed(() => ({
   global: t('workspaceDrawer.memoryScope.global'),
@@ -302,60 +286,7 @@ const toolSummary = computed(() => {
   text-align: right;
 }
 
-.toggle-row,
-.preset-row {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 10px 0;
-}
-
-.toggle-row > span,
-.preset-row > span {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.preset-row small {
-  color: var(--yui-muted);
-  line-height: 1.4;
-}
-
-.toggle-row input {
-  width: 18px;
-  height: 18px;
-  flex: 0 0 auto;
-  accent-color: var(--yui-primary);
-}
-
-.segmented-control {
-  display: inline-flex;
-  flex: 0 0 auto;
-  border: 1px solid var(--yui-border-strong);
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.segmented-control button {
-  min-height: 32px;
-  padding: 0 10px;
-  border: 0;
-  background: var(--yui-surface);
-  color: var(--yui-muted);
-  cursor: pointer;
-}
-
-.segmented-control button + button {
-  border-left: 1px solid var(--yui-border-strong);
-}
-
-.segmented-control button[aria-pressed='true'] {
-  background: var(--yui-primary);
-  color: #fff;
-}
+.drawer-capabilities summary { min-height: 44px; align-content: center; font-weight: 700; cursor: pointer; }
 
 .summary-link {
   padding: 10px 0;
@@ -364,10 +295,8 @@ const toolSummary = computed(() => {
   text-decoration: none;
 }
 
-.summary-link:focus-visible,
 .text-link:focus-visible,
-.segmented-control button:focus-visible,
-.toggle-row input:focus-visible {
+.drawer-capabilities summary:focus-visible {
   outline: 2px solid var(--yui-primary);
   outline-offset: 2px;
 }

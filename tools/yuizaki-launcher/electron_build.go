@@ -39,11 +39,11 @@ func (r *commandRunner) buildElectron(ctx context.Context) error {
 	if !r.cfg.devRenderer {
 		script = "build"
 	}
-	r.cfg.logger.Log("build", "正在更新应用")
+	r.cfg.logger.Detail("build", "正在重新构建界面")
 	if err := r.runNpm(ctx, "build", script); err != nil {
 		return err
 	}
-	r.cfg.logger.Log("build", "应用更新完成")
+	r.cfg.logger.Detail("build", "界面构建完成")
 	inputFingerprint, inputErr := buildFingerprint(inputs)
 	outputFingerprint, outputErr := buildFingerprint(outputs)
 	if inputErr == nil && outputErr == nil {

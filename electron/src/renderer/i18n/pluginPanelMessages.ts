@@ -8,6 +8,11 @@ import { definePanelMessages } from './definePanelMessages'
  */
 export const pluginPanelMessages = definePanelMessages({
   'zh-CN': {
+    'pluginPanel.statusUnknown': '状态未知',
+    'pluginPanel.cancelAwaiting': '已请求取消，等待执行结果',
+    'pluginPanel.checkLastError': '插件近期出错。打开插件查看最近一次错误。',
+    'pluginPanel.latestRunFailed': '最近一次运行遇到问题。',
+    'pluginPanel.technicalDetails': '技术详情',
     'pluginPanel.title': '插件管理',
     'pluginPanel.actionsAria': '插件操作',
     'pluginPanel.filterProblems': '筛选异常插件',
@@ -109,6 +114,11 @@ export const pluginPanelMessages = definePanelMessages({
     'pluginPanel.cancelFailed': '取消技能执行失败',
   },
   'en-US': {
+    'pluginPanel.statusUnknown': 'Status unknown',
+    'pluginPanel.cancelAwaiting': 'Cancellation requested · awaiting result',
+    'pluginPanel.checkLastError': 'This plugin reported an error. Open the plugin to see the latest error.',
+    'pluginPanel.latestRunFailed': 'The latest run encountered a problem.',
+    'pluginPanel.technicalDetails': 'Technical details',
     'pluginPanel.title': 'Plugin management',
     'pluginPanel.actionsAria': 'Plugin actions',
     'pluginPanel.filterProblems': 'Show problem plugins',
@@ -210,6 +220,11 @@ export const pluginPanelMessages = definePanelMessages({
     'pluginPanel.cancelFailed': 'Failed to cancel the skill execution',
   },
   'ja-JP': {
+    'pluginPanel.statusUnknown': '状態不明',
+    'pluginPanel.cancelAwaiting': 'キャンセルを要求済み・結果待ち',
+    'pluginPanel.checkLastError': 'プラグインでエラーが発生しました。プラグインを開いて最新のエラーを確認してください。',
+    'pluginPanel.latestRunFailed': '最新の実行で問題が発生しました。',
+    'pluginPanel.technicalDetails': '技術情報',
     'pluginPanel.title': 'プラグイン管理',
     'pluginPanel.actionsAria': 'プラグイン操作',
     'pluginPanel.filterProblems': '異常のあるプラグインを表示',

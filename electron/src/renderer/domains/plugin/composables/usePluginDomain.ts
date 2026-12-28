@@ -23,7 +23,7 @@ export function usePluginDomain() {
       const state = stateMap.value.get(plugin.id)
       return {
         ...plugin,
-        status: state?.status ?? 'loaded',
+        status: state?.status,
         routeCount: plugin.routes?.length ?? 0,
         toolCount: plugin.toolCapabilities?.length ?? 0,
         activeCount: state?.activeExecutions.length ?? 0,

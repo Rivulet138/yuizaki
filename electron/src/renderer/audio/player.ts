@@ -7,6 +7,7 @@ import { normalizePlaybackUrl, preparePcmPlayback, type QueuedAudio } from './pl
 import { PlaybackQueue } from './playback-queue'
 import { PlaybackTimeline } from './playback-timeline'
 import { PlaybackLipSync } from './playback-lip-sync'
+import { bindPlaybackMute } from './playback-mute'
 export { buildPcmS16leEnvelope, pcmS16leToWavBlob } from './pcm-audio-utils'
 export type { PcmLipSyncEnvelope } from './pcm-audio-utils'
 
@@ -64,9 +65,10 @@ export class AudioPlayer {
   private segmentProgressHandler: (() => void) | null = null
   private segmentMetadataHandler: (() => void) | null = null
 
-  constructor() {
+  constructor(bindOutput?: typeof bindPlaybackMute) {
     this.audioElement = new Audio()
     this.lipSync = new PlaybackLipSync(this.audioElement)
+    bindOutput?.(this.audioElement)
   }
 
   async play(audioUrl: string, detail: Omit<TtsPlaybackDetail, 'audio_url'> = { version: 1 }): Promise<void> {
@@ -366,7 +368,7 @@ let globalPlayer: AudioPlayer | null = null
 
 export function getAudioPlayer(): AudioPlayer {
   if (!globalPlayer) {
-    globalPlayer = new AudioPlayer()
+    globalPlayer = new AudioPlayer(bindPlaybackMute)
   }
   return globalPlayer
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -47,6 +48,7 @@ type launcherConfig struct {
 	noQdrant          bool
 	smoke             bool
 	checkOnly         bool
+	pauseOnError      bool
 	serverHost        string
 	serverPort        string
 	serverFallbacks   string
@@ -139,7 +141,7 @@ func loadDotEnv(path string, values map[string]string) {
 	}
 }
 
-func newConfig() (*launcherConfig, error) {
+func newConfig(args []string, output io.Writer, pauseByDefault bool) (*launcherConfig, error) {
 	rootDir, err := resolveProjectRoot()
 	if err != nil {
 		return nil, err
@@ -172,51 +174,22 @@ func newConfig() (*launcherConfig, error) {
 		renderFallbacks:   envOrMap(env, "RENDERER_PORT_FALLBACKS", "5174,5175,5176,5177"),
 		mcpPort:           envOrMap(env, "MCP_PORT", defaultMCPPort),
 		autoInstall:       true,
+		pauseOnError:      pauseByDefault,
 		env:               env,
 		mcpVaultURLPinned: strings.TrimSpace(env["YUIZAKI_MCP_VAULT_URL"]) != "",
 	}
 
-	flagSet := flag.NewFlagSet(filepath.Base(os.Args[0]), flag.ExitOnError)
-	flagSet.BoolVar(&cfg.withMCP, "with-mcp", cfg.withMCP, "start MCP service")
-	flagSet.BoolVar(&cfg.noOpen, "no-open", false, "do not open the panel URL")
-	flagSet.BoolVar(&cfg.noShowPet, "no-show-pet", false, "do not restore the desktop pet layer")
-	flagSet.BoolVar(&cfg.browserOnly, "browser-only", true, "open the browser frontend without showing Electron windows")
-	electronUI := flagSet.Bool("electron-ui", false, "show the Electron control panel and desktop pet")
-	flagSet.BoolVar(&cfg.noQdrant, "no-qdrant", cfg.noQdrant, "skip Qdrant Docker auto-start")
-	withQdrant := flagSet.Bool("with-qdrant", false, "start Qdrant Docker when memory backend needs it")
-	flagSet.BoolVar(&cfg.smoke, "smoke", false, "run lightweight smoke checks after startup")
-	flagSet.BoolVar(&cfg.checkOnly, "check", false, "run startup preflight checks only")
-	noInstall := flagSet.Bool("no-install", false, "disable automatic dependency installation")
-	noMCP := flagSet.Bool("no-mcp", false, "do not start MCP service")
-	noDevRenderer := flagSet.Bool("no-dev-renderer", false, "serve built renderer through Electron control server")
-	devRenderer := flagSet.Bool("dev-renderer", cfg.devRenderer, "start Vite dev renderer")
-	if err := flagSet.Parse(os.Args[1:]); err != nil {
-		return nil, err
-	}
-	if *noMCP {
-		cfg.withMCP = false
-	}
-	if *noDevRenderer {
-		cfg.devRenderer = false
-	} else {
-		cfg.devRenderer = *devRenderer
-	}
-	if *withQdrant {
-		cfg.noQdrant = false
-	}
-	if *noInstall {
-		cfg.autoInstall = false
-	}
-	if *electronUI {
-		cfg.browserOnly = false
+	if err := parseStartOptions(cfg, args, output); err != nil {
+		return nil, &launcherUsageError{err}
 	}
 
 	logger, err := newLogHub(cfg.logDir)
 	if err != nil {
+		primaryErr := err
 		cfg.logDir = fallbackLauncherLogDir(rootDir)
 		logger, err = newLogHub(cfg.logDir)
 		if err == nil {
-			fmt.Fprintf(os.Stderr, "[日志] 已切换至可写目录 %s\n", cfg.logDir)
+			fmt.Fprintf(os.Stderr, "[日志] 主日志不可写（%v），已切换至 %s\n", primaryErr, cfg.logDir)
 		}
 	}
 	if err != nil {
@@ -298,6 +271,43 @@ func newConfig() (*launcherConfig, error) {
 	cfg.refreshURLs()
 
 	return cfg, nil
+}
+
+func parseStartOptions(cfg *launcherConfig, args []string, output io.Writer) error {
+	flags := flag.NewFlagSet("start", flag.ContinueOnError)
+	flags.SetOutput(output)
+	flags.Usage = func() {
+		fmt.Fprintln(output, "Usage: YuizakiLauncher [start [OPTIONS] | setup | status | stop | logs [-f] | install-desktop | remove-desktop | help]")
+		fmt.Fprintln(output, "setup configures python/.env; start can install dependencies, build the UI and start services.")
+		fmt.Fprintln(output, "\nStart options:")
+		flags.PrintDefaults()
+	}
+	flags.BoolVar(&cfg.browserOnly, "browser-only", true, "use browser UI (default); Electron still runs the control service")
+	electronUI := flags.Bool("electron-ui", false, "enable native windows and restore the desktop pet; browser still opens unless --no-open")
+	flags.BoolVar(&cfg.noOpen, "no-open", false, "do not open the browser automatically")
+	flags.BoolVar(&cfg.noShowPet, "no-show-pet", false, "skip launcher pet restoration; Electron may still restore saved visibility")
+	flags.BoolVar(&cfg.checkOnly, "check", false, "check dependencies only; do not install, build, migrate or start services")
+	flags.BoolVar(&cfg.smoke, "smoke", false, "start services and check API readiness; in desktop mode also check the restored pet")
+	noInstall := flags.Bool("no-install", false, "disable automatic dependency installation, not builds or migrations")
+	flags.BoolVar(&cfg.pauseOnError, "pause-on-error", cfg.pauseOnError, "wait for Enter on startup failure if stdin is a terminal")
+	flags.BoolVar(&cfg.withMCP, "with-mcp", cfg.withMCP, "enable the optional local Playwright MCP sidecar")
+	noMCP := flags.Bool("no-mcp", false, "disable the local MCP sidecar, overriding --with-mcp")
+	flags.BoolVar(&cfg.noQdrant, "no-qdrant", cfg.noQdrant, "skip Docker auto-start without changing the memory configuration")
+	withQdrant := flags.Bool("with-qdrant", false, "request Qdrant Docker auto-start on Windows, overriding --no-qdrant")
+	flags.BoolVar(&cfg.devRenderer, "dev-renderer", cfg.devRenderer, "serve the renderer from the local Vite development server")
+	noDevRenderer := flags.Bool("no-dev-renderer", false, "serve built assets, overriding --dev-renderer")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("unexpected start argument: %q", flags.Arg(0))
+	}
+	cfg.withMCP = cfg.withMCP && !*noMCP
+	cfg.devRenderer = cfg.devRenderer && !*noDevRenderer
+	cfg.noQdrant = cfg.noQdrant && !*withQdrant
+	cfg.autoInstall = cfg.autoInstall && !*noInstall
+	cfg.browserOnly = cfg.browserOnly && !*electronUI
+	return nil
 }
 
 func (cfg *launcherConfig) refreshURLs() {

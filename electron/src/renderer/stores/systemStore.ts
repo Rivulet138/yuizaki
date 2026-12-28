@@ -49,8 +49,8 @@ export const useSystemStore = defineStore('system', () => {
   let healthCheckInFlight = false
   let pendingHealthCheck: (() => void) | null = null
   let visibilityHandler: (() => void) | null = null
-  let checkingControl = false
-  let checkingPython = false
+  let serviceCheckSequence = 0
+  let serviceCheck: Promise<void> | null = null
 
   const checkControlByHttp = async (): Promise<{ healthy: boolean; error: string | null }> => {
     try {
@@ -86,54 +86,23 @@ export const useSystemStore = defineStore('system', () => {
     }
   }
 
-  const checkControl = async (shouldCommit: () => boolean = () => true): Promise<void> => {
-    if (checkingControl) return
-    checkingControl = true
-    try {
-      const result = await checkControlByHttp()
-      if (shouldCommit()) {
-        controlRunning.value = result.healthy
-        controlHealthError.value = result.error
-        if (result.healthy) {
-          controlLastHealthyAt.value = Date.now()
-        }
-      }
-    } catch {
-      if (shouldCommit()) {
-        controlRunning.value = false
-        controlHealthError.value = 'Control server health check failed'
-      }
-    } finally {
-      if (shouldCommit()) statusChecked.value = true
-      checkingControl = false
-    }
-  }
-
-  const checkPython = async (shouldCommit: () => boolean = () => true): Promise<void> => {
-    if (checkingPython) return
-    checkingPython = true
-    try {
-      const result = await checkPythonByHttp()
-      if (shouldCommit()) {
-        pythonRunning.value = result.healthy
-        pythonHealthError.value = result.error
-        if (result.healthy) {
-          pythonLastHealthyAt.value = Date.now()
-        }
-      }
-    } catch {
-      if (shouldCommit()) {
-        pythonRunning.value = false
-        pythonHealthError.value = 'Python backend health check failed'
-      }
-    } finally {
-      if (shouldCommit()) statusChecked.value = true
-      checkingPython = false
-    }
-  }
-
-  const checkLocalServices = async (shouldCommit: () => boolean = () => true): Promise<void> => {
-    await Promise.all([checkControl(shouldCommit), checkPython(shouldCommit)])
+  const refreshServiceStatus = (force = false): Promise<void> => {
+    if (serviceCheck && !force) return serviceCheck
+    const sequence = ++serviceCheckSequence
+    serviceCheck = Promise.all([checkControlByHttp(), checkPythonByHttp()]).then(([control, python]) => {
+      if (sequence !== serviceCheckSequence) return
+      const checkedAt = Date.now()
+      controlRunning.value = control.healthy
+      controlHealthError.value = control.error
+      if (control.healthy) controlLastHealthyAt.value = checkedAt
+      pythonRunning.value = python.healthy
+      pythonHealthError.value = python.error
+      if (python.healthy) pythonLastHealthyAt.value = checkedAt
+      statusChecked.value = true
+    }).finally(() => {
+      if (sequence === serviceCheckSequence) serviceCheck = null
+    })
+    return serviceCheck
   }
 
   const startHealthCheck = (
@@ -161,7 +130,7 @@ export const useSystemStore = defineStore('system', () => {
       wsConnected.value = checkWs()
       sioConnected.value = checkSio()
       try {
-        await checkLocalServices(() => generation === healthCheckGeneration)
+        await refreshServiceStatus()
       } finally {
         healthCheckInFlight = false
       }
@@ -196,11 +165,13 @@ export const useSystemStore = defineStore('system', () => {
   ) => {
     wsConnected.value = checkWs()
     sioConnected.value = checkSio()
-    await checkLocalServices()
+    await refreshServiceStatus()
   }
 
   const stopHealthCheck = () => {
     healthCheckGeneration += 1
+    serviceCheckSequence += 1
+    serviceCheck = null
     pendingHealthCheck = null
     if (statusTimer) {
       clearTimeout(statusTimer)
@@ -300,6 +271,7 @@ export const useSystemStore = defineStore('system', () => {
     visualCaptureReason,
     visualAnalysisLatencyMs,
     startHealthCheck,
+    refreshServiceStatus,
     refreshStatus,
     stopHealthCheck,
     setVisualPerceptionEnabled,

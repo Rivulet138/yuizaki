@@ -379,6 +379,42 @@ class ActivityOpportunityStoreMixin:
             "expires_at": str(row["expires_at"] or ""),
         }
 
+    @staticmethod
+    def _latest_delivered_locked(
+        conn: sqlite3.Connection, workspace: str, now: float,
+    ) -> sqlite3.Row | None:
+        # Once superseded, an older delivery stays unavailable when the latest expires.
+        row = conn.execute(
+            """SELECT o.job_id, o.request_id, o.frame_id, o.source_kind, f.source_id,
+                      MIN(COALESCE(o.expires_at, f.expires_at), f.expires_at) AS expires_at
+               FROM proactive_opportunities AS o
+               LEFT JOIN activity_frames AS f
+                 ON f.workspace_id = o.workspace_id AND f.frame_id = o.frame_id
+                AND f.source_kind = o.source_kind
+               WHERE o.workspace_id = ? AND o.status = 'delivered'
+               ORDER BY o.resolved_at DESC, o.job_id DESC LIMIT 1""",
+            (workspace,),
+        ).fetchone()
+        if row is None or row["expires_at"] is None or row["expires_at"] <= now:
+            return None
+        return row
+
+    def latest_delivered_opportunity(self, workspace_id: str) -> dict[str, Any] | None:
+        workspace = _bounded_id(workspace_id, "workspaceId")
+        with self._lock, self._connect() as conn:
+            row = self._latest_delivered_locked(conn, workspace, time.time())
+        if row is None:
+            return None
+        return {
+            "jobId": row["job_id"],
+            "requestId": row["request_id"],
+            "frameId": row["frame_id"],
+            "sourceKind": row["source_kind"],
+            "sourceId": row["source_id"],
+            "triggerReason": row["source_kind"],
+            "expiresAt": row["expires_at"],
+        }
+
     def list_pending_opportunities(self) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(

@@ -170,7 +170,7 @@ async def dispatch_plugin_proactive_message(
             "reason": "generation_replaced",
         }
     if server.tts_client:
-        await server._run_tts_for_generation(runtime_session_id, target_sid)
+        await server._run_tts_for_generation(runtime_session_id, target_sid, workspace_id=workspace_id)
     if not server._generation_is_current(gen):
         return {
             "ok": False,

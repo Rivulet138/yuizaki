@@ -1,4 +1,6 @@
 import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
+import { t } from '@/i18n'
+import { describeFailure } from '@/shared/errors/describe-error'
 
 /** Page-owned refreshes and timers pause while a KeepAlive view is hidden. */
 export const usePanelLifecycle = (refresh: () => Promise<unknown>, pause: () => void = () => {}) => {
@@ -18,7 +20,7 @@ export const usePanelLifecycle = (refresh: () => Promise<unknown>, pause: () => 
     }).then(() => {
       if (request === generation && active.value) lastUpdated.value = new Date().toLocaleString()
     }).catch((error: unknown) => {
-      if (request === generation && active.value) refreshError.value = error instanceof Error ? error.message : String(error)
+      if (request === generation && active.value) refreshError.value = describeFailure(error, t('ui.loadFailed'))
     }).finally(() => { if (request === generation) pending = null })
     return pending
   }

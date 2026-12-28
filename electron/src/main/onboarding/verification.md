@@ -27,8 +27,8 @@ PythonService 仍使用 2000ms `/api/ping`。managed runtime identity / generati
 - control `/api/health` 只表示 `yuizaki-control` liveness；不承诺 Python 或模型就绪。
 - Python `/api/ping` 是进程存活；Python `/health` 是依赖检查；`/api/readiness` 是聊天就绪。Deploy 分别显示，不能用 control ok 推导全部健康。
 - 浏览器与 Electron 都可通过 onboarding 启动；停止仍需 Electron 能力或进程管理方。浏览器启动调用 `/api/onboarding/backend/start`，不再显示不能启动的旧结论。
-- 引导可以重新全量扫描；显示本轮起止时间、各 probe 的来源/预算/可用的测量时间。Python onboarding 的 `receivedAt` 只表示 Electron 收到结果，不能当作 provider 的实际测量时间。部分 retry 保留未重测结果原时间。
-- `yuizaki.onboarding.completed.v1` 保留旧的关闭流程兼容行为；新的 `yuizaki.onboarding.outcome.v1` 单独存 `passed` 或 `skipped`、runId、时间与 optionalSkipped。关闭/跳过不伪造 probe 通过。
+- 启动和首启仅检查文本必需项；完整扫描、批量重试和每项来源/时间/预算在运行诊断。Python onboarding 的 `receivedAt` 只表示 Electron 收到结果，不能当作 provider 的实际测量时间。扫描不会覆写用户手动设备检测记录。
+- 前端只使用 `yuizaki.onboarding.completed.v1` 记住用户已经离开首次设置。跳过不伪造 probe 通过，重复引导及其客户端 outcome 记录不再使用。
 - 浏览器设备报告 `POST /api/onboarding/device-probe` 写回 coordinator；矛盾的 outcome/messageCode 返回 400。麦克风捕获成功、扬声器测试播放完成仍不等于用户已经确认听见声音。
 
 ## SVC 契约

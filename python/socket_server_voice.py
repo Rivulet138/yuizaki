@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from typing import cast
 
 from modules.llm.client import LLMClient
+from modules.tts.companion_voice import CompanionVoiceOverride
 from modules.tts.synthesizer import TTSClient
 
 logger = logging.getLogger("socket-server")
@@ -15,8 +16,12 @@ def _as_text(value: object, default: str = "") -> str:
     return value if isinstance(value, str) else default
 
 
-def _tts_language_name(client: TTSClient) -> str:
-    configured = _as_text(client.status_snapshot().get("configured_language"), "ja").strip().lower()
+def _tts_language_name(client: TTSClient, voice: CompanionVoiceOverride | None) -> str | None:
+    configured = voice.lang if voice else None
+    if configured is None:
+        configured = _as_text(client.status_snapshot().get("configured_language"), "ja").strip().lower()
+    if configured == "auto":
+        return None
     return {
         "zh": "Chinese",
         "cn": "Chinese",
@@ -24,7 +29,6 @@ def _tts_language_name(client: TTSClient) -> str:
         "jp": "Japanese",
         "en": "English",
         "ko": "Korean",
-        "auto": "Japanese",
     }.get(configured, configured or "Japanese")
 
 

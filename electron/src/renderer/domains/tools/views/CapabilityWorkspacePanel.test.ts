@@ -93,10 +93,10 @@ describe('CapabilityWorkspacePanel', () => {
       searchText: '', filterKind: 'mcp-tool' as CapabilityKind | '', filterRisk: '' as CapabilityRiskLevel | '',
       filterApproval: 'all' as 'all' | 'required' | 'free', activeFilterLabel: 'MCP tools',
       sourceCards: [{ kind: '' as const, title: 'All', count: 1 }, { kind: 'mcp-tool' as const, title: 'MCP', count: 1 }],
-      riskOptions: [{ value: 'high' as const, label: 'High risk' }], loadingSnapshots: false, loadingCapabilities: false,
+      riskOptions: [{ value: 'high' as const, label: 'High risk' }], loadingCapabilities: false,
       capabilityLoadError: 'Network unavailable', filteredCapabilities: [capability], selectedCapability: capability, presentation,
     })
-    const events = { search: vi.fn(), kind: vi.fn(), risk: vi.fn(), approval: vi.fn(), source: vi.fn(), select: vi.fn(), refresh: vi.fn(), retry: vi.fn(), manage: vi.fn() }
+    const events = { search: vi.fn(), kind: vi.fn(), risk: vi.fn(), approval: vi.fn(), select: vi.fn(), refresh: vi.fn() }
     const filename = new URL('./CapabilityWorkspacePanel.vue', import.meta.url)
     const { descriptor } = parse(readFileSync(filename, 'utf8'))
     const compiled = compileTemplate({
@@ -122,8 +122,7 @@ describe('CapabilityWorkspacePanel', () => {
         'onUpdate:filterKind': events.kind,
         'onUpdate:filterRisk': events.risk,
         'onUpdate:filterApproval': events.approval,
-        onSourceChange: events.source, onSelect: events.select, onRefresh: events.refresh,
-        onRetry: events.retry, onManageMcp: events.manage,
+        onSelect: events.select, onRefresh: events.refresh,
       }),
     }))
     const iconStub = defineComponent({ setup: () => () => h('i') })
@@ -137,8 +136,9 @@ describe('CapabilityWorkspacePanel', () => {
     try {
       expect(textOf(root)).toContain('Capability description')
       expect(textOf(root)).toContain('test.capability')
-      expect(textOf(root)).toContain('Network unavailable')
-      expect(findAll(root, item => item.tag === 'button')).toHaveLength(4)
+      expect(textOf(root)).toContain('tools.capabilityRefreshHint')
+      expect(findAll(root, item => item.tag === 'el-alert').some(item => textOf(item).includes('Network unavailable'))).toBe(false)
+      expect(findAll(root, item => item.tag === 'button')).toHaveLength(2)
 
       findAll(root, item => item.tag === 'input')[0]?.props.onInput?.({ target: { value: 'capability' } })
       const selects = findAll(root, item => item.tag === 'select')
@@ -150,17 +150,12 @@ describe('CapabilityWorkspacePanel', () => {
       expect(events.kind).toHaveBeenCalledWith('mcp-tool')
       expect(events.risk).toHaveBeenCalledWith('high')
       expect(events.approval).toHaveBeenCalledWith('required')
-      expect(events.source).toHaveBeenCalledOnce()
 
       const buttons = findAll(root, item => item.tag === 'button')
       const click = (item: HostNode | undefined) => (item?.props.onClick as ((event: object) => void) | undefined)?.({ stopPropagation() {} })
-      click(buttons.find(item => textOf(item).includes('tools.manageMcp')))
       click(buttons.find(item => textOf(item).includes('tools.refreshCapabilities')))
-      click(buttons.find(item => textOf(item).includes('tools.retry')))
       click(buttons.find(item => textOf(item).includes('Test capability')))
-      expect(events.manage).toHaveBeenCalledOnce()
       expect(events.refresh).toHaveBeenCalledOnce()
-      expect(events.retry).toHaveBeenCalledOnce()
       expect(events.select).toHaveBeenCalledWith('test.capability')
     } finally {
       app.unmount()

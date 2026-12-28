@@ -79,6 +79,7 @@ class RuntimeHandlers:
     activity_frames_rebuild: Callable[..., Any]
     activity_frame_delete: Callable[..., Any]
     proactive_feedback: Callable[..., Any]
+    proactive_feedback_opportunity: Callable[..., Any]
     proactive_feedback_summary: Callable[..., Any]
     capabilities_state: Callable[..., Any]
     provider_registry: Callable[..., Any]
@@ -341,6 +342,7 @@ def build_runtime_handlers(
         activity_frames_rebuild=activity_endpoints["rebuild"],
         activity_frame_delete=activity_endpoints["delete_frame"],
         proactive_feedback=activity_endpoints["feedback"],
+        proactive_feedback_opportunity=activity_endpoints["feedback_opportunity"],
         proactive_feedback_summary=activity_endpoints["feedback_summary"],
         capabilities_state=build_capabilities_state_endpoint(
             tool_registry_provider=lambda: sio_server.runtime.tool_registry if sio_server.runtime else None,
@@ -485,6 +487,7 @@ def build_system_router_from_handlers(
         activity_frames_rebuild_handler=handlers.activity_frames_rebuild,
         activity_frame_delete_handler=handlers.activity_frame_delete,
         proactive_feedback_handler=handlers.proactive_feedback,
+        proactive_feedback_opportunity_handler=handlers.proactive_feedback_opportunity,
         proactive_feedback_summary_handler=handlers.proactive_feedback_summary,
         capabilities_state_handler=handlers.capabilities_state,
         provider_registry_handler=handlers.provider_registry,

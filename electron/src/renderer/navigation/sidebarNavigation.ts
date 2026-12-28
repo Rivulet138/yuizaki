@@ -1,83 +1,55 @@
-import { t } from '@/i18n'
-
-export type SidebarNavigationItem = {
-  id: string
-}
-
-export type SidebarNavigationGroup<T extends SidebarNavigationItem> = {
-  id: string
-  label: string
-  hint: string
-  items: T[]
-}
+import type { StaticNavigationModuleId } from '../../shared/navigation'
 
 export const primarySidebarMenuIds = ['chat', 'memory', 'settings'] as const
 
-// Runtime diagnostics remain reachable through direct links, but do not occupy
-// the compact browser sidebar alongside user-facing settings.
-export const hiddenSidebarMenuIds = ['infrastructure', 'deploy'] as const
+// Appearance, persona, and permission revocation are user controls, not diagnostics.
+export const companionSettingsDestinations = ['pet', 'prompt', 'agent-governance'] as const satisfies readonly StaticNavigationModuleId[]
 
-// Labels are lazy getters, not plain strings: this module is imported from plain
-// .ts call sites where `computed` is not available, and the getters are read on
-// every navigation rebuild so the labels follow the active locale.
-export const advancedSidebarGroups = [
-  {
-    id: 'companion',
-    get label(): string { return t('nav.groupCompanion') },
-    get hint(): string { return t('nav.hintCompanion') },
-    ids: ['prompt', 'pet', 'persona-memory'],
-  },
-  {
-    id: 'tools',
-    get label(): string { return t('nav.groupTools') },
-    get hint(): string { return t('nav.hintTools') },
-    ids: ['tool', 'svc', 'plugins'],
-  },
-  {
-    id: 'audit',
-    get label(): string { return t('nav.groupAudit') },
-    get hint(): string { return t('nav.hintAudit') },
-    ids: ['agent-trace', 'agent-governance'],
-  },
-  {
-    id: 'settings',
-    get label(): string { return t('nav.groupSettings') },
-    get hint(): string { return t('nav.hintSettings') },
-    ids: ['i18n'],
-  },
-] as const
+// SVC already has a settings section; deployment is part of infrastructure.
+export const advancedSettingsDestinations = [
+  'tool', 'plugins', 'agent-trace', 'persona-memory', 'infrastructure', 'i18n',
+] as const satisfies readonly StaticNavigationModuleId[]
 
-export const buildSidebarNavigation = <T extends SidebarNavigationItem>(menus: readonly T[]): {
-  primary: T[]
-  advanced: Array<SidebarNavigationGroup<T>>
-} => {
-  const byId = new Map(menus.map((menu) => [menu.id, menu]))
-  const primary = primarySidebarMenuIds.flatMap((id) => {
-    const menu = byId.get(id)
+export const advancedFeatureDestinations = [
+  { id: 'agent-governance', view: 'connectors', labelKey: 'governance.view.connectors' },
+  { id: 'agent-governance', view: 'mcp', label: 'MCP' },
+  { id: 'agent-governance', view: 'extensions', labelKey: 'governance.view.extensions' },
+  { id: 'tool', view: 'stream', labelKey: 'tools.view.stream' },
+  { id: 'tool', view: 'skills', labelKey: 'tools.view.skills' },
+  { id: 'agent-trace', view: 'schedules', labelKey: 'trace.schedules.title' },
+] as const satisfies readonly { id: StaticNavigationModuleId; view: string; labelKey?: string; label?: string }[]
+
+const sidebarPanelSections = [
+  { labelKey: 'nav.groupCompanion', hintKey: 'nav.hintCompanion', ids: ['prompt', 'pet', 'persona-memory'] },
+  { labelKey: 'nav.groupRuntime', hintKey: 'nav.hintRuntime', ids: ['infrastructure'] },
+  { labelKey: 'nav.groupTools', hintKey: 'nav.hintTools', ids: ['tool', 'plugins'] },
+  { labelKey: 'nav.groupAudit', hintKey: 'nav.hintAudit', ids: ['agent-trace', 'agent-governance'] },
+  { labelKey: 'nav.groupSettings', hintKey: 'nav.hintSettings', ids: ['i18n'] },
+] as const satisfies readonly { labelKey: string; hintKey: string; ids: readonly StaticNavigationModuleId[] }[]
+
+const menusById = <T extends { id: string }>(menus: readonly T[], ids: readonly string[]): T[] =>
+  ids.flatMap((id) => {
+    const menu = menus.find((entry) => entry.id === id)
     return menu ? [menu] : []
   })
-  const remaining = new Set(menus.map((menu) => menu.id))
-  primary.forEach((menu) => remaining.delete(menu.id))
 
-  const advanced: Array<SidebarNavigationGroup<T>> = advancedSidebarGroups.flatMap((group) => {
-    const items = group.ids.flatMap((id) => {
-      const menu = byId.get(id)
-      return menu && remaining.has(menu.id) ? [menu] : []
-    })
-    items.forEach((menu) => remaining.delete(menu.id))
-    return items.length ? [{ id: group.id, label: group.label, hint: group.hint, items }] : []
+export const primarySidebarMenus = <T extends { id: string }>(menus: readonly T[]): T[] =>
+  menusById(menus, primarySidebarMenuIds)
+
+export const panelSidebarGroups = <T extends { id: string }>(menus: readonly T[]) =>
+  sidebarPanelSections.flatMap(({ labelKey, hintKey, ids }) => {
+    const items = menusById(menus, ids)
+    return items.length ? [{ labelKey, hintKey, items }] : []
   })
-  hiddenSidebarMenuIds.forEach((id) => remaining.delete(id))
-  const otherItems = menus.filter((menu) => remaining.has(menu.id))
-  if (otherItems.length) advanced.push({ id: 'other', label: t('nav.groupOther'), hint: t('nav.hintOther'), items: otherItems })
 
-  return { primary, advanced }
+export const buildSidebarRoute = (workspaceId: string, menuId: string, view?: string): string =>
+  `/w/${encodeURIComponent(workspaceId)}/${encodeURIComponent(menuId)}${view ? `?view=${encodeURIComponent(view)}` : ''}`
+
+export function resolveSidebarView<T extends string>(
+  query: string | null | (string | null)[] | undefined,
+  views: readonly { id: T }[],
+  defaultView: T,
+): T {
+  const requested = Array.isArray(query) ? query[0] : query
+  return views.find(({ id }) => id === requested)?.id ?? defaultView
 }
-
-export const isPrimarySidebarMenu = (menuId: string): boolean => (
-  primarySidebarMenuIds.some((id) => id === menuId)
-)
-
-export const buildSidebarRoute = (workspaceId: string, menuId: string): string => (
-  `/w/${encodeURIComponent(workspaceId)}/${encodeURIComponent(menuId)}`
-)

@@ -96,6 +96,7 @@ electron/out/
 electron/.vite/
 *.tsbuildinfo
 /YuizakiLauncher.exe
+/Yuizaki Source.lnk
 /YuizakiLauncher
 /tools/yuizaki-launcher/yuizaki-launcher
 /tools/yuizaki-launcher/yuizaki-launcher.exe

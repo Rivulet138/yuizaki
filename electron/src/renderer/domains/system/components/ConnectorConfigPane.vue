@@ -43,7 +43,10 @@
         <p v-if="qqBridge?.installed && !qqBridge?.signServerConfigured" class="connector-hint connector-hint-error">
           {{ t('connectorPane.bridge.signServerMissing') }}
         </p>
-        <p v-if="qqBridge?.lastError" class="connector-hint connector-hint-error">{{ qqBridge?.lastError }}</p>
+        <div v-if="qqBridge?.lastError" class="connector-hint connector-hint-error">
+          <span>{{ t('connectorPane.operationFailed') }}</span>
+          <details class="inline-diagnostic-details"><summary>{{ t('connectorPane.diagnostics') }}</summary><span>{{ qqBridge.lastError }}</span></details>
+        </div>
         <p v-else-if="!qqBridge?.installed" class="connector-hint">
           {{ t('connectorPane.bridge.riskNote') }}
         </p>
@@ -122,14 +125,20 @@
       <span>{{ t('connectorPane.recoveryRecovered', { count: connectorRecoverySnapshot(connectorId)?.recovered ?? 0 }) }}</span>
       <span>{{ t('connectorPane.recoveryFailed', { count: connectorRecoverySnapshot(connectorId)?.failed ?? 0 }) }}</span>
       <span>{{ t('connectorPane.recoveryLastRun', { time: formatRecoveryTime(connectorRecoverySnapshot(connectorId)?.lastRunAt) }) }}</span>
-      <span v-if="connectorRecoverySnapshot(connectorId)?.lastError" class="connector-recovery-error">{{ connectorRecoverySnapshot(connectorId)?.lastError }}</span>
+      <details v-if="connectorRecoverySnapshot(connectorId)?.lastError" class="inline-diagnostic-details connector-recovery-error">
+        <summary>{{ t('connectorPane.recoveryErrorDetails') }}</summary>
+        <span>{{ connectorRecoverySnapshot(connectorId)?.lastError }}</span>
+      </details>
     </div>
     <div v-if="connectorDeliveryRows(connectorId).length" class="connector-delivery-list">
       <div v-for="delivery in connectorDeliveryRows(connectorId).slice(0, 5)" :key="delivery.deliveryKey" class="connector-delivery-item">
         <div>
           <strong>{{ connectorDeliveryStatusLabel(delivery.status) }}</strong>
           <span>{{ t('connectorPane.attemptCount', { count: delivery.attemptCount }) }}</span>
-          <small v-if="delivery.lastError">{{ delivery.lastError }}</small>
+          <details v-if="delivery.lastError" class="inline-diagnostic-details">
+            <summary>{{ t('connectorPane.deliveryErrorDetails') }}</summary>
+            <small>{{ delivery.lastError }}</small>
+          </details>
           <details class="inline-diagnostic-details" v-if="delivery.eventId">
             <summary>{{ t('connectorPane.eventId') }}</summary>
             <code>{{ delivery.eventId }}</code>

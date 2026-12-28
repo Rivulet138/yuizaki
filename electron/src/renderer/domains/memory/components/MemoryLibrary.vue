@@ -36,9 +36,9 @@
       <div class="master-detail">
         <div class="memory-list" role="listbox" :aria-label="t('memoryView.libraryListAria')">
           <button v-for="doc in visibleDocs" :key="doc.id" type="button" role="option" class="memory-row" :aria-selected="selectedDoc?.id === doc.id" :class="{ hit: isQueryHit(doc) }" :data-memory-id="doc.id" @click="emit('select', doc)">
-            <span class="doc-title"><strong>{{ docTypeLabel(doc.type) }}</strong><el-tag size="small" :type="stateTagType(doc.state)">{{ memoryStateLabel(doc.state) }}</el-tag></span>
-            <p>{{ doc.text }}</p>
-            <span class="doc-meta"><span>{{ layerLabel(doc.layer) }}</span><span>{{ docSourceLabel(doc) }}</span><span>{{ docUpdatedLabel(doc) }}</span></span>
+            <span class="doc-title"><strong>{{ memoryDocTitle(doc) }}</strong><el-tag size="small" :type="stateTagType(doc.state)">{{ memoryStateLabel(doc.state) }}</el-tag></span>
+            <p>{{ memoryContentLabel(doc) }}</p>
+            <span class="doc-meta"><span v-if="!systemMemorySummary(doc)">{{ layerLabel(doc.layer) }}</span><span>{{ docSourceLabel(doc) }}</span><span>{{ docUpdatedLabel(doc) }}</span></span>
           </button>
           <button v-if="remainingCount" type="button" class="show-more" @click="emit('show-more')">{{ t('memoryView.libraryShowMore', { count: remainingCount }) }}</button>
         </div>
@@ -65,7 +65,8 @@ import 'element-plus/es/components/input/style/css'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import { t } from '@/i18n'
 import MemoryInspector from './MemoryInspector.vue'
-import { computed, ref, watch } from 'vue'
+import { memoryContentLabel, memoryDocTitle, memoryStateLabel, systemMemorySummary } from '../memory-presentation'
+import { ref, watch } from 'vue'
 import type { MemoryOperation } from '@/api/clients/memory-client'
 import type { DocSortMode, DocViewMode, MemoryDoc, MemoryInspectorDraft, MemoryLayer, MemoryOption, TagType } from './memory-panel-types'
 
@@ -97,29 +98,9 @@ const emit = defineEmits<{
   retry: []; 'show-more': []; 'reset-filters': []; 'batch-boost': []; 'batch-delete': []; 'save-inspector': []; 'reset-inspector': []; 'update-inspector-draft': [value: Partial<MemoryInspectorDraft>]
 }>()
 
-const memoryStateLabels = computed<Record<string, string>>(() => ({
-  active: t('memoryView.availableForChat'),
-  forgotten: t('memoryView.paused'),
-  expired: t('memoryView.stateExpired'),
-  scheduled: t('memoryView.stateScheduled'),
-  superseded: t('memoryView.stateSuperseded'),
-  rejected: t('memoryView.stateRejected'),
-  invalid: t('memoryView.stateInvalid'),
-}))
-const memoryStateLabel = (state?: string) => memoryStateLabels.value[String(state || 'active')] || t('memoryView.availableForChat')
-const docTypeLabels = computed<Record<string, string>>(() => ({
-  fact: t('memoryView.docTypeFact'),
-  preference: t('memoryView.docTypePreference'),
-  event: t('memoryView.docTypeEvent'),
-  promise: t('memoryView.docTypePromise'),
-  taboo: t('memoryView.docTypeTaboo'),
-  summary: t('memoryView.docTypeSummary'),
-  chat: t('memoryView.docTypeChat'),
-}))
-const docTypeLabel = (type?: string) => docTypeLabels.value[String(type || '')] || type || t('memoryView.memoryFallback')
 const layerLabel = (value?: string) => props.layers.find(layer => layer.value === value)?.label || t('memoryView.uncategorized')
 const stateTagType = (state?: string): TagType => {
-  const value = String(state || 'active')
+  const value = state
   if (value === 'active') return 'success'
   if (value === 'forgotten' || value === 'expired' || value === 'scheduled') return 'warning'
   if (value === 'invalid' || value === 'rejected') return 'danger'

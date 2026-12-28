@@ -395,6 +395,11 @@ export const toolStreamPanelMessages = definePanelMessages({
 
 export const toolStreamActionMessages = definePanelMessages({
   'zh-CN': {
+    'tools.stream.verificationLabel': '执行核对：{status}',
+    'tools.stream.verificationVerified': '已确认',
+    'tools.stream.verificationUnverified': '尚未确认',
+    'tools.stream.verificationFailed': '核对失败',
+    'tools.stream.verificationUnknown': '暂无核对结果',
     'tools.stream.moderationSummary': '{terms} 词 · {slow} · {rate}/分',
     'tools.stream.moderationSlow': '慢 {seconds}s',
     'tools.stream.moderationNoSlow': '无慢',
@@ -473,6 +478,11 @@ export const toolStreamActionMessages = definePanelMessages({
     'tools.stream.submitted': '已提交',
   },
   'en-US': {
+    'tools.stream.verificationLabel': 'Execution check: {status}',
+    'tools.stream.verificationVerified': 'Confirmed',
+    'tools.stream.verificationUnverified': 'Not confirmed',
+    'tools.stream.verificationFailed': 'Check failed',
+    'tools.stream.verificationUnknown': 'No check result',
     'tools.stream.moderationSummary': '{terms} terms · {slow} · {rate}/min',
     'tools.stream.moderationSlow': 'slow {seconds}s',
     'tools.stream.moderationNoSlow': 'no slow mode',
@@ -551,6 +561,11 @@ export const toolStreamActionMessages = definePanelMessages({
     'tools.stream.submitted': 'Submitted',
   },
   'ja-JP': {
+    'tools.stream.verificationLabel': '実行の確認：{status}',
+    'tools.stream.verificationVerified': '確認済み',
+    'tools.stream.verificationUnverified': '未確認',
+    'tools.stream.verificationFailed': '確認に失敗',
+    'tools.stream.verificationUnknown': '確認結果なし',
     'tools.stream.moderationSummary': '{terms} 語 · {slow} · {rate}/分',
     'tools.stream.moderationSlow': 'スロー {seconds}s',
     'tools.stream.moderationNoSlow': 'スローなし',

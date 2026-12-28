@@ -32,6 +32,7 @@
           <span>{{ t('memoryPanel.importSkipped') }} <strong>{{ importReport.skipped_count }}</strong> {{ t('memoryPanel.unitItems') }}</span>
           <span>{{ t('memoryPanel.importRestored') }} <strong>{{ importReport.restored_soft_forgotten_count ?? 0 }}</strong> {{ t('memoryPanel.unitItems') }}</span>
           <span>{{ t('memoryPanel.importIndexStatus') }} <strong>{{ importReport.effects?.index === 'rebuild_required' ? t('memoryPanel.indexRebuildRequired') : t('memoryPanel.indexUnchanged') }}</strong></span>
+          <el-button v-if="importReport.effects?.index === 'rebuild_required'" link type="primary" @click="handleAdvancedToolCommand('open-index')">{{ t('memoryPanel.advancedIndexTools') }}</el-button>
         </div>
         <div v-if="importReport.skipped_count" class="import-report-reasons">
           <span v-for="(count, reason) in (importReport.skipped_reason_counts || {})" :key="reason">{{ importReasonLabel(reason) }}{{ t('memoryPanel.labelSeparator') }}{{ count }}</span>
@@ -48,9 +49,14 @@
       </section>
       <p v-if="deletePreflightLoading" role="status">{{ t('memoryPanel.deletionPreflight') }}</p>
       <p v-if="deletePreflightError" role="alert">{{ deletePreflightError }}</p>
-      <details v-if="batchResults.length" class="memory-import-report" open>
+      <details v-if="batchResults.length" class="memory-import-report">
         <summary>{{ t('memoryPanel.batchResults') }} · {{ batchContext }}</summary>
-        <ul><li v-for="item in batchResults" :key="item.id"><code>{{ item.id }}</code> · {{ item.status }} · {{ item.detail }}</li></ul>
+        <ul>
+          <li v-for="item in batchResults" :key="item.id">
+            <strong>{{ t(`memoryPanel.batchStatus.${item.status}`) }}</strong> · {{ item.detail }}
+            <details><summary>{{ t('memoryPanel.recordIdDetails') }}</summary><code>{{ item.id }}</code></details>
+          </li>
+        </ul>
       </details>
       <nav class="memory-tabs" role="tablist" :aria-label="t('memoryPanel.tabsAria')">
         <button v-for="(tab, index) in memoryTabs" :id="`memory-tab-${tab.value}`" :key="tab.value" type="button" role="tab" :tabindex="activeTab === tab.value ? 0 : -1" :aria-selected="activeTab === tab.value" :aria-controls="`memory-panel-${tab.value}`" @click="activeTab = tab.value" @keydown="onMemoryTabKeydown($event, index)">
@@ -148,6 +154,7 @@ import { memoryClient } from '@/api/clients/memory-client'
 import type { MemoryDeletePreview } from '@/api/clients/memory-client'
 import type { MemoryDoc } from '../composables/useMemoryDomain'
 import { memoryIndexLabel, memoryDeletionNote, memoryIndexCleanupStatus, memoryDeletionResultText } from '../memory-feedback'
+import { memoryUpdatedLabel, systemMemorySummary } from '../memory-presentation'
 import { memoryInspectorActionsKey, type MemoryScope } from '../components/memory-panel-types'
 import { describeFailure } from '@/shared/errors/describe-error'
 import { t } from '@/i18n'
@@ -222,7 +229,7 @@ const inspectorDraft = reactive({
 })
 let memoryPanelDisposed = false
 let memoryPanelActive = false
-let memoryReadsActive = false
+const memoryReadsActive = ref(false)
 let memoryRefreshSequence = 0
 const memoryRefreshing = ref(false)
 const canReadMemory = () => !memoryPanelDisposed && memoryPanelActive && !document.hidden
@@ -295,11 +302,7 @@ const compactText = (text?: string | null, limit = 120) => {
   return `${normalized.slice(0, Math.max(0, limit - 1))}…`
 }
 
-const docUpdatedLabel = (doc: MemoryDoc) => {
-  const raw = doc.updated_at || (typeof doc.metadata?.timestamp === 'string' ? doc.metadata.timestamp : '')
-  if (!raw) return t('memoryPanel.updatedUnknown')
-  return String(raw).replace('T', ' ').slice(0, 16)
-}
+const docUpdatedLabel = memoryUpdatedLabel
 
 const stringMeta = (doc: MemoryDoc, key: string) => {
   const value = doc.metadata?.[key]
@@ -542,7 +545,7 @@ const setPendingDocId = (target: typeof forgettingDocIds | typeof restoringDocId
 
 const loadScopedDocs = () => loadDocs(scopedDocOptions())
 
-async function refreshMemoryState(): Promise<void> {
+async function refreshScopedMemoryState(): Promise<void> {
   if (!canReadMemory()) return
   const sequence = ++memoryRefreshSequence
   const context = memoryContextKey()
@@ -558,12 +561,6 @@ async function refreshMemoryState(): Promise<void> {
       loadForgottenDocs(options),
       loadCandidates(options),
     ])
-    if (!isCurrent()) return
-    try {
-      await refreshIndexStatus()
-    } catch (error) {
-      console.debug('[MemoryPanel] failed to refresh index status:', error)
-    }
   } finally {
     if (isCurrent()) {
       memoryRefreshing.value = false
@@ -572,16 +569,30 @@ async function refreshMemoryState(): Promise<void> {
   }
 }
 
+async function refreshMaintenanceStatus(): Promise<void> {
+  try {
+    await refreshIndexStatus()
+  } catch (error) {
+    console.debug('[MemoryPanel] failed to refresh index status:', error)
+  }
+}
+
+async function refreshMemoryAndMaintenance(): Promise<void> {
+  await Promise.all([refreshScopedMemoryState(), refreshMaintenanceStatus()])
+}
+
+async function refreshMemoryState(): Promise<void> {
+  await (advancedToolsVisible.value ? refreshMemoryAndMaintenance() : refreshScopedMemoryState())
+}
+
 const {
   indexStatus, indexStatusLabel, indexAvailabilityLabel, indexStatusTone, indexStatusRefreshing,
-  displayedRebuildJob, rebuildMonitorError, rebuildIndexLoading, refreshIndexStatus,
+  displayedRebuildJob, hasOngoingRebuild, rebuildMonitorError, rebuildIndexLoading, refreshIndexStatus,
   checkMemoryIndexStatus, invalidateIndexStatusRead, stopRebuildMonitoring, rebuildMemoryIndex, cancelMemoryIndexRebuild,
 } = useMemoryIndex({
   canReadMemory,
   isDisposed: () => memoryPanelDisposed,
-  getDocCount: () => docs.value.length,
-  isLoadingDocs: () => docsRequest.loading,
-  refreshMemoryState,
+  refreshAfterRebuild: refreshMemoryAndMaintenance,
 })
 
 const {
@@ -601,6 +612,12 @@ const handleAdvancedToolCommand = (command: string) => {
   if (command === 'open-index') advancedToolsVisible.value = true
   if (command === 'export') void exportMemory()
   if (command === 'import') memoryImportInput.value?.click()
+}
+
+const openRequestedIndexTools = () => {
+  if (memoryPanelActive && route.name === 'memory' && route.params.workspaceId === activeWorkspace.value.id && route.query.view === 'index') {
+    advancedToolsVisible.value = true
+  }
 }
 
 const decideReviewCandidate = async ({ doc, decision }: { doc: MemoryDoc; decision: 'approve' | 'reject' }) => {
@@ -989,7 +1006,10 @@ const restoreForgottenDoc = async (id: string) => {
   }
 }
 
-const docScopeLabel = (doc: MemoryDoc) => scopeLabel(typeof doc.metadata?.scope === 'string' ? doc.metadata.scope : currentMemoryScope.value)
+const docScopeLabel = (doc: MemoryDoc) => {
+  const scope = doc.scope || stringMeta(doc, 'scope') || currentMemoryScope.value
+  return ['workspace', 'session', 'global'].includes(scope) ? scopeLabel(scope) : t('memoryView.scopeUnknown')
+}
 
 const docSourceValue = (doc: MemoryDoc) => {
   const source = stringMeta(doc, 'source')
@@ -1001,7 +1021,8 @@ const docSourceValue = (doc: MemoryDoc) => {
 }
 
 const docSourceLabel = (doc: MemoryDoc) => {
-  const label = docSourceValue(doc)
+  if (systemMemorySummary(doc)) return t('memoryView.snapshotSource')
+  const source = doc.source || stringMeta(doc, 'source')
   const labels: Record<string, string> = {
     manual: t('memoryPanel.sourceShortManual'),
     session: t('memoryPanel.sourceShortSession'),
@@ -1012,7 +1033,8 @@ const docSourceLabel = (doc: MemoryDoc) => {
     default: t('memoryPanel.sourceShortDefault'),
     explicit: t('memoryPanel.sourceShortExplicit'),
   }
-  return labels[label] || label
+  return (Object.prototype.hasOwnProperty.call(labels, source) ? labels[source] : undefined)
+    ?? t('memoryView.sourceUnknown')
 }
 
 const toDateTimeLocal = (value: unknown) => {
@@ -1165,11 +1187,18 @@ watch(
   },
 )
 
+watch(() => [route.name, route.params.workspaceId, route.query.view, activeWorkspace.value.id], openRequestedIndexTools)
+
+watch([memoryReadsActive, advancedToolsVisible], ([active, drawerOpen], [wasActive]) => {
+  if (active && (drawerOpen || (!wasActive && hasOngoingRebuild.value))) {
+    void refreshMaintenanceStatus()
+  }
+})
+
 watch(
   () => [currentMemoryScope.value, activeWorkspace.value?.id, sessionStore.activeSession?.id] as const,
   ([scope]) => {
     memoryRefreshSequence += 1
-    invalidateIndexStatusRead()
     consumedEditRequest = ''
     editDialogVisible.value = false
     invalidateReads(true)
@@ -1178,17 +1207,17 @@ watch(
     importReport.value = null
     resetQueryScope(scope)
     resetMaintenanceScope()
-    void refreshMemoryState()
+    void refreshScopedMemoryState()
   },
   { flush: 'sync' },
 )
 
 const syncMemoryActivity = () => {
   const active = canReadMemory()
-  if (active === memoryReadsActive) return
-  memoryReadsActive = active
+  if (active === memoryReadsActive.value) return
+  memoryReadsActive.value = active
   if (active) {
-    void refreshMemoryState()
+    void refreshScopedMemoryState()
   } else {
     memoryRefreshSequence += 1
     invalidateIndexStatusRead()
@@ -1200,6 +1229,7 @@ const syncMemoryActivity = () => {
 
 onActivated(() => {
   memoryPanelActive = true
+  openRequestedIndexTools()
   syncMemoryActivity()
 })
 
@@ -1220,6 +1250,7 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   memoryPanelActive = true
+  openRequestedIndexTools()
   queryForm.scope = currentMemoryScope.value
   document.addEventListener('visibilitychange', syncMemoryActivity)
   syncMemoryActivity()

@@ -25,9 +25,9 @@ class AgentStreamAdapter:
         request_id: str,
         pet_control_context: JsonDict | None,
         tts_client: TTSClient | None,
+        workspace_id: str | None,
         model: str | None,
         translate_text: Callable[..., Awaitable[str]],
-        language_name: Callable[[TTSClient], str],
     ) -> None:
         self._server = server
         self._sid = sid
@@ -49,9 +49,9 @@ class AgentStreamAdapter:
                     target_sid=sid,
                     generation_session_id=session_id,
                     generation=generation,
+                    workspace_id=workspace_id,
                     model=model,
                     translate_text=translate_text,
-                    language_name=language_name,
                 ),
                 name=f"tts-stream-sio-{generation.generation_id}",
             )

@@ -6,9 +6,6 @@
           <strong>{{ t('governance.mcpTitle') }}</strong>
           <span>{{ t('governance.mcpSummary', { connected: connectedMcpCount, total: mcpRows.length }) }}</span>
         </div>
-        <div class="action-row">
-          <el-button plain size="small" :loading="mcpRequest.loading" @click="loadMcp">{{ t('governance.refresh') }}</el-button>
-        </div>
       </div>
     </template>
     <AsyncState :loading="mcpRequest.loading" :error="mcpRequest.error" :show-retry="false">
@@ -47,7 +44,8 @@
             <el-tag size="small" type="success" :title="formatInventoryNames(row.tools)">{{ t('governance.inventoryTools', { count: row.tools_count }) }}</el-tag>
             <el-tag size="small" type="info" :title="formatInventoryNames(row.resources)">{{ t('governance.inventoryResources', { count: row.resources_count }) }}</el-tag>
             <el-tag size="small" type="warning" :title="formatInventoryNames(row.prompts)">{{ t('governance.inventoryPrompts', { count: row.prompts_count }) }}</el-tag>
-            <el-tag v-if="row.inventory_error" size="small" type="danger" :title="row.inventory_error">{{ t('governance.inventoryError') }}</el-tag>
+            <el-tag v-if="row.enabled && row.inventory_error" size="small" type="danger" :title="row.inventory_error">{{ t('governance.inventoryError') }}</el-tag>
+            <el-tag v-else-if="isMcpErrored(row)" size="small" type="danger" :title="mcpReportedError(row)">{{ t('governance.mcpRow.reportedError') }}</el-tag>
           </div>
           <div class="server-meta">
             <span>{{ t('governance.transport', { value: transportLabel(row.transport) }) }}</span>
@@ -118,7 +116,7 @@ import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import { t } from '@/i18n'
 import type { useSystemDomain } from '../composables/useSystemDomain'
 import { createGovernancePresentation } from '../governancePresentation'
-import type { AgentGovernanceMcpRow } from '../composables/useAgentGovernanceMcp'
+import { isMcpEnabledDisconnected, isMcpErrored, mcpReportedError, type MCPRow } from '../mcpProjections'
 
 const props = defineProps<{
   system: Pick<ReturnType<typeof useSystemDomain>,
@@ -127,12 +125,10 @@ const props = defineProps<{
     | 'refreshMcpRequest'
     | 'removeMcpRequest'
     | 'installMcpPresetRequest'
-    | 'loadMcp'
     | 'toggleMcp'
     | 'removeMcp'
     | 'refreshMcp'>
-  mcpRows: AgentGovernanceMcpRow[]
-  failingMcpCount: number
+  mcpRows: MCPRow[]
 }>()
 const {
   mcpRequest,
@@ -140,7 +136,6 @@ const {
   refreshMcpRequest,
   removeMcpRequest,
   installMcpPresetRequest,
-  loadMcp,
   toggleMcp,
   removeMcp,
   refreshMcp,
@@ -158,7 +153,7 @@ const {
   mcpEndpointLabel,
 } = createGovernancePresentation(t)
 
-type MCPFilter = 'all' | 'connected' | 'error' | 'disabled'
+type MCPFilter = 'all' | 'connected' | 'disconnected' | 'error' | 'disabled'
 
 interface MCPFilterOption {
   value: MCPFilter
@@ -176,12 +171,14 @@ const disabledMcpCount = computed(() => props.mcpRows.filter((row) => !row.enabl
 const mcpFilterOptions = computed<MCPFilterOption[]>(() => [
   { value: 'all', label: t('governance.filter.all'), count: props.mcpRows.length },
   { value: 'connected', label: t('governance.filter.connected'), count: connectedMcpCount.value },
-  { value: 'error', label: t('governance.filter.needsAttention'), count: props.failingMcpCount },
+  { value: 'disconnected', label: t('governance.mcpRow.offline'), count: props.mcpRows.filter(isMcpEnabledDisconnected).length },
+  { value: 'error', label: t('governance.mcpRow.reportedError'), count: props.mcpRows.filter(isMcpErrored).length },
   { value: 'disabled', label: t('governance.filter.disabled'), count: disabledMcpCount.value },
 ])
 const filteredMcpRows = computed(() => props.mcpRows.filter((row) => {
   if (mcpFilter.value === 'connected') return row.connected
-  if (mcpFilter.value === 'error') return row.enabled && !row.connected
+  if (mcpFilter.value === 'disconnected') return isMcpEnabledDisconnected(row)
+  if (mcpFilter.value === 'error') return isMcpErrored(row)
   if (mcpFilter.value === 'disabled') return !row.enabled
   return true
 }))

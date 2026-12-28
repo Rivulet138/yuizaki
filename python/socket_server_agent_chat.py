@@ -40,7 +40,7 @@ from socket_server_payloads import (
     _request_response_mode,
     _request_tts_enabled,
 )
-from socket_server_voice import _translate_tts_text, _tts_language_name
+from socket_server_voice import _translate_tts_text
 from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger("socket-server")
@@ -407,9 +407,9 @@ def register_agent_chat_handler(server) -> None:
                 request_id=request_id,
                 pet_control_context=pet_control_context,
                 tts_client=tts_client,
+                workspace_id=workspace_id,
                 model=model,
                 translate_text=_translate_tts_text,
-                language_name=_tts_language_name,
             )
 
             try:

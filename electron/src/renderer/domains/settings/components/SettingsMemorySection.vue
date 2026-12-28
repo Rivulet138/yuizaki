@@ -11,44 +11,14 @@
             <el-icon><Connection /></el-icon>
             {{ t('settings.discovery.detectLocal') }}
           </el-button>
-          <el-button
-            data-testid="rebuild-memory"
-            type="primary"
-            plain
-            :loading="rebuildLoading"
-            :disabled="modelValue.backend === 'inmemory'"
-            @click="$emit('rebuild')"
-          >
-            <el-icon><Refresh /></el-icon>
-            {{ t('settings.memory.rebuildIndex') }}
+          <el-button data-testid="open-memory-index" plain :loading="openingIndex" @click="$emit('open-index')">
+            {{ t('memoryPanel.advancedIndexTools') }}
           </el-button>
         </template>
       </SettingsSectionHeader>
     </template>
 
-    <el-alert v-if="indexStatusError" :title="indexStatusError" type="error" :closable="false" show-icon />
-    <div class="button-row" role="status">
-      <span>{{ t('settings.memory.actualBackend') }}: {{ indexStatus?.backend || t('settings.memory.unknown') }}</span>
-      <el-tag :type="indexStatusError ? 'danger' : indexStatus?.healthy === true ? 'success' : indexStatus?.healthy === false ? 'warning' : 'info'">
-        {{ t(indexStatusError ? 'settings.memory.statusFailed' : indexStatus?.healthy === true ? 'settings.memory.healthy' : indexStatus?.healthy === false ? 'settings.memory.unhealthy' : 'settings.memory.unknown') }}
-      </el-tag>
-      <span v-if="indexStatus">{{ t('settings.memory.documentCount', { count: indexStatus.count }) }}</span>
-      <el-button plain :loading="indexStatusLoading" :disabled="rebuildLoading" @click="$emit('refresh-status')">{{ t('common.refresh') }}</el-button>
-    </div>
-    <div v-if="indexStatus" class="button-row" role="status">
-      <span>{{ t('settings.memory.authorityRevision') }}: {{ indexStatus.metadata?.authority_revision ?? t('settings.memory.revisionUnavailable') }}</span>
-      <span>{{ t('settings.memory.indexGeneration') }}: {{ indexStatus.metadata?.index_generation ?? t('settings.memory.revisionUnavailable') }}</span>
-      <span>{{ t('settings.memory.indexSnapshotRevision') }}: {{ indexStatus.metadata?.index_snapshot_revision ?? t('settings.memory.revisionUnavailable') }}</span>
-    </div>
-    <p v-if="indexStatus?.message">{{ indexStatus.message }}</p>
-    <el-alert v-if="rebuildError" :title="rebuildError" type="error" :closable="false" show-icon />
-    <div v-if="rebuildJob" class="button-row" role="status">
-      <el-tag :type="rebuildJob.state === 'completed' ? 'success' : ['failed', 'interrupted'].includes(rebuildJob.state) ? 'danger' : 'info'">
-        {{ t('settings.memory.rebuildState.' + rebuildJob.state) }} · {{ rebuildJob.processed_count }} / {{ rebuildJob.total_count }}
-      </el-tag>
-      <el-button plain :loading="rebuildRefreshing" :disabled="rebuildCancelling" @click="$emit('refresh-rebuild')">{{ t('common.refresh') }}</el-button>
-      <el-button v-if="['queued', 'running', 'cancelling'].includes(rebuildJob.state)" plain :loading="rebuildCancelling" :disabled="rebuildJob.state === 'cancelling' || rebuildRefreshing" @click="$emit('cancel-rebuild')">{{ t('common.cancel') }}</el-button>
-    </div>
+    <p v-if="modelValue.backend !== 'inmemory'">{{ t('settings.memory.indexAfterConfigChange') }}</p>
 
     <el-form class="memory-settings" label-position="top" @submit.prevent>
       <section class="settings-block" aria-labelledby="memory-storage-heading">
@@ -152,9 +122,6 @@
 </template>
 
 <script setup lang="ts">
-import type { MemoryIndexRebuildJob, MemoryIndexStatus } from '@/api/clients/memory-client'
-import { ElAlert } from 'element-plus'
-import 'element-plus/es/components/alert/style/css'
 import { ElIcon } from 'element-plus'
 import 'element-plus/es/components/icon/style/css'
 import { ElButton } from 'element-plus'
@@ -170,7 +137,7 @@ import 'element-plus/es/components/card/style/css'
 import { ElTag } from 'element-plus'
 import 'element-plus/es/components/tag/style/css'
 import { computed } from 'vue'
-import { Connection, Refresh } from '@element-plus/icons-vue'
+import { Connection } from '@element-plus/icons-vue'
 import { ElRadioButton, ElRadioGroup } from 'element-plus'
 import { ElForm, ElFormItem } from 'element-plus'
 import 'element-plus/es/components/radio-button/style/css'
@@ -203,14 +170,7 @@ type MemorySettingValue = MemorySettings[keyof MemorySettings]
 const props = defineProps<{
   modelValue: MemorySettings
   discoveryLoading: boolean
-  rebuildLoading: boolean
-  indexStatus?: MemoryIndexStatus | null
-  indexStatusLoading?: boolean
-  indexStatusError?: string
-  rebuildJob?: MemoryIndexRebuildJob | null
-  rebuildError?: string
-  rebuildRefreshing?: boolean
-  rebuildCancelling?: boolean
+  openingIndex: boolean
   defaultEmbeddingModel?: string
   defaultQdrantDockerImage?: string
   apiKeyStored?: boolean
@@ -228,10 +188,7 @@ const emit = defineEmits<{
   'change-backend': [backend: string]
   'discover-local': []
   'clear-api-key': []
-  rebuild: []
-  'refresh-status': []
-  'refresh-rebuild': []
-  'cancel-rebuild': []
+  'open-index': []
 }>()
 
 const emitField = (field: keyof MemorySettings, value: unknown) => {

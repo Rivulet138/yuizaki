@@ -157,12 +157,16 @@ export function useMessageActions({
       const shouldResend = shouldResendRequested && message.role === 'user'
       cancelMessageEdit()
       if (shouldResend) {
-        const removed = await chatStore.regenerateFromMessage(index, workspaceId)
-        if (removed > 0) {
-          sessionStore.noteMessagesDeleted(sessionId, removed)
+        const currentIndex = chatState.messages.indexOf(message)
+        if (currentIndex >= 0) {
+          const { removed, sent } = await chatStore.regenerateFromMessage(currentIndex, workspaceId)
+          if (removed > 0) sessionStore.noteMessagesDeleted(sessionId, removed)
+          if (!isDisposed() && selectionEpoch === getSelectionEpoch()) {
+            if (sent) ElMessage.success(t('chat.feedback.savedResent'))
+            else ElMessage.warning(t('chat.feedback.savedNotResent'))
+          }
+          return
         }
-        ElMessage.success(t('chat.feedback.savedResent'))
-        return
       }
       ElMessage.success(t('chat.feedback.updated'))
     } catch (error) {
@@ -174,6 +178,7 @@ export function useMessageActions({
   }
 
   const handleRegenerate = async (idx: number) => {
+    const selectionEpoch = getSelectionEpoch()
     const sessionId = chatState.currentSessionId
     const sourceIndex = messageRegenerationIndex(idx)
     if (sourceIndex < 0) {
@@ -181,15 +186,17 @@ export function useMessageActions({
       return
     }
     try {
-      const removed = await chatStore.regenerateFromMessage(sourceIndex, chatState.currentWorkspaceId)
+      const { removed, sent } = await chatStore.regenerateFromMessage(sourceIndex, chatState.currentWorkspaceId)
       if (removed > 0) {
         sessionStore.noteMessagesDeleted(sessionId, removed)
       }
+      if (!sent && !isDisposed() && selectionEpoch === getSelectionEpoch()) ElMessage.warning(t('chat.feedback.regenerateFailed'))
     } catch (error) {
+      if (isDisposed() || selectionEpoch !== getSelectionEpoch()) return
       console.warn('[ChatPanel] failed to regenerate message:', error)
       ElMessage.error(t('chat.feedback.regenerateFailed'))
     }
-    closeContextMenu()
+    if (!isDisposed() && selectionEpoch === getSelectionEpoch()) closeContextMenu()
   }
 
   const handleCorrectMemory = (source: ChatMemorySource) => {

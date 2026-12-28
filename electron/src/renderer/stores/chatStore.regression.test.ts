@@ -157,6 +157,17 @@ describe('chat store boundary regressions', () => {
     expect(mocks.sendAgentChat).not.toHaveBeenCalled()
   })
 
+  it('uses the persisted deletion count even when part of the history is not loaded', async () => {
+    store.setWorkspaceContext('workspace-a', 'session-a')
+    store.state.messages = [
+      { id: 1, role: 'user', content: 'Question' },
+      { id: 2, role: 'assistant', content: 'Only the visible answer' },
+    ]
+    mocks.requestJson.mockResolvedValueOnce({ status: 'deleted', deleted_count: 3 })
+    expect(await store.trimMessagesAfter(0, 'workspace-a')).toBe(3)
+    expect(store.state.messages.map(message => message.id)).toEqual([1])
+  })
+
   it.each([true, false])('sends all role card fields with enabled=%s after setPromptProfile', (enabled) => {
     const roleCard = {
       enabled,

@@ -34,6 +34,10 @@ optional external MCP clients (tools/yuizaki-mcp)
 
 Primary composition points are `tools/yuizaki-launcher`, `electron/src/main`, `electron/src/renderer`, `python/app.py`, and `python/socket_server.py`. Optional services must not become prerequisites for the text-chat path.
 
+源码启动顺序：依赖同步与预检 → 界面构建（需要时） → Electron 控制服务 `/api/health` → 可选 MCP、数据库 bootstrap 与 Python `/api/ping` → 控制服务到后端的代理验证。浏览器与原生窗口共用这条链路。`--check` 在预检后返回，`--smoke` 在实际启动后加做就绪检查。运行命令见 [快速开始](QUICKSTART.md)。
+
+Source startup follows the same chain for browser and desktop modes. `--check` exits before the build and service startup; `--smoke` adds readiness checks after startup. See [Quickstart](QUICKSTART.md) for commands.
+
 ## Request flow / 请求链路
 
 ```text

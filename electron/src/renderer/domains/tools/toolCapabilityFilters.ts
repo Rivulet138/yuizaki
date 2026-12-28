@@ -2,11 +2,9 @@ import type { CapabilityDescriptor, CapabilityKind } from '../../../shared/capab
 
 type CapabilityKindFilter = CapabilityKind | ''
 type CapabilityRiskFilter = CapabilityDescriptor['riskLevel'] | ''
-type ApprovalFilter = 'all' | 'required' | 'free'
-type CapabilityHealthFilter = 'ready' | 'trace' | ''
+export type ApprovalFilter = 'all' | 'required' | 'free' | 'direct'
 
 type CapabilityFilterOptions = {
-  health: CapabilityHealthFilter
   kind: CapabilityKindFilter
   risk: CapabilityRiskFilter
   approval: ApprovalFilter
@@ -45,8 +43,7 @@ export const filterCapabilityDescriptors = (
 ): CapabilityDescriptor[] => {
   const query = filters.query?.trim().toLowerCase() || ''
   return items.filter((item) => {
-    if (filters.health === 'ready' && !isDirectExecutableCapability(item)) return false
-    if (filters.health === 'trace' && !item.observability?.trace) return false
+    if (filters.approval === 'direct' && !isDirectExecutableCapability(item)) return false
     if (filters.kind && item.kind !== filters.kind) return false
     if (filters.risk && item.riskLevel !== filters.risk) return false
     if (filters.approval === 'required' && !item.requiresApproval) return false

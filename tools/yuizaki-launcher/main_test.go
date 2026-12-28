@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -20,6 +21,45 @@ func TestParseActionKeepsStartFlags(t *testing.T) {
 	action, args = parseAction([]string{"status"})
 	if action != actionStatus || len(args) != 0 {
 		t.Fatalf("unexpected status action: %s %#v", action, args)
+	}
+}
+
+func TestLauncherHelpDoesNotRequireCheckout(t *testing.T) {
+	for _, args := range [][]string{{"--help"}, {"start", "--help"}, {"setup", "--help"}, {"help"}} {
+		var output bytes.Buffer
+		if code := runLauncher(args, &output, &output); code != 0 {
+			t.Fatalf("help %v returned %d: %s", args, code, output.String())
+		}
+		for _, text := range []string{"Usage:", "setup", "logs", "check", "smoke", "electron-ui", "pause-on-error"} {
+			if !strings.Contains(output.String(), text) {
+				t.Errorf("help %v missing %q", args, text)
+			}
+		}
+	}
+}
+
+func TestLauncherRejectsUnexpectedArgumentsBeforeStarting(t *testing.T) {
+	for _, args := range [][]string{{"stats"}, {"start", "unexpected"}, {"setup", "unexpected"}, {"logs", "unexpected"}} {
+		var output bytes.Buffer
+		if code := runLauncher(args, &output, &output); code != 2 || !strings.Contains(output.String(), "unexpected") && !strings.Contains(output.String(), "stats") {
+			t.Fatalf("invalid arguments %v returned %d: %s", args, code, output.String())
+		}
+	}
+}
+
+func TestStartOptionsKeepExistingModeAndTogglePrecedence(t *testing.T) {
+	var output bytes.Buffer
+	defaults := launcherConfig{}
+	if err := parseStartOptions(&defaults, nil, &output); err != nil || !defaults.browserOnly {
+		t.Fatalf("no-argument start must default to browser mode: %v", err)
+	}
+	cfg := launcherConfig{autoInstall: true, noQdrant: true}
+	args := []string{"--electron-ui", "--browser-only", "--with-mcp", "--no-mcp", "--dev-renderer", "--no-dev-renderer", "--with-qdrant", "--no-install", "--pause-on-error"}
+	if err := parseStartOptions(&cfg, args, &output); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.browserOnly || cfg.withMCP || cfg.devRenderer || cfg.noQdrant || cfg.autoInstall || !cfg.pauseOnError {
+		t.Fatalf("unexpected option combination: %+v", cfg)
 	}
 }
 

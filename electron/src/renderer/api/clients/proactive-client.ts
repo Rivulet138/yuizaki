@@ -2,10 +2,12 @@ import {
   parseActivityFrames,
   parseProactiveSettings,
   parseProactiveFeedbackSummary,
+  parseProactiveOpportunityIdentity,
   serializeProactiveFeedback,
   serializeProactiveSettingsPatch,
   type ActivityFrameSummary,
   type ProactiveFeedbackRequest,
+  type ProactiveOpportunityIdentity,
   type ProactiveSettings,
   type ProactiveSettingsPatch,
   type ProactiveFeedbackSummary,
@@ -62,6 +64,16 @@ export const proactiveClient = {
     scopedUrl(`/api/system/activity-frames/${encodeURIComponent(frameId)}`, workspaceId),
     { method: 'DELETE' },
   ),
+  feedbackOpportunity: async (workspaceId: string): Promise<ProactiveOpportunityIdentity | null> => {
+    const result = await requestJson<{ workspaceId?: unknown; opportunity?: unknown } | null>(
+      scopedUrl('/api/system/proactive/feedback', workspaceId),
+    )
+    if (result?.workspaceId !== workspaceId) throw new Error('proactive_workspace_mismatch')
+    if (result.opportunity === null) return null
+    const parsed = parseProactiveOpportunityIdentity(result.opportunity)
+    if (!parsed) throw new Error('invalid_proactive_feedback_opportunity')
+    return parsed
+  },
   feedback: async (payload: ProactiveFeedbackRequest, workspaceId: string): Promise<{ ok: boolean }> => requestJson<{ ok: boolean }>(
     scopedUrl('/api/system/proactive/feedback', workspaceId),
     {

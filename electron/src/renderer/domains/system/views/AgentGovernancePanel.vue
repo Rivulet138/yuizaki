@@ -13,17 +13,11 @@
       </div>
     </section>
     <p v-if="credentialNotice" role="status">{{ credentialNotice }}</p>
-    <p v-if="bridgePollingError" role="status">{{ bridgePollingError }}</p>
-    <p v-if="pageLifecycle.refreshError.value" role="alert">{{ pageLifecycle.refreshError.value }}</p>
+    <p v-if="activeGovernanceView === 'connectors' && bridgePollingError" role="status">{{ bridgePollingError }}</p>
+    <p v-if="refreshError" role="alert">{{ refreshError }}</p>
     <div class="governance-console">
       <section class="governance-toolbar" :aria-label="t('governance.actionsAria')">
-        <div>
-          <strong>{{ governancePosture }}</strong>
-        </div>
-        <div class="toolbar-actions">
-          <el-tag :type="governancePostureTagType">{{ governancePosture }}</el-tag>
-          <el-button type="primary" :loading="refreshing" @click="pageLifecycle.reload">{{ t('governance.refreshSnapshot') }}</el-button>
-        </div>
+        <el-button type="primary" :loading="pendingViews.has(activeGovernanceView)" @click="refreshActiveView">{{ t('governance.refreshSnapshot') }}</el-button>
       </section>
 
       <nav class="governance-view-nav" :aria-label="t('governance.viewsAria')" role="tablist">
@@ -35,7 +29,7 @@
           class="governance-view-button"
           :class="{ active: activeGovernanceView === view.id }"
           :aria-selected="activeGovernanceView === view.id"
-          @click="activeGovernanceView = view.id"
+          @click="selectGovernanceView(view.id)"
         >
           {{ view.label }}
         </button>
@@ -48,7 +42,6 @@
               <strong>{{ t('governance.connectorsTitle') }}</strong>
               <span>{{ t('governance.connectorsSummary', { running: connectorSummary.running, uninstalled: connectorSummary.uninstalled, failures: connectorSummary.failures }) }}</span>
             </div>
-            <el-button plain size="small" :loading="connectorsRequest.loading" @click="loadConnectors">{{ t('governance.refreshConnectors') }}</el-button>
           </div>
         </template>
         <AsyncState :loading="connectorsRequest.loading" :error="connectorsRequest.error" :show-retry="false">
@@ -58,11 +51,17 @@
               <div class="connector-main">
                 <div>
                   <strong>{{ connector.name }}</strong>
-                  <span>{{ connector.kind }} · {{ connector.permissionScope }}</span>
+                  <span>{{ connectorKindLabel(connector.kind) }} · {{ connectorPermissionScopeLabel(connector.permissionScope) }}</span>
                 </div>
                 <el-tag size="small" :type="connectorTagType(connector.state)">{{ connectorStateLabel(connector.state) }}</el-tag>
               </div>
-              <p>{{ connector.message }}</p>
+              <p>{{ connectorStateLabel(connector.state) }}</p>
+              <details>
+                <summary>{{ t('governance.technicalDetails') }}</summary>
+                <p>{{ connector.message }}</p>
+                <p v-if="connector.lastError">{{ connector.lastError }}</p>
+                <code>{{ connector.kind }} · {{ connector.permissionScope }}</code>
+              </details>
               <div class="connector-meta">
                 <span>{{ t('governance.connectorCapabilities', { names: connector.capabilities.join(t('governance.listSeparator')) }) }}</span>
                 <span>{{ t('governance.connectorDataFlow', { names: connector.dataFlow.join(t('governance.flowSeparator')) }) }}</span>
@@ -98,7 +97,6 @@
           v-show="activeGovernanceView === 'mcp'"
           :system="system"
           :mcp-rows="mcpRows"
-          :failing-mcp-count="failingMcpCount"
         />
 
         <aside class="side-stack">
@@ -115,7 +113,7 @@
       </section>
 
       <section v-show="activeGovernanceView === 'extensions' || activeGovernanceView === 'permissions'" class="governance-grid lower-grid single-view">
-        <AgentGovernanceExtensionsCard v-show="activeGovernanceView === 'extensions'" :system="system" :plugins="plugins" />
+        <AgentGovernanceExtensionsCard v-show="activeGovernanceView === 'extensions'" :system="system" :desktop-plugins-route="desktopPluginsRoute" />
         <AgentGovernanceAuditCard v-show="activeGovernanceView === 'permissions'" :system="system" />
       </section>
     </div>
@@ -131,12 +129,16 @@ import 'element-plus/es/components/empty/style/css'
 import 'element-plus/es/components/tab-pane/style/css'
 import 'element-plus/es/components/tabs/style/css'
 import 'element-plus/es/components/tag/style/css'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import { t } from '@/i18n'
+import { describeFailure } from '@/shared/errors/describe-error'
 import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
 import { useUiCapabilities } from '@/app/composables/useUiCapabilities'
+import { buildSidebarRoute } from '@/navigation/sidebarNavigation'
+import { usePanelView } from '@/navigation/usePanelView'
 import AgentGovernanceAuditCard from '../components/AgentGovernanceAuditCard.vue'
 import AgentGovernanceExtensionsCard from '../components/AgentGovernanceExtensionsCard.vue'
 import AgentGovernanceMcpCard from '../components/AgentGovernanceMcpCard.vue'
@@ -146,32 +148,29 @@ import McpRegistrationCard from '../components/McpRegistrationCard.vue'
 import { messageConnectorIds } from '../components/connector-pane'
 import type { MessageConnectorId } from '../components/connector-pane'
 import { useAgentGovernanceConnectors } from '../composables/useAgentGovernanceConnectors'
-import { useAgentGovernanceMcp } from '../composables/useAgentGovernanceMcp'
+import { buildMcpRows } from '../mcpProjections'
 import { useSystemDomain } from '../composables/useSystemDomain'
-import { usePluginDomain } from '../../plugin/composables/usePluginDomain'
 import { createGovernancePresentation } from '../governancePresentation'
 
-const { connectorStateLabel, connectorReadinessLabel, connectorDisplayName, connectorTagType } = createGovernancePresentation(t)
+const { connectorStateLabel, connectorKindLabel, connectorPermissionScopeLabel, connectorReadinessLabel, connectorDisplayName, connectorTagType } = createGovernancePresentation(t)
 type GovernanceViewId = 'connectors' | 'mcp' | 'permissions' | 'extensions'
 
 const governanceViews = computed<Array<{ id: GovernanceViewId; label: string }>>(() => [
+  { id: 'permissions', label: t('governance.view.permissions') },
   { id: 'connectors', label: t('governance.view.connectors') },
   { id: 'mcp', label: 'MCP' },
-  { id: 'permissions', label: t('governance.view.permissions') },
   { id: 'extensions', label: t('governance.view.extensions') },
 ])
-const activeGovernanceView = ref<GovernanceViewId>('connectors')
+const route = useRoute()
+const desktopPluginsRoute = computed(() => buildSidebarRoute(String(route.params.workspaceId || 'default'), 'plugins'))
+const { activeView: activeGovernanceView, selectView: selectGovernanceView, isCurrentPanel } = usePanelView('agent-governance', governanceViews, 'permissions')
 const activeConnectorId = ref<MessageConnectorId>('telegram')
 
 const system = useSystemDomain()
 const {
-  permissions,
   mcp,
-  permissionsRequest,
-  mcpRequest,
   addMcpRequest,
   installMcpPresetRequest,
-  agentPluginsRequest,
   connectorsRequest,
   loadPermissions,
   loadMcp,
@@ -183,8 +182,6 @@ const {
   loadConnectorAccount,
   loadQqBridge,
 } = system
-const plugins = usePluginDomain()
-const { pluginsRequest, loadPlugins: loadElectronPlugins } = plugins
 const uiCapabilities = useUiCapabilities()
 
 const {
@@ -211,38 +208,61 @@ const {
   resetBridgePolling,
   syncBridgePolling,
   stopBridgePolling,
-} = useAgentGovernanceConnectors(system, () => pageLifecycle.active.value)
-const { mcpRows, failingMcpCount } = useAgentGovernanceMcp(mcp)
+} = useAgentGovernanceConnectors(
+  system,
+  () => pageLifecycle.active.value,
+  () => isCurrentPanel() && pageLifecycle.active.value && activeGovernanceView.value === 'connectors',
+)
+const mcpRows = computed(() => buildMcpRows(mcp.value))
 const mcpPresets = computed(() => mcp.value?.presets || [])
-const rememberedRuleCount = computed(() => Object.keys(permissions.value?.remembered || {}).length)
-const refreshing = computed(() => mcpRequest.loading || permissionsRequest.loading || agentPluginsRequest.loading || pluginsRequest.loading || connectorsRequest.loading)
 
-const governancePosture = computed(() => {
-  if (failingMcpCount.value > 0) return t('governance.posture.reviewMcp')
-  if (mcpRows.value.length === 0 && rememberedRuleCount.value === 0) return t('governance.posture.awaitingSnapshot')
-  return t('governance.posture.stable')
-})
-
-const governancePostureTagType = computed(() => {
-  if (failingMcpCount.value > 0) return 'danger'
-  if (mcpRows.value.length === 0 && rememberedRuleCount.value === 0) return 'info'
-  return 'success'
-})
-
-const refreshGovernance = async () => {
-  await Promise.all([
-    loadPermissions(), loadMcp(), loadAgentPlugins(), loadElectronPlugins(), loadConnectors(), loadConnectorConfigs(),
+const viewLoaders: Record<GovernanceViewId, () => Promise<unknown>> = {
+  permissions: loadPermissions,
+  mcp: loadMcp,
+  extensions: loadAgentPlugins,
+  connectors: () => Promise.all([
+    loadConnectors(), loadConnectorConfigs(), loadQqBridge().finally(syncBridgePolling),
     ...messageConnectorIds.map((connectorId) => loadConnectorDeliveries(connectorId)),
     loadConnectorAccount('qq'), loadConnectorAccount('wechat'),
+  ]),
+}
+const pendingViews = shallowReactive(new Map<GovernanceViewId, Promise<void>>())
+const viewErrors = shallowReactive<Partial<Record<GovernanceViewId, string>>>({})
+
+const refreshView = (view: GovernanceViewId) => {
+  const pending = pendingViews.get(view)
+  if (pending) return pending
+  delete viewErrors[view]
+  const request = viewLoaders[view]().then(() => undefined).catch((error: unknown) => {
+    viewErrors[view] = describeFailure(error, t('ui.loadFailed'))
+  }).finally(() => pendingViews.delete(view))
+  pendingViews.set(view, request)
+  return request
+}
+
+const refreshActiveView = () => {
+  const view = activeGovernanceView.value
+  if (view !== 'connectors') return refreshView(view)
+  resetBridgePolling()
+  return Promise.all([refreshView(view), refreshUnknownDeliveries()])
+}
+
+const refreshSnapshot = () => {
+  resetBridgePolling()
+  return Promise.all([
+    refreshView(activeGovernanceView.value),
+    // Look up only saved uncertain deliveries even before the Connectors tab is opened.
+    refreshUnknownDeliveries(),
+    uiCapabilities.refresh(),
   ])
 }
 
-const pageLifecycle = usePanelLifecycle(async () => {
-  resetBridgePolling()
-  await Promise.all([refreshGovernance(), loadQqBridge(), uiCapabilities.refresh()])
-  if (pageLifecycle.active.value) await refreshUnknownDeliveries()
-  syncBridgePolling()
-}, stopBridgePolling)
+const pageLifecycle = usePanelLifecycle(refreshSnapshot, stopBridgePolling)
+const refreshError = computed(() => viewErrors[activeGovernanceView.value] || pageLifecycle.refreshError.value)
+watch(activeGovernanceView, (view) => {
+  if (!isCurrentPanel() || view !== 'connectors') stopBridgePolling()
+  if (isCurrentPanel() && pageLifecycle.active.value) return refreshView(view)
+})
 </script>
 
 <style scoped src="./AgentGovernancePanel.css"></style>

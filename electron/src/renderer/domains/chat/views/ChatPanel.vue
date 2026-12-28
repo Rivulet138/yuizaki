@@ -60,8 +60,14 @@
         </div>
 
         <div v-if="chatState.lastError" class="chat-error-banner">
-          <el-icon><WarningFilled /></el-icon>
-          <span>{{ chatState.lastError }}</span>
+          <el-icon aria-hidden="true"><WarningFilled /></el-icon>
+          <div>
+            <div role="alert">{{ t('chat.feedback.operationFailed') }}</div>
+            <details :key="chatState.lastError" class="chat-error-details">
+              <summary>{{ t('chat.feedback.errorDetails') }}</summary>
+              <div>{{ chatState.lastError }}</div>
+            </details>
+          </div>
         </div>
 
         <div
@@ -250,12 +256,22 @@
                   @clear-conversation="handleClearConversation"
                   @open-expanded-composer="openExpandedComposer"
                   @open-quick-phrases="quickPhraseDialogVisible = true"
-                  @interrupt="handleInterrupt"
                 >
                   <button class="tool-button" type="button" :aria-label="t('chat.more')">
                     <el-icon><MoreFilled /></el-icon>
                   </button>
                 </ChatActionsMenu>
+                <button
+                  class="tool-button composer-mic-button"
+                  :class="{ 'is-recording': voiceInputTool.active }"
+                  type="button"
+                  :disabled="voiceInputTool.disabled"
+                  :title="voiceInputTool.label"
+                  @click="runComposerTool(voiceInputTool)"
+                >
+                  <el-icon aria-hidden="true"><Microphone /></el-icon>
+                  <span>{{ voiceInputTool.label }}</span>
+                </button>
                 <button v-if="chatState.isGenerating" class="send-button is-warning" type="button" :aria-label="t('chat.more.interrupt')" @click="handleInterrupt">
                   <el-icon><CircleClose /></el-icon>
                 </button>
@@ -487,7 +503,7 @@ const webSearchLabel = computed(() => chatOptions.web_search_enabled ? t('common
 const togglePetLink = (enabled: boolean) => {
   chatStore.setChatOptions({ pet_link_enabled: enabled })
 }
-const { visibleComposerTools } = useComposerToolRegistry({
+const { composerToolRegistry, visibleComposerTools } = useComposerToolRegistry({
   t,
   inputText,
   isRecording,
@@ -498,11 +514,11 @@ const { visibleComposerTools } = useComposerToolRegistry({
   toolsExpanded,
   triggerFilePicker,
   openQuickPhrases: () => openQuickPanel('slash'),
-  openExpandedComposer,
   toggleMic,
   toggleWebSearch: () => toggleWebSearch(),
   translateComposerInput,
 })
+const voiceInputTool = computed(() => composerToolRegistry.value.voiceInput)
 const showRealtimeRecovery = computed(() => shouldOfferRealtimeRecovery({
   responseMode: chatOptions.response_mode,
   recording: isRecording.value,

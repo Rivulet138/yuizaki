@@ -69,6 +69,9 @@ other stdio MCP server.
 - These tools act on the user's own desktop app: `yuizaki_chat` starts a real
   Agent turn (tokens, TTS, memory writes) and `yuizaki_start` launches processes.
 - `yuizaki_start` uses `launcher status` to avoid spawning a second supervisor.
+- Point `YUIZAKI_LAUNCHER` at the root source launcher, not an installer or the
+  installed app. Startup timing, preflight, and the supervisor log are described
+  in [Quickstart](../../docs/QUICKSTART.md); a backend ping is not a native-window check.
 - Every reply is truncated, and errors are returned as tool errors instead of
   throwing, so a broken backend cannot crash the client session.
 - This server does not expose Yuizaki's tool execution, plugin configuration, or

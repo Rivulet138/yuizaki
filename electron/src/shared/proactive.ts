@@ -74,6 +74,7 @@ export interface ProactiveOpportunityIdentity {
 export interface ProactiveFeedbackRequest extends ProactiveOpportunityIdentity {
   feedbackId: string
   feedback: ProactiveFeedbackKind
+  latestDelivered?: true
 }
 
 export interface ProactiveFeedbackSummary {
@@ -343,4 +344,5 @@ export const serializeProactiveFeedback = (payload: ProactiveFeedbackRequest): R
   requestId: payload.requestId,
   sourceKind: payload.sourceKind,
   kind: payload.feedback,
+  ...(payload.latestDelivered ? { latestDelivered: true } : {}),
 })

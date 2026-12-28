@@ -85,6 +85,7 @@ export interface PetRendererWindowInteractionDeps {
   hideQuickMenu: () => void;
   clearLongPressTimer: () => void;
   cancelLongPressWhenMoved: (clientPoint: Point) => void;
+  consumeLongPressMenuOpen: () => boolean;
   emitPetEvent: (event: string, payload: Record<string, unknown>) => void;
   savePosition: (x: number, y: number) => void;
 }

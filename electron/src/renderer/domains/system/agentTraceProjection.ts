@@ -215,11 +215,19 @@ export function statusTagType(status?: string | null): TagType {
 }
 
 export function statusLabel(status?: string | null) {
-  const normalized = normalizeStatus(status)
-  if (normalized === 'ok') return t('trace.status.ok')
-  if (normalized === 'error') return t('trace.status.failed')
-  if (normalized === 'partial') return t('trace.status.partial')
-  return status ? String(status) : t('trace.status.pending')
+  const value = status?.trim().toLowerCase()
+  if (!value || value === 'pending') return t('trace.status.pending')
+  if (value === 'queued') return t('trace.scheduleStatus.queued')
+  if (value === 'running' || value === 'started') return t('trace.scheduleStatus.running')
+  if (value === 'interrupted') return t('trace.scheduleStatus.interrupted')
+  if (value === 'cancelled' || value === 'canceled') return t('trace.status.cancelled')
+  if (value === 'timed_out' || value === 'timeout') return t('trace.status.timedOut')
+  if (value === 'skipped') return t('trace.status.skipped')
+  if (['ok', 'success', 'succeeded', 'complete', 'completed'].includes(value)) return t('trace.status.ok')
+  if (value === 'error' || value === 'failed') return t('trace.status.failed')
+  if (value === 'partial' || value === 'empty') return t('trace.status.partial')
+  if (value === 'unknown_effect') return t('trace.jobStatus.unknownEffect')
+  return t('trace.status.unknown')
 }
 
 export function groupSearchText(group: TraceGroup) {

@@ -42,23 +42,17 @@ export function useInfrastructureDiagnostics({ diagnostics, diagnosticsRequest }
     if (!snapshot) return []
     return [
       {
-        label: t('infrastructure.controlService'),
-        detail: snapshot.status === 'ok' ? t('infrastructure.controlResponded') : t('infrastructure.statusValue', { status: snapshot.status }),
-        ok: snapshot.status === 'ok',
-        tone: 'emerald',
-      },
-      {
         label: t('infrastructure.petWindow'),
         detail: isElectronPanel.value
           ? (snapshot.petWindowVisible ? t('infrastructure.petWindowVisible') : t('infrastructure.petWindowHidden'))
           : t('infrastructure.browserNoPetWindow'),
-        ok: !isElectronPanel.value || snapshot.petWindowVisible,
+        ok: null,
         tone: 'blue',
       },
       {
         label: t('infrastructure.live2dOverlay'),
         detail: snapshot.petOverlayVisible ? t('infrastructure.overlayVisible') : t('infrastructure.overlayHidden'),
-        ok: snapshot.petOverlayVisible,
+        ok: null,
         tone: 'violet',
       },
       {
@@ -76,8 +70,7 @@ export function useInfrastructureDiagnostics({ diagnostics, diagnosticsRequest }
       snapshot &&
       snapshot.status === 'ok' &&
       snapshot.pluginErrorCount === 0 &&
-      runtimeExceptions.value.length === 0 &&
-      (snapshot.petWindowVisible || !isElectronPanel.value)
+      runtimeExceptions.value.length === 0
     )
   })
 
@@ -85,11 +78,13 @@ export function useInfrastructureDiagnostics({ diagnostics, diagnosticsRequest }
     if (diagnosticsRequest.loading) return t('infrastructure.checking')
     if (diagnosticsRequest.error) return t('infrastructure.diagnosticFailed')
     if (!diagnostics.value) return t('infrastructure.waitingDiagnostics')
-    return overallHealthy.value ? t('infrastructure.allAvailable') : t('infrastructure.needsAttention')
+    return overallHealthy.value ? t('infrastructure.desktopSnapshotNormal') : t('infrastructure.needsAttention')
   })
 
   const serviceStatusTagType = computed(() => {
-    if (!diagnostics.value || diagnosticsRequest.loading) return 'info'
+    if (diagnosticsRequest.loading) return 'info'
+    if (diagnosticsRequest.error) return 'danger'
+    if (!diagnostics.value) return 'info'
     return overallHealthy.value ? 'success' : 'danger'
   })
 
@@ -108,7 +103,9 @@ export function useInfrastructureDiagnostics({ diagnostics, diagnosticsRequest }
   })
 
   const exceptionTagType = computed(() => {
-    if (!diagnostics.value || diagnosticsRequest.loading) return 'info'
+    if (diagnosticsRequest.loading) return 'info'
+    if (diagnosticsRequest.error) return 'danger'
+    if (!diagnostics.value) return 'info'
     return runtimeExceptions.value.length ? 'danger' : 'success'
   })
 
@@ -119,7 +116,7 @@ export function useInfrastructureDiagnostics({ diagnostics, diagnosticsRequest }
     runtimeDiagnosticExporting.value = true
     try {
       const sources = await Promise.allSettled([
-        Promise.resolve(diagnostics.value ?? systemClient.diagnostics()),
+        systemClient.diagnostics(),
         systemClient.experienceMetrics(),
         systemClient.voiceDiagnostics(),
         systemClient.providers(),

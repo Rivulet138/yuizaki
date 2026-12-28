@@ -46,6 +46,11 @@ describe('control-server Python proxy route contract', () => {
     expect(isProactivePythonProxyRoute('GET', '/api/system/activity-frames/rebuild')).toBe(false)
   })
 
+  it('proxies feedback lookups and submissions', () => {
+    expect(isProactivePythonProxyRoute('GET', '/api/system/proactive/feedback')).toBe(true)
+    expect(isProactivePythonProxyRoute('POST', '/api/system/proactive/feedback')).toBe(true)
+  })
+
   it('keeps credential reload on the authenticated JSON proxy', () => {
     expect(isPythonJsonProxyPath('/api/settings/credentials/reload')).toBe(true)
     expect(isPythonBlobProxyPath('/api/settings/credentials/reload')).toBe(false)

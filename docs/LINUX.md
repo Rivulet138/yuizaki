@@ -21,13 +21,12 @@ chmod +x YuizakiLauncher
 
 ```bash
 ./YuizakiLauncher setup
-./YuizakiLauncher start --check
 ./YuizakiLauncher start
 ```
 
-可选 MCP 默认关闭；需要扩展工具时使用 `--with-mcp`，可用 `--no-mcp` 显式保持关闭，`--dev-renderer` 通过 Vite 提供渲染器服务。Qdrant 的 Docker 自动启动不由 Linux 启动器管理；`--with-qdrant` 只表示允许使用已配置的服务，需要先自行启动 Docker 容器。
+`setup` 只写配置，`start` 才检查并按需准备依赖。`start --check` 不启动服务。默认打开浏览器，但仍须启动 Electron 控制服务；`start --electron-ui --no-open` 启用桌面模式并不自动打开浏览器，原生面板可从托盘打开。Linux 启动器不会启动 Qdrant 容器，需自行运行配置中的服务。MCP、Vite 和其余选项以 [快速开始](QUICKSTART.md) 为准。
 
-Optional MCP is disabled by default. Use `--with-mcp` when extension tools are needed, `--no-mcp` to keep it disabled explicitly, and `--dev-renderer` to serve the renderer through Vite. The Linux launcher does not manage Qdrant Docker auto-start; `--with-qdrant` only permits the configured service, which you must start yourself.
+`setup` only writes configuration; `start` prepares dependencies as needed. `start --check` does not run services. Browser mode still requires Electron; use `start --electron-ui --no-open` for desktop mode without opening a browser, and open the native panel from the tray. Start any configured Qdrant service separately. See [Quickstart](QUICKSTART.md) for MCP, Vite, and the full option reference.
 
 ## 音频与输入 / Audio and input
 

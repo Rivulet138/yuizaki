@@ -6,13 +6,13 @@ import logging
 import time
 from typing import Any
 
+from modules.tts.companion_voice import CompanionVoiceOverride
 from modules.tts.inference import _safe_send
 from modules.tts.latency_metrics import (
     _GENERATION_LATENCY_SAMPLES,
     _READY_WAIT_LATENCY_SAMPLES,
     _record_latency,
 )
-from modules.tts.text_processing import _resolve_utterance_language
 
 logger = logging.getLogger("yuizaki.tts.streaming")
 
@@ -20,7 +20,9 @@ logger = logging.getLogger("yuizaki.tts.streaming")
 class TTSStreamingMixin:
     """PCM and WAV streaming lifecycle for TTSClient."""
 
-    async def synthesize_stream_segment(self, ws: Any, gen: Any, text: str, sequence: int) -> bool:
+    async def synthesize_stream_segment(
+        self, ws: Any, gen: Any, text: str, sequence: int, *, voice: CompanionVoiceOverride | None = None,
+    ) -> bool:
         segment = text.strip()
         if not segment or gen.invalidated or gen.cancel.is_set():
             return False
@@ -38,11 +40,7 @@ class TTSStreamingMixin:
             gen.mark("tts_started")
         self.audio_cache_dir.mkdir(parents=True, exist_ok=True)
         wav_path = self.audio_cache_dir / f"{gen.generation_id}-stream-{sequence:03d}.wav"
-        utterance_language = _resolve_utterance_language(
-            segment,
-            self._configured_language,
-            self._language,
-        )
+        utterance_language = self._utterance_language(segment, voice)
         started = time.perf_counter()
         try:
             if self._supports_pcm_streaming():
@@ -52,6 +50,7 @@ class TTSStreamingMixin:
                     segment,
                     sequence,
                     utterance_language,
+                    voice,
                 )
                 self._last_generation_ms = (time.perf_counter() - started) * 1000
                 self._last_error = None
@@ -67,6 +66,7 @@ class TTSStreamingMixin:
                 segment,
                 wav_path,
                 utterance_language,
+                voice,
             )
             if gen.invalidated or gen.cancel.is_set():
                 return False

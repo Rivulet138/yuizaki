@@ -1,8 +1,8 @@
 <template>
   <PanelShell :title="t('trace.title')" tone="admin">
     <template #actions>
-      <el-button size="small" plain :disabled="!selectedTrace" @click="downloadDiagnosticBundle">{{ t('trace.action.exportDiagnostic') }}</el-button>
-      <el-button size="small" plain :loading="refreshLoading" @click="refreshAll">{{ t('trace.action.refresh') }}</el-button>
+      <el-button v-if="activeTraceView === 'traces'" size="small" plain :disabled="!selectedTrace || refreshLoading" @click="downloadDiagnosticBundle">{{ t('trace.action.exportDiagnostic') }}</el-button>
+      <el-button size="small" plain :loading="refreshLoading" @click="pageLifecycle.reload">{{ t('trace.action.refresh') }}</el-button>
     </template>
     <div class="trace-console">
       <nav class="trace-view-nav" :aria-label="t('trace.viewNavAria')" role="tablist">
@@ -14,19 +14,20 @@
           class="trace-view-button"
           :class="{ active: activeTraceView === view.id }"
           :aria-selected="activeTraceView === view.id"
-          @click="activeTraceView = view.id"
+          @click="selectTraceView(view.id)"
         >
           {{ view.label }}
         </button>
       </nav>
 
-      <TraceOverviewPanel
-        v-show="activeTraceView === 'status'"
-        :metrics="traceMetrics"
-        :primary-latency-metrics="primaryExperienceMetrics"
-        :secondary-latency-metrics="secondaryExperienceMetrics"
-        :experience-metrics="experienceMetrics"
-      />
+      <AsyncState v-if="activeTraceView === 'status'" :loading="refreshLoading" :error="statusRefreshError" @retry="pageLifecycle.reload">
+        <TraceOverviewPanel
+          :metrics="traceMetrics"
+          :primary-latency-metrics="primaryExperienceMetrics"
+          :secondary-latency-metrics="secondaryExperienceMetrics"
+          :experience-metrics="experienceMetrics"
+        />
+      </AsyncState>
 
       <CompanionJobsPanel
         v-show="activeTraceView === 'jobs'"
@@ -147,9 +148,12 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { usePanelLifecycle } from '@/app/composables/usePanelLifecycle'
+import { usePanelView } from '@/navigation/usePanelView'
 import { ElMessage } from 'element-plus'
 import PanelShell from '@/shared/components/panel/PanelShell.vue'
+import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import { t } from '@/i18n'
 import ScheduleManagementPanel from './ScheduleManagementPanel.vue'
 import TraceRunDetail from './TraceRunDetail.vue'
@@ -211,7 +215,7 @@ const traceViews = computed<Array<{ id: TraceViewId; label: string }>>(() => [
   { id: 'schedules', label: t('trace.schedules.title') },
   { id: 'traces', label: t('trace.nav.traces') },
 ])
-const activeTraceView = ref<TraceViewId>('jobs')
+const { activeView: activeTraceView, selectView: selectTraceView, isCurrentPanel } = usePanelView('agent-trace', traceViews, 'jobs')
 
 const retryingJobIds = ref(new Set<string>())
 const recheckingJobIds = ref(new Set<string>())
@@ -268,25 +272,21 @@ const {
   experienceMetrics,
 })
 
-const refreshLoading = computed(() => (
-  schedulesRequest.loading
-  || agentTraceRequest.loading
-  || experienceMetricsRequest.loading
-  || companionRuntimeRequest.loading
-))
-const refreshAll = async () => {
-  await Promise.all([
-    loadSchedules(),
-    loadAgentTrace(),
-    loadExperienceMetrics(),
-    loadCompanionRuntime(),
-  ])
+const refreshLoading = computed(() => {
+  if (activeTraceView.value === 'schedules') return schedulesRequest.loading
+  if (activeTraceView.value === 'status') return schedulesRequest.loading || agentTraceRequest.loading || experienceMetricsRequest.loading
+  return agentTraceRequest.loading || companionRuntimeRequest.loading
+})
+const statusRefreshError = computed(() => schedulesRequest.error || agentTraceRequest.error || experienceMetricsRequest.error)
+const loadView = (view: TraceViewId) => {
+  if (view === 'schedules') return loadSchedules()
+  if (view === 'status') return Promise.all([loadSchedules(), loadAgentTrace(), loadExperienceMetrics()])
+  // Jobs use loop stages; Traces uses related job evidence for export.
+  return Promise.all([loadAgentTrace(), loadCompanionRuntime()])
 }
-onMounted(() => {
-  void loadSchedules()
-  void loadAgentTrace()
-  void loadExperienceMetrics()
-  void loadCompanionRuntime()
+const pageLifecycle = usePanelLifecycle(() => loadView(activeTraceView.value))
+watch(activeTraceView, (view) => {
+  if (isCurrentPanel() && pageLifecycle.active.value) return loadView(view)
 })
 
 </script>

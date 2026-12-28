@@ -134,6 +134,7 @@ class ConnectorRecoveryController:
                 )
         result = {"inspected": len(rows), "recovered": recovered, "failed": failed}
         with self._metrics_lock:
+            previously_failed = self._metrics["lastError"] is not None
             self._metrics.update({
                 "runs": self._metrics["runs"] + 1,
                 "inspected": self._metrics["inspected"] + result["inspected"],
@@ -142,7 +143,10 @@ class ConnectorRecoveryController:
                 "lastRunAt": time.time(),
                 "lastError": last_error,
             })
-            self._persist_metrics()
+            # Empty healthy scans still advance the live snapshot. Persist work
+            # and failure transitions, not a periodic heartbeat to disk.
+            if rows or previously_failed:
+                self._persist_metrics()
         return result
 
     async def start(self) -> None:

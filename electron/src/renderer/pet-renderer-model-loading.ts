@@ -8,7 +8,7 @@ import type {
   PetLipSyncProfile,
   PetPlacement,
 } from "../shared/pet-control";
-import type { PetRuntimeAdapter } from "./runtime/pet-runtime-adapter";
+import type { VrmRuntimeAdapter } from "./runtime/vrm-runtime-adapter";
 import { Live2DRuntimeAdapter } from "./runtime/live2d-runtime-adapter";
 import { type CompatiblePixiApp, getReadableError } from "./pet-renderer-core";
 
@@ -38,8 +38,8 @@ export interface PetRendererModelLoadingDeps {
   setLive2dViewport: (viewport: PIXI.Container | null) => void;
   getLive2dRuntime: () => Live2DRuntimeAdapter | null;
   setLive2dRuntime: (runtime: Live2DRuntimeAdapter | null) => void;
-  getVrmRuntime: () => PetRuntimeAdapter | null;
-  setVrmRuntime: (runtime: PetRuntimeAdapter | null) => void;
+  getVrmRuntime: () => VrmRuntimeAdapter | null;
+  setVrmRuntime: (runtime: VrmRuntimeAdapter | null) => void;
   getCompanionIdleProfile: () => PetCompanionIdleProfile;
   resolveAnimationPaths: () => string[];
   beginModelLoadGeneration: () => number;
@@ -89,6 +89,7 @@ export const loadPetRendererModel = async (
   const loadGeneration = deps.beginModelLoadGeneration();
   const config = deps.getConfig();
   const modelLabel = config.modelType === "vrm" ? "VRM" : "Live2D";
+  const modelLoadFailureNotice = () => t("petControl.error.rendererModelLoadFailed", { model: modelLabel });
   deps.showNotice(t("petRenderer.loadingModel", { model: modelLabel }));
   const reusableRuntime = config.modelType === "vrm"
     ? deps.getVrmRuntime()
@@ -110,12 +111,7 @@ export const loadPetRendererModel = async (
     } catch (error) {
       if (loadGeneration !== deps.getModelLoadGeneration()) return;
       deps.reportModelLoadTerminal(config.modelType, modelPath, error);
-      deps.showNotice(
-        t("petRenderer.loadFailed", {
-          model: modelLabel,
-          detail: error instanceof Error ? ` ${error.message}` : "",
-        }),
-      );
+      deps.showNotice(config.modelType === "live2d" ? getReadableError(error) : modelLoadFailureNotice());
       deps.reportState(true);
       if (propagateFailure) throw error;
     }
@@ -163,8 +159,7 @@ export const loadPetRendererModel = async (
     } catch (error) {
       if (loadGeneration !== deps.getModelLoadGeneration()) return;
       deps.reportModelLoadTerminal("vrm", modelPath, error);
-      deps.showNotice(`Failed to load VRM model: ${error instanceof Error ? error.message : String(error)}`);
-      console.error("[PetRenderer] failed to load VRM model:", error);
+      deps.showNotice(modelLoadFailureNotice());
       deps.reportState(true);
       if (propagateFailure) throw error;
     }
@@ -193,7 +188,7 @@ export const loadPetRendererModel = async (
         return viewport;
       },
       config,
-      showNotice: (text) => deps.showNotice(text),
+      showNotice: () => deps.showNotice(modelLoadFailureNotice()),
       hideNotice: () => deps.hideNotice(),
       installEasyLive2DInteractivity: () => deps.installEasyLive2DInteractivity(),
       setupModelInteractivity: () => deps.setupModelInteractivity(),
@@ -221,7 +216,6 @@ export const loadPetRendererModel = async (
     deps.reportModelLoadTerminal("live2d", modelPath, error);
     deps.showNotice(getReadableError(error));
     if (propagateFailure) throw error;
-    console.error("[PetRenderer] failed to load model:", error);
     deps.reportState(true);
   }
   deps.startPerformanceController();

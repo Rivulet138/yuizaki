@@ -7,6 +7,7 @@ from ..agent.perception import redact_sensitive_payload
 from ..llm.client import redact_error_text
 from .memory_query import build_style_aware_retrieval_strategy
 from .relationship_runtime import collect_relationship_events
+from .runtime_companion_endpoints import project_workspace_heartbeat
 
 _MAX_JOB_EVENT_TEXT = 512
 _MAX_JOB_EVENT_LIST_ITEMS = 16
@@ -115,17 +116,11 @@ def build_companion_runtime_snapshot(
 ) -> dict[str, Any]:
     companion = db_repo.get_workspace_companion(active_workspace_id) if db_repo else None
     companion_id = companion.get("id") if isinstance(companion, dict) else None
-    heartbeat = {
-        "running": heartbeat_scheduler.state.running if heartbeat_scheduler else False,
-        "interval_seconds": heartbeat_scheduler.state.interval_seconds if heartbeat_scheduler else 0,
-        "tick_count": heartbeat_scheduler.state.tick_count if heartbeat_scheduler else 0,
-        "last_tick_at": heartbeat_scheduler.state.last_tick_at if heartbeat_scheduler else None,
-        "persona": heartbeat_scheduler.state.persona if heartbeat_scheduler else {"mood": "neutral", "energy": 1.0, "affinity": 0.5},
-        "events": heartbeat_scheduler.state.events if heartbeat_scheduler else [],
-        "behavior_events": heartbeat_scheduler.state.behavior_events if heartbeat_scheduler else [],
-        "goals": heartbeat_scheduler.goal_snapshot() if heartbeat_scheduler and hasattr(heartbeat_scheduler, "goal_snapshot") else [],
-        "proactive_state": (heartbeat_scheduler.state.last_relationship_snapshot or {}).get("proactive_state") if heartbeat_scheduler else None,
-        "behavior_profile": (heartbeat_scheduler.state.last_relationship_snapshot or {}).get("behavior_profile") if heartbeat_scheduler else None,
+    heartbeat = project_workspace_heartbeat(heartbeat_scheduler, active_workspace_id, companion)
+    persona = heartbeat["persona"] or {}
+    heartbeat["persona"] = {
+        key: persona[key] if persona.get(key) is not None else default
+        for key, default in {"mood": "neutral", "energy": 1.0, "affinity": 0.5}.items()
     }
     event_source = job_event_log or scheduler
     if job_event_log:
