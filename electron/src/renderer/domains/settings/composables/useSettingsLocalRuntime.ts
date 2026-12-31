@@ -1,13 +1,11 @@
 import { settingsClient, type LocalRuntimeCandidate, type LocalRuntimeDiscoveryResponse } from '@/api/clients/settings-client'
 import { useDomainRequest } from '@/shared/composables/useDomainRequest'
-import type { TtsProviderPreset } from '../ttsProfile'
 
 type SettingsPatch = Record<string, unknown>
 
 interface SettingsLocalRuntimeDependencies {
   form: {
     asr: { provider: string; base_url: string }
-    tts: { provider: TtsProviderPreset; genie_model_dir: string }
     svc: { provider: string; base_url: string }
     memory: { backend: string; qdrant_url: string }
   }
@@ -15,12 +13,10 @@ interface SettingsLocalRuntimeDependencies {
   isUnmounted: () => boolean
   captureFormDraft: () => unknown
   debouncedSave: (patch: SettingsPatch) => void
-  saveActiveTtsPatch: (patch: SettingsPatch) => void
   translate: (key: string, params?: { service?: string }) => string
   notify: {
     warning: (message: string) => void
     info: (message: string) => void
-    success: (message: string) => void
     error: (message: string) => void
   }
 }
@@ -72,29 +68,6 @@ export const useSettingsLocalRuntime = (deps: SettingsLocalRuntimeDependencies) 
     notifyLocalCandidateApplied(candidate, 'ASR')
   }
 
-  const applyLocalTtsDiscovery = async () => {
-    const discovery = await discoverLocalRuntime()
-    if (!discovery) return
-    const candidate = firstReadyCandidate(discovery.tts)
-    if (!candidate) {
-      warnNoLocalCandidate('Genie TTS')
-      return
-    }
-    form.tts.provider = 'genie-tts'
-    const patch: SettingsPatch = { provider: 'genie-tts' }
-    const modelDir = typeof candidate.model_dir === 'string' ? candidate.model_dir : ''
-    if (modelDir && candidate.model_dir_exists) {
-      form.tts.genie_model_dir = modelDir
-      patch.genie_model_dir = modelDir
-    }
-    deps.saveActiveTtsPatch(patch)
-    if (!candidate.model_dir_exists && candidate.installed) {
-      deps.notify.success(t('settings.messages.localTtsLibraryDetected'))
-      return
-    }
-    notifyLocalCandidateApplied(candidate, 'Genie TTS')
-  }
-
   const applyLocalSvcDiscovery = async () => {
     const discovery = await discoverLocalRuntime()
     if (!discovery) return
@@ -126,7 +99,6 @@ export const useSettingsLocalRuntime = (deps: SettingsLocalRuntimeDependencies) 
   return {
     localDiscoveryRequest,
     applyLocalAsrDiscovery,
-    applyLocalTtsDiscovery,
     applyLocalSvcDiscovery,
     applyLocalMemoryDiscovery,
   }

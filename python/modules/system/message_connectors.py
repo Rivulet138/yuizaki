@@ -29,9 +29,6 @@ from .connector_transport import (
 from .connector_transport import (
     default_http_post as _default_http_post,
 )
-from .connector_transport import (
-    validate_bridge_url as _validate_bridge_url,
-)
 from .discord_signature import verify_discord_signature
 from .message_connector_account import MessageConnectorAccountMixin
 from .message_connector_delivery import MessageConnectorDeliveryMixin

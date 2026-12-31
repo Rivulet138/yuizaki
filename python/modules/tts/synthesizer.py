@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from modules.core.config import normalize_genie_model_dir
-from modules.core.paths import DEFAULT_AUDIO_CACHE_DIR, resolve_optional_backend_path
+from modules.core.paths import DEFAULT_AUDIO_CACHE_DIR, DEFAULT_GENIE_DATA_DIR, resolve_optional_backend_path
 from modules.system.voice_diagnostics import VoiceDiagnostics
 from modules.tts.capabilities import (
     TTSAlignmentMode,
@@ -34,6 +34,7 @@ from modules.tts.inference import (
     TTSInferenceMixin,
     _safe_send,
 )
+from modules.tts.preview_audio import MAX_PREVIEW_WAV_BYTES, encode_preview_wav
 from modules.tts.streaming import TTSStreamingMixin
 from modules.tts.latency_metrics import (
     _CANCEL_LATENCY_SAMPLES,
@@ -89,7 +90,9 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
         diagnostics: VoiceDiagnostics | None = None,
     ) -> None:
         self._character = genie_character.strip()
-        resolved_model_dir = resolve_optional_backend_path(normalize_genie_model_dir(genie_model_dir))
+        resolved_model_dir = resolve_optional_backend_path(
+            normalize_genie_model_dir(genie_model_dir, character=self._character)
+        )
         self._model_dir = str(resolved_model_dir) if resolved_model_dir else None
         self._configured_language = (language or "").strip().lower() or "ja"
         self._language = _normalize_genie_language(language)
@@ -295,9 +298,13 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
             )
 
     async def _warmup_foreground(self, *, force: bool = False) -> bool:
+        ok, _ = await self._run_warmup(force=force)
+        return ok
+
+    async def _run_warmup(self, *, force: bool, preview: bool = False) -> tuple[bool, str | None]:
         async with self._warmup_lock:
             if self._warmup_done and not force:
-                return True
+                return True, None
 
             started = time.perf_counter()
             self._last_warmup_queue_ms = None
@@ -305,7 +312,7 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
             if not await self.ensure_ready():
                 self._last_warmup_ms = (time.perf_counter() - started) * 1000
                 self._last_error = self._last_error or "TTS client not initialized (genie-tts not available)"
-                return False
+                return False, None
 
             warmup_path = Path(tempfile.gettempdir()) / f"yuizaki_tts_warmup_{id(self)}.wav"
             operation_timing: dict[str, float] = {}
@@ -323,6 +330,10 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
                         operation_timing=operation_timing,
                         task_name=f"genie-tts-warmup-{id(self)}",
                     )
+                audio = None
+                if preview:
+                    with warmup_path.open("rb") as wav:
+                        audio = encode_preview_wav(wav.read(MAX_PREVIEW_WAV_BYTES + 1))
                 self._last_warmup_queue_ms = operation_timing.get("queue_ms")
                 self._last_warmup_inference_ms = operation_timing.get("operation_ms")
                 self._last_warmup_ms = (time.perf_counter() - started) * 1000
@@ -341,13 +352,13 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
                     self._last_warmup_queue_ms or 0,
                     self._last_warmup_inference_ms or 0,
                 )
-                return True
+                return True, audio
             except (OSError, RuntimeError, TypeError, ValueError) as exc:
                 self._last_warmup_ms = (time.perf_counter() - started) * 1000
                 self._warmup_done = False
                 self._last_error = f"Genie-TTS warmup failed: {exc}"
                 logger.warning("TTS inference warmup failed: %s", exc)
-                return False
+                return False, None
             finally:
                 self._last_warmup_queue_ms = operation_timing.get("queue_ms")
                 self._last_warmup_inference_ms = operation_timing.get("operation_ms")
@@ -356,8 +367,7 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
     def _load_genie(self) -> Any:
         import os
 
-        default_genie_dir = str(Path(__file__).resolve().parents[2] / ".cache" / "GenieData" / "GenieData")
-        os.environ.setdefault("GENIE_DATA_DIR", default_genie_dir)
+        os.environ.setdefault("GENIE_DATA_DIR", str(DEFAULT_GENIE_DATA_DIR))
 
         import genie_tts  # type: ignore[import-untyped]
 
@@ -519,11 +529,11 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
 
 
     async def test_connection(self) -> dict[str, Any]:
-        ok = await self.warmup(force=True)
-        if ok:
+        ok, audio = await self._run_warmup(force=True, preview=True)
+        if ok and audio:
             return {
                 "ok": True,
-                "message": "Genie-TTS connection OK",
+                "audio_wav_base64": audio,
                 "runtime": self.status_snapshot(),
             }
         return {

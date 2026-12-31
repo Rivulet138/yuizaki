@@ -11,7 +11,7 @@ type LlmModelDiscoveryOptions = {
 }
 interface SettingsLlmModelDiscoveryDependencies {
   form: {
-    llm: { base_url: string; api_key: string; model: string; timeout: number }
+    llm: { profile_id: string; base_url: string; api_key: string; model: string; timeout: number }
   }
   llmProviderPreset: Ref<LlmProviderPreset>
   llmProviderNeedsApiKey: Readonly<Ref<boolean>>
@@ -62,14 +62,8 @@ export const useSettingsLlmModelDiscovery = (deps: SettingsLlmModelDiscoveryDepe
       llmProviderNeedsApiKey.value ? form.llm.api_key || (llmApiKeyStored.value ? SETTINGS_SECRET_MASK : '') : '',
     )
   })
-  const shouldAutoSelectLlmModel = (models: string[], options?: LlmModelDiscoveryOptions): boolean => {
-    const current = form.llm.model.trim()
-    if (options?.forceAutoSelect) return true
-    if (!current) return true
-    return !models.includes(current)
-  }
   const applyDetectedLlmModel = (models: string[], options?: LlmModelDiscoveryOptions) => {
-    if (!shouldAutoSelectLlmModel(models, options)) {
+    if (form.llm.model.trim() && !options?.forceAutoSelect) {
       llmModelAutoSelected.value = false
       return
     }
@@ -81,6 +75,7 @@ export const useSettingsLlmModelDiscovery = (deps: SettingsLlmModelDiscoveryDepe
   }
   const llmModelDiscoveryKey = (): string =>
     JSON.stringify([
+      form.llm.profile_id,
       llmProviderPreset.value,
       normalizeOpenAiBaseUrl(form.llm.base_url),
       llmProviderNeedsApiKey.value
@@ -92,7 +87,8 @@ export const useSettingsLlmModelDiscovery = (deps: SettingsLlmModelDiscoveryDepe
     if (!options?.manual && !deps.isSectionVisible()) return
     if (modelDiscoveryTimeout) clearTimeout(modelDiscoveryTimeout)
     modelDiscoveryTimeout = null
-    if (!(await flushPendingSave()) || deps.isUnmounted()) return
+    const requestedProfile = form.llm.profile_id
+    if (!(await flushPendingSave()) || deps.isUnmounted() || requestedProfile !== form.llm.profile_id) return
     if (!options?.manual && !deps.isSectionVisible()) return
     const baseUrl = normalizeOpenAiBaseUrl(form.llm.base_url)
     const provider = llmProviderPreset.value
@@ -132,6 +128,7 @@ export const useSettingsLlmModelDiscovery = (deps: SettingsLlmModelDiscoveryDepe
       : ''
     if (
       runId !== modelDiscoveryRun ||
+      requestedProfile !== form.llm.profile_id ||
       provider !== llmProviderPreset.value ||
       baseUrl !== normalizeOpenAiBaseUrl(form.llm.base_url) ||
       apiKey !== currentApiKey ||

@@ -1,6 +1,7 @@
 import { computed, type Ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { t } from '@/i18n'
+import type { SettingsResponse } from '@/api/clients/settings-client'
 import { resolveGenerationCapabilities } from '@/../shared/llm-generation-parameters'
 import { normalizeOpenAiBaseUrl } from '../llmDiscovery'
 import { LLM_PROVIDER_BASE_URLS, getLlmProviderOptions, inferLlmProviderPreset, type LlmProviderPreset } from '../llmProviders'
@@ -17,6 +18,7 @@ type SettingsLlmConfigurationDependencies = Pick<ReturnType<typeof useSettingsLl
   llmProfiles: Record<string, LlmProfile>
   llmApiKeyStored: Ref<boolean>
   llmModels: Ref<string[]>
+  getSavedLlm: () => SettingsResponse['llm'] | undefined
   debouncedSave: (patch: SettingsPatch) => void
 }
 
@@ -77,13 +79,13 @@ export const useSettingsLlmConfiguration = (deps: SettingsLlmConfigurationDepend
     return profile
   }
 
-  const saveActiveLlmPatch = (patch: SettingsPatch, options: { includeProfileId?: boolean } = {}) => {
+  const saveActiveLlmPatch = (patch: SettingsPatch, options: { includeProfileId?: boolean; previousProfiles?: Record<string, LlmProfile> } = {}) => {
     const profileId = form.llm.profile_id || llmProviderPreset.value
     form.llm.profile_id = profileId
     llmProfiles[profileId] = snapshotActiveLlmProfile()
     const llmPatch: SettingsPatch = {
       ...patch,
-      profiles: { [profileId]: { ...patch } },
+      profiles: { ...options.previousProfiles, [profileId]: { ...patch } },
     }
     if (options.includeProfileId) llmPatch.profile_id = profileId
     debouncedSave({ llm: llmPatch })
@@ -100,24 +102,32 @@ export const useSettingsLlmConfiguration = (deps: SettingsLlmConfigurationDepend
   const selectLlmProfile = (value: string | number | boolean) => {
     const id = String(value)
     const profile = llmProfiles[id]
-    if (!profile) return
-    // v-model changes the ID first, so the previous profile is captured on every field save.
+    const previousId = form.llm.profile_id
+    if (!profile || id === previousId) return
+    const saved = deps.getSavedLlm()
+    // An older single connection can exist only at llm.*. Save it under its
+    // own ID before replacing the active runtime fields.
+    const previousProfiles = previousId && (!saved?.profile_id || !Object.hasOwn(saved.profiles ?? {}, previousId))
+      ? { [previousId]: snapshotActiveLlmProfile() }
+      : undefined
     form.llm.profile_id = id
     llmProviderPreset.value = profile.provider
     applyLlmProfileToForm(profile)
     llmModels.value = []
     llmModelStatus.value = ''
     llmModelAutoSelected.value = false
-    saveActiveLlmPatch(llmRuntimePatchFromProfile(profile), { includeProfileId: true })
+    saveActiveLlmPatch(llmRuntimePatchFromProfile(profile), { includeProfileId: true, previousProfiles })
     saveLlmRouting()
     scheduleLlmModelDiscovery({ manual: false })
   }
 
-  const createLlmProfile = () => {
-    let index = 1
-    while (llmProfiles[`custom-${index}`]) index += 1
-    const id = `custom-${index}`
-    llmProfiles[id] = defaultLlmProfile('custom')
+  const createLlmProfile = (preset: LlmProviderPreset) => {
+    if (!Object.hasOwn(LLM_PROVIDER_BASE_URLS, preset)) return
+    let id: string = preset
+    for (let index = 2; Object.hasOwn(llmProfiles, id) || id === form.llm.profile_id; index += 1) {
+      id = `${preset}-${index}`
+    }
+    llmProfiles[id] = defaultLlmProfile(preset)
     selectLlmProfile(id)
   }
 
@@ -139,26 +149,6 @@ export const useSettingsLlmConfiguration = (deps: SettingsLlmConfigurationDepend
   const handleLlmApiKeyFocus = () => {
     if (form.llm.api_key === SETTINGS_SECRET_MASK) form.llm.api_key = ''
   }
-  const applyLlmProviderPreset = (value: string | number | boolean) => {
-    const preset = String(value) as LlmProviderPreset
-    if (!(preset in LLM_PROVIDER_BASE_URLS)) {
-      llmProviderPreset.value = 'custom'
-      return
-    }
-
-    if (preset === llmProviderPreset.value) return
-    llmProfiles[form.llm.profile_id] = snapshotActiveLlmProfile()
-    llmProviderPreset.value = preset
-    const nextProfile = defaultLlmProfile(preset)
-    applyLlmProfileToForm(nextProfile)
-    llmProfiles[form.llm.profile_id] = nextProfile
-    llmModelAutoSelected.value = false
-    llmModels.value = []
-    llmModelStatus.value = ''
-    saveActiveLlmPatch(llmRuntimePatchFromProfile(nextProfile))
-    scheduleLlmModelDiscovery({ manual: false })
-  }
-
   const resetCurrentLlmProfile = async () => {
     try {
       await ElMessageBox.confirm(
@@ -200,7 +190,7 @@ export const useSettingsLlmConfiguration = (deps: SettingsLlmConfigurationDepend
         provider: llmProviderPreset.value,
         base_url: normalizedBaseUrl,
         api_key: form.llm.api_key,
-      })
+      }, { includeProfileId: Boolean(deps.getSavedLlm()?.profile_id) })
       scheduleLlmModelDiscovery({ manual: false })
       return
     }
@@ -231,9 +221,7 @@ export const useSettingsLlmConfiguration = (deps: SettingsLlmConfigurationDepend
     applyRecommendedLlmSettings,
     saveLlmField,
     handleLlmApiKeyFocus,
-    applyLlmProviderPreset,
     resetCurrentLlmProfile,
     handleLlmEndpointChange,
-    snapshotLlmProfile,
   }
 }

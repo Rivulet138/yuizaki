@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from modules.agent.context import AgentPipelineResult
 from modules.agent.failure_recovery import StepFailure
-from modules.agent.step_executor import _project_non_retryable_recovery
+from modules.agent.immediate_step_execution import _project_non_retryable_recovery
 
 
 def test_permission_failures_never_mint_automatic_recovery_authority() -> None:

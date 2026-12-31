@@ -66,13 +66,13 @@ import 'element-plus/es/components/icon/style/css'
 import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/option/style/css'
 import { Close, FullScreen, Minus } from '@element-plus/icons-vue'
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ONBOARDING_REQUIRED_TEXT_PROBES } from '@/../shared/onboarding-readiness'
 import { currentLocale, localeLabel, setLocale, supportedLocales, t } from '@/i18n'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
-import OnboardingModelSetup from '../components/OnboardingModelSetup.vue'
 import { useReadinessCheck } from '../useReadinessCheck'
 
+const OnboardingModelSetup = defineAsyncComponent(() => import('../components/OnboardingModelSetup.vue'))
 const completionKey = 'yuizaki.onboarding.completed.v1'
 const completed = ref(window.localStorage.getItem(completionKey) === 'true')
 const saving = ref(false)

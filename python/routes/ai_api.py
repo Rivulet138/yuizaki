@@ -324,31 +324,6 @@ def create_ai_router(
             metadata["recovery"] = dict(recovery)
         return metadata
 
-    def _build_http_schedule_context(task: Any, sid: str) -> AgentRequestContext:
-        runtime = get_agent_runtime()
-        llm_client = get_llm_client()
-        generation_mgr = get_generation_mgr()
-        ctx = AgentRequestContext(
-            sid=sid,
-            session_id=f"schedule:{task.id}",
-            messages=[{"role": "user", "content": task.prompt}],
-            llm_client=llm_client,
-            generation_mgr=generation_mgr,
-            tool_registry=runtime.tool_registry,
-            tool_executor=runtime.tool_executor,
-            step_executor=runtime.step_executor,
-            scheduler=runtime.scheduler,
-            trace_store=runtime.trace_store,
-            plugin_manager=runtime.plugin_manager,
-        )
-        return bind_runtime_bindings(
-            ctx,
-            db_repo=get_db_repo(),
-            relationship_event_writer=get_relationship_writer(),
-            relationship_history=get_relationship_history() or [],
-            relationship_summary=get_relationship_summary() or {},
-        )
-
     @router.get("/v1/models")
     @router.post("/v1/models")
     async def list_models():
@@ -566,14 +541,15 @@ def create_ai_router(
                         turn_id=turn_id,
                     )
                     yield f"data: {json.dumps(error_payload, ensure_ascii=False)}\n\n"
-                    yield f"data: {json.dumps({
+                    terminal_error = {
                         'choices': [{'delta': {'content': ''}, 'finish_reason': 'error'}],
                         'outcome': 'failed',
                         'retryable': bool(error_payload['retryable']),
                         'code': error_payload['code'],
                         'request_id': request_id,
                         'turn_id': turn_id,
-                    })}\n\n"
+                    }
+                    yield f"data: {json.dumps(terminal_error)}\n\n"
                 finally:
                     # Starlette's disconnect scope is already cancelled here;
                     # let cleanup reap the producer and its Turn commit once.

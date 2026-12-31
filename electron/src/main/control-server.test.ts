@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { AddressInfo } from 'node:net'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import {
   isControlRequestAuthorized,
   isPublicControlPath,
+  ControlServer,
 } from './control-server'
 
 type RequestOverrides = {
@@ -84,5 +90,39 @@ describe('control-server public routes', () => {
     expect(isPublicControlPath('GET', '/api/pet/assets/live2d/model.json', true)).toBe(true)
     expect(isPublicControlPath('POST', '/api/health', false)).toBe(false)
     expect(isPublicControlPath('GET', '/api/ping', false)).toBe(false)
+  })
+})
+
+describe('renderer asset caching', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'yuizaki-static-'))
+  mkdirSync(join(dir, 'assets'))
+  writeFileSync(join(dir, 'index.html'), '<html><head></head><body>app</body></html>')
+  writeFileSync(join(dir, 'assets', 'main-Ab12_cd3.js'), 'export {}')
+  writeFileSync(join(dir, 'assets', 'custom.js'), 'export {}')
+  const control = new ControlServer({} as never, {} as never, {} as never, {} as never,
+    {} as never, dir, undefined, {} as never, { getBackendApiToken: () => 'test' } as never)
+  const entry = control as unknown as { handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> }
+  const server = createServer((req, res) => { void entry.handleRequest(req, res) })
+  let origin = ''
+
+  beforeAll(async () => {
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  })
+  afterAll(async () => {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  it('caches content-hashed assets for repeated visits', async () => {
+    const response = await fetch(`${origin}/assets/main-Ab12_cd3.js`)
+    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable')
+    expect(await response.text()).toBe('export {}')
+  })
+
+  it('does not cache mutable assets or the runtime metadata bootstrap', async () => {
+    expect((await fetch(`${origin}/assets/custom.js`)).headers.get('cache-control')).toBeNull()
+    expect((await fetch(`${origin}/`)).headers.get('cache-control')).toBe('no-store')
+    expect((await fetch(`${origin}/assets/missing-Ab12_cd3.js`)).headers.get('cache-control')).toBe('no-store')
   })
 })

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import os
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -154,7 +155,9 @@ class SVCClient:
         with input_path.open("rb") as audio_file:
             files = {"file": (input_path.name, audio_file, "audio/wav")}
             with httpx.Client(timeout=self._timeout) as client:
-                response = client.post(self._service_convert_url(), data=data, files=files)
+                token = os.getenv("SOULX_AUTH_TOKEN", "").strip()
+                headers = {"Authorization": f"Bearer {token}"} if token else {}
+                response = client.post(self._service_convert_url(), data=data, files=files, headers=headers)
                 response.raise_for_status()
 
         content_type = response.headers.get("content-type", "")

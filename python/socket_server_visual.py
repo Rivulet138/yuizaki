@@ -13,13 +13,10 @@ from modules.llm.client import LLMClient
 from socket_events import ScreenshotEvents
 from socket_server_payloads import _as_float, _as_int, _as_json_dict, _as_text, _optional_float
 from socket_server_visual_capture import (
-    MAX_VISUAL_FRAME_BYTES,
-    VISUAL_CONTEXT_TTL_SECONDS,
     SocketVisualCaptureMixin,
 )
-from socket_server_visual_context import VisualPromptContextMixin, VISUAL_ANALYSIS_REQUEST_WAIT_SECONDS
+from socket_server_visual_context import VisualPromptContextMixin
 from socket_server_visual_identity import (
-    visual_capture_identity_matches,
     visual_frame_matches_context,
     visual_frame_matches_identity,
 )

@@ -5,9 +5,13 @@ import inspect
 import logging
 import time
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .context import AgentRequestContext
+
+if TYPE_CHECKING:
+    from .schedule_store import ScheduledTask
+    from .scheduler import _ScheduledRun
 
 _TERMINAL_RUN_STATUSES = frozenset({
     "completed",

@@ -1,7 +1,8 @@
 from types import SimpleNamespace
 
 import pytest
-from socket_server import ChatPersistenceError, DesktopPetSocketServer
+from socket_server import DesktopPetSocketServer
+from socket_server_persistence import ChatPersistenceError
 
 
 def _server(*, allow_legacy: bool) -> DesktopPetSocketServer:

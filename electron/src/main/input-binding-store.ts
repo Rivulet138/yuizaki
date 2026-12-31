@@ -25,14 +25,16 @@ export class InputBindingStore {
   }
 
   update(patch: InputBindingSettingsPatch): InputBindingSettings {
-    this.settings = mergeInputBindingSettings(this.settings, patch)
-    this.save()
+    const settings = mergeInputBindingSettings(this.settings, patch)
+    this.save(settings)
+    this.settings = settings
     return this.get()
   }
 
   reset(): InputBindingSettings {
-    this.settings = structuredClone(DEFAULT_INPUT_BINDINGS)
-    this.save()
+    const settings = structuredClone(DEFAULT_INPUT_BINDINGS)
+    this.save(settings)
+    this.settings = settings
     return this.get()
   }
 
@@ -50,8 +52,7 @@ export class InputBindingStore {
         if (migrated.keyboard.emergencyStop === 'Control+Shift+Escape') {
           migrated.keyboard.emergencyStop = DEFAULT_INPUT_BINDINGS.keyboard.emergencyStop
         }
-        this.settings = migrated
-        this.save()
+        this.save(migrated)
       }
       return migrated
     } catch {
@@ -59,10 +60,10 @@ export class InputBindingStore {
     }
   }
 
-  private save(): void {
+  private save(settings: InputBindingSettings): void {
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true })
     const temporaryPath = `${this.filePath}.tmp`
-    fs.writeFileSync(temporaryPath, `${JSON.stringify({ schemaVersion: INPUT_BINDINGS_SCHEMA_VERSION, ...this.settings }, null, 2)}\n`, {
+    fs.writeFileSync(temporaryPath, `${JSON.stringify({ schemaVersion: INPUT_BINDINGS_SCHEMA_VERSION, ...settings }, null, 2)}\n`, {
       encoding: 'utf8',
       mode: 0o600,
     })

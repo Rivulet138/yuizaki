@@ -13,8 +13,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .asr_pipeline_state import ASRPipeline
-
 logger = logging.getLogger("yuizaki.state")
 
 

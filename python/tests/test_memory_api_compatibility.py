@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 from modules.memory.backend import MemorySearchIncompleteError
 from modules.memory.routes import (
     MemoryState,
-    create_memory_pipeline_router,
     create_memory_router,
 )
 from modules.memory.vector_store import VectorStore
@@ -24,6 +23,50 @@ class _DedupeScanIncompleteStore(VectorStore):
             rejected_count=32,
             scan_limit=32,
         )
+
+
+def test_rebuild_job_is_restored_as_interrupted_after_restart() -> None:
+    class RebuildStore(VectorStore):
+        persisted = None
+        dirty = False
+
+        def load_latest_rebuild_job(self):
+            return {"job_id": "job-1", "state": "running", "phase": "indexing", "total_count": 10}
+
+        def persist_rebuild_job(self, snapshot):
+            self.persisted = snapshot
+
+        def mark_index_dirty(self):
+            self.dirty = True
+
+    store = RebuildStore(embedding_service=_Embedding())
+    state = MemoryState(store=store)
+
+    create_memory_router(state)
+
+    assert state.rebuild_job is not None
+    assert state.rebuild_job.state == "interrupted"
+    assert state.rebuild_job.recoverable is True
+    assert state.status == "error"
+    assert store.dirty is True
+    assert store.persisted["state"] == "interrupted"
+
+
+def test_feedback_updates_existing_memory_metadata() -> None:
+    state = MemoryState(store=VectorStore(embedding_service=_Embedding()))
+    app = FastAPI()
+    app.include_router(create_memory_router(state))
+    client = TestClient(app)
+    created = client.post('/memory/docs', json={'text': 'User prefers quiet notifications', 'dedupe': False})
+    assert created.status_code == 200
+    doc_id = created.json()['id']
+
+    response = client.post(f'/memory/docs/{doc_id}/feedback', json={'feedback': 'helpful'})
+
+    assert response.status_code == 200
+    assert response.json()['counts'] == {'helpful': 1}
+    doc = next(doc for doc in state.store.list_documents() if doc.id == doc_id)
+    assert doc.metadata['recall_feedback']['summary'] == {'helpful': 1}
 
 
 @pytest.mark.parametrize(
@@ -93,52 +136,12 @@ def test_compatibility_add_memory_keeps_filter_and_shared_metadata() -> None:
     assert docs.json()["docs"][0]["metadata"]["memory_role"] == "user_fact"
 
 
-def test_legacy_rag_query_alias_is_explicitly_deprecated() -> None:
+def test_old_memory_query_aliases_are_not_registered() -> None:
     state = MemoryState(store=VectorStore(embedding_service=_Embedding()))
     app = FastAPI()
     app.include_router(create_memory_router(state))
     client = TestClient(app)
 
-    response = client.post("/memory/rag/query", json={"query": "本地偏好"})
-
-    assert response.status_code == 200
-    assert response.headers["deprecation"] == "true"
-    assert response.headers["link"] == '</memory/query>; rel="successor-version"'
-
-
-def test_pipeline_query_adapter_is_explicitly_deprecated() -> None:
-    app = FastAPI()
-    received: dict[str, object] = {}
-
-    def query_handler(**kwargs):
-        received.update(kwargs)
-        return {"query": kwargs["query"], "results": []}
-
-    app.include_router(
-        create_memory_pipeline_router(
-            query_handler,
-        )
-    )
-    client = TestClient(app)
-
-    response = client.get("/api/memory/pipeline/query", params={"query": "旧客户端查询"})
-
-    assert response.status_code == 200
-    assert response.json() == {"query": "旧客户端查询", "results": []}
-    assert response.headers["deprecation"] == "true"
-    assert response.headers["link"] == '</memory/query>; rel="successor-version"'
-
-    normalized = client.get(
-        "/api/memory/pipeline/query",
-        params={"query": "会话记忆", "scope": " session ", "session_id": " session-1 "},
-    )
-    assert normalized.status_code == 200
-    assert received["scope"] == "session"
-    assert received["session_id"] == "session-1"
-
-    missing_session = client.get(
-        "/api/memory/pipeline/query",
-        params={"query": "会话记忆", "scope": "session"},
-    )
-    assert missing_session.status_code == 400
-    assert missing_session.json()["detail"] == "session_id is required for session scope"
+    assert client.post("/memory/query", json={"query": "本地偏好"}).status_code == 200
+    assert client.post("/memory/rag/query", json={"query": "本地偏好"}).status_code == 404
+    assert client.get("/api/memory/pipeline/query", params={"query": "本地偏好"}).status_code == 404

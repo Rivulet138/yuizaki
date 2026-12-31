@@ -9,6 +9,7 @@ services:
     ports:
       - "127.0.0.1:7861:7861"
     environment:
+      SOULX_AUTH_TOKEN: ${SOULX_AUTH_TOKEN:?Set SOULX_AUTH_TOKEN before starting the service}
       SOULX_DEVICE: auto
       SOULX_FP16: "true"
       SOULX_TARGET_VOCAL_SEP: "true"

@@ -1,37 +1,28 @@
 """Socket.IO event handler registration for the desktop runtime."""
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
-import uuid
 
-from modules.agent.context import AgentRequestContext
-from modules.system.memory_write_pipeline import build_user_signal_event
-from modules.tts.synthesizer import StreamingSentenceBuffer, TTSClient
-from modules.agent.response_profile import resolve_reasoning_effort, resolve_thinking_mode
 from socket_compositions import chat as chat_composition
 from socket_compositions import memory as memory_composition
 from socket_compositions import system as system_composition
 from socket_compositions import tool as tool_composition
 from socket_compositions import voice as voice_composition
 from socket_events import (
-    SOCKET_PROTOCOL_VERSION, AgentEvents, AudioEvents, LLMDeltaData, LLMEvents,
-    LLMFinalData, LLMRequestData, PetEvents, SystemEvents, protocol_version_status,
+    AudioEvents, PetEvents,
 )
 from socket_handlers.audio import build_audio_chunk_handler
 from socket_handlers.llm import LLMRequestSupport
 from socket_server_payloads import (
     _agent_result_payload, _as_int, _as_json_dict, _as_messages, _as_text,
-    _coerce_autonomy_mode, _event_payload, _generation_identity, _optional_bool,
+    _event_payload, _generation_identity, _optional_bool,
     _optional_float, _prompt_mode, _request_identity, _request_option,
     _request_prompt_profile, _request_response_mode, _request_tts_enabled,
 )
 from socket_server_security import _socket_auth_allowed
 from socket_server_agent_chat import register_agent_chat_handler
 from socket_server_screenshots import register_screenshot_handler
-from socket_server_voice import _translate_tts_text, _tts_language_name
-from starlette.concurrency import run_in_threadpool
 
 logger = logging.getLogger("socket-server")
 JsonDict = dict[str, object]

@@ -61,3 +61,22 @@ def test_repository_local_genie_assets_are_reused_without_download(tmp_path: Pat
 
     assert resolved_data == data_dir
     assert resolved_character == character_dir
+
+
+def test_shared_assets_download_to_custom_directory_name(tmp_path: Path) -> None:
+    data_dir = tmp_path / 'custom-cache'
+
+    def download(**kwargs: object) -> str:
+        root = Path(str(kwargs['local_dir'])) / 'GenieData'
+        root.mkdir(parents=True)
+        (root / 'speaker_encoder.onnx').write_bytes(b'asset')
+        return str(root)
+
+    prefetch_genie_assets(
+        character='feibi', revision='test', genie_data_dir=data_dir,
+        workspace_root=tmp_path, include_predefined_character=False,
+        max_workers=1, snapshot_download_fn=download,
+    )
+
+    assert (data_dir / 'speaker_encoder.onnx').read_bytes() == b'asset'
+    assert not (tmp_path / 'GenieData').exists()

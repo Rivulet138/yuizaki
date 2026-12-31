@@ -176,35 +176,53 @@ function refreshTrayVoiceBinding(settings: InputBindingSettings): void {
   )
 }
 
-async function applyInputBindings(settings: InputBindingSettings): Promise<InputBindingSnapshot> {
-  inputBindingStatus = await rebindInputBindingsWithDesktopActionFence(
-    settings,
-    petShortcuts,
-    desktopActionBridge,
-  )
-  const registrationErrors = inputBindingStatus.errors
+let pendingInputBindings: Promise<void> = Promise.resolve()
+
+function queueInputBindings<T>(operation: () => Promise<T>): Promise<T> {
+  const result = pendingInputBindings.then(operation)
+  pendingInputBindings = result.then(() => undefined, () => undefined)
+  return result
+}
+
+async function settleInputBindings(settings: InputBindingSettings, registration: InputBindingRegistrationStatus): Promise<InputBindingSnapshot> {
+  inputBindingStatus = registration
+  fenceDesktopActionsWhenHotkeyUnavailable(inputBindingStatus, desktopActionBridge)
   const settledStatus = await petShortcuts.waitForMouseHook()
   inputBindingStatus = {
     ...settledStatus,
-    errors: [...registrationErrors, ...settledStatus.errors.filter((error) => !registrationErrors.includes(error))],
+    errors: [...registration.errors, ...settledStatus.errors.filter((error) => !registration.errors.includes(error))],
   }
   fenceDesktopActionsWhenHotkeyUnavailable(inputBindingStatus, desktopActionBridge)
   refreshTrayVoiceBinding(settings)
   return { settings, status: inputBindingStatus }
 }
 
-async function updateInputBindings(patch: InputBindingSettingsPatch): Promise<InputBindingSnapshot> {
-  const settings = mergeInputBindingSettings(inputBindingStore.get(), patch)
-  const snapshot = await applyInputBindings(settings)
-  inputBindingStore.update(patch)
-  return snapshot
+async function changeInputBindings(settings: InputBindingSettings, persist: () => void): Promise<InputBindingSnapshot> {
+  const previous = inputBindingStore.get()
+  const registration = await rebindInputBindingsWithDesktopActionFence(settings, petShortcuts, desktopActionBridge)
+  inputBindingStatus = registration
+  fenceDesktopActionsWhenHotkeyUnavailable(inputBindingStatus, desktopActionBridge)
+  try {
+    persist()
+  } catch (error) {
+    await settleInputBindings(previous, petShortcuts.register(previous))
+    throw error
+  }
+  return settleInputBindings(settings, registration)
 }
 
-async function resetInputBindings(): Promise<InputBindingSnapshot> {
-  const settings = structuredClone(DEFAULT_INPUT_BINDINGS)
-  const snapshot = await applyInputBindings(settings)
-  inputBindingStore.reset()
-  return snapshot
+function updateInputBindings(patch: InputBindingSettingsPatch): Promise<InputBindingSnapshot> {
+  return queueInputBindings(() => {
+    const settings = mergeInputBindingSettings(inputBindingStore.get(), patch)
+    return changeInputBindings(settings, () => { inputBindingStore.update(patch) })
+  })
+}
+
+function resetInputBindings(): Promise<InputBindingSnapshot> {
+  return queueInputBindings(() => changeInputBindings(
+    structuredClone(DEFAULT_INPUT_BINDINGS),
+    () => { inputBindingStore.reset() },
+  ))
 }
 
 function dockPetToBottomRight(): void {
@@ -503,6 +521,11 @@ async function createApp(): Promise<void> {
     },
   )
   controlServer.setOnboardingCoordinator(onboardingCoordinator)
+  const inputSettings = inputBindingStore.get()
+  const registration = petShortcuts.register(inputSettings)
+  inputBindingStatus = registration
+  fenceDesktopActionsWhenHotkeyUnavailable(inputBindingStatus, desktopActionBridge)
+  void queueInputBindings(() => settleInputBindings(inputSettings, registration))
   setupIPC()
 
   await controlServer.start()
@@ -522,16 +545,6 @@ async function createApp(): Promise<void> {
 
   petWindow.create(buildPanelRuntimeOptions())
 
-  const inputSettings = inputBindingStore.get()
-  inputBindingStatus = petShortcuts.register(inputSettings)
-  fenceDesktopActionsWhenHotkeyUnavailable(inputBindingStatus, desktopActionBridge)
-  void petShortcuts.waitForMouseHook().then((status) => {
-    const errors = inputBindingStatus.errors
-    inputBindingStatus = { ...status, errors }
-    fenceDesktopActionsWhenHotkeyUnavailable(inputBindingStatus, desktopActionBridge)
-    refreshTrayVoiceBinding(inputSettings)
-  })
-
   petTray.create(
     live2dWindow,
     openPanel,
@@ -544,7 +557,7 @@ async function createApp(): Promise<void> {
     () => live2dWindow.reloadRenderer(),
     toggleVoiceConversation,
     {
-      label: `按住${mouseButtonLabel(inputSettings.pushToTalk.mouseButton)}说话`,
+      label: `按住${mouseButtonLabel(inputBindingStore.get().pushToTalk.mouseButton)}说话`,
       available: inputBindingStatus.pushToTalkActive,
     },
   )

@@ -6,7 +6,7 @@ import { settingsClient } from '@/api/clients/settings-client'
 import { resourceClient } from '@/api/clients/resource-client'
 import { memoryClient } from '@/api/clients/memory-client'
 import { ElMessage } from 'element-plus'
-import { t } from '@/i18n'
+import { loadMessagesForPanel, t } from '@/i18n'
 import { settingsSaveState } from '../settingsSaveState'
 
 vi.mock('element-plus/es/components/alert/style/css', () => ({}))
@@ -76,7 +76,7 @@ let state: any
 let saved: any
 const emptyResources = () => ({ activeDownloads: [], resumableDownloads: [] })
 
-beforeEach(() => {
+beforeEach(async () => {
   settingsSaveState.pending.value = null
   settingsSaveState.failed.value = null
   settingsSaveState.pendingFields = new Map()
@@ -99,6 +99,7 @@ beforeEach(() => {
   logging = vi.spyOn(console, 'error').mockImplementation(() => undefined)
   vi.stubGlobal('window', { localStorage: { getItem: () => 'gpt-6.1-sol-v1' }, setInterval, clearInterval, setTimeout, clearTimeout })
   vi.stubGlobal('document', { hidden: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })
+  await loadMessagesForPanel('settings')
   scope = effectScope()
   state = scope.run(() => (SettingsPanel as any).setup({}, { expose: vi.fn() }))
   saved = structuredClone(JSON.parse(JSON.stringify(state.form)))
@@ -116,6 +117,46 @@ afterEach(() => {
   logging.mockRestore()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+it('uses uppercase voice service names in settings navigation', () => {
+  expect(['voice', 'asr', 'svc'].map(state.sectionLabel)).toEqual(['TTS', 'ASR', 'SVC'])
+})
+
+describe('explicit settings save', () => {
+  it('flushes queued model settings, waits for acknowledgement and does not duplicate writes', async () => {
+    const modelDir = 'CharacterModels/v2ProPlus/local-voice/tts_models'
+    const request = deferred<Awaited<ReturnType<typeof settingsClient.save>>>()
+    vi.mocked(settingsClient.save).mockReturnValueOnce(request.promise)
+    state.saveTtsField('genie_model_dir', modelDir)
+    expect(settingsClient.save).not.toHaveBeenCalled()
+
+    const pending = state.handleSaveSettings()
+    expect(settingsClient.save).toHaveBeenCalledWith(expect.objectContaining({
+      tts: expect.objectContaining({ genie_model_dir: modelDir }),
+    }))
+    expect(state.manualSaveLoading.value).toBe(true)
+    expect(ElMessage.success).not.toHaveBeenCalled()
+    request.resolve({
+      status: 'ok',
+      normalized_settings: { ...saved, tts: { ...saved.tts, genie_model_dir: modelDir } },
+    })
+    await pending
+    expect(state.manualSaveLoading.value).toBe(false)
+    expect(ElMessage.success).toHaveBeenCalledWith(t('settings.status.saved'))
+
+    await state.handleSaveSettings()
+    expect(settingsClient.save).toHaveBeenCalledOnce()
+  })
+
+  it('does not show success when an explicit save fails', async () => {
+    state.debouncedSave({ tts: { genie_model_dir: 'edited-model' } })
+    vi.mocked(settingsClient.save).mockRejectedValueOnce(new Error('synthetic save failure'))
+    await state.handleSaveSettings()
+    expect(state.manualSaveLoading.value).toBe(false)
+    expect(state.failedSavePatch.value).toEqual({ tts: { genie_model_dir: 'edited-model' } })
+    expect(ElMessage.success).not.toHaveBeenCalled()
+  })
 })
 
 describe('settings shared save recovery regressions', () => {
@@ -294,7 +335,7 @@ describe('settings shared save recovery regressions', () => {
       vi.mocked(settingsClient.deleteSetting).mockReturnValueOnce(removal.promise)
       const clearing = second.clearAsrApiKey()
       for (let i = 0; i < 12; i += 1) await Promise.resolve()
-      expect(state.updateRequest.error).toContain('credential save failed')
+      expect(state.updateRequest.error).toBe(t('error.format.titleAction', { title: t('error.unknown.title'), action: t('error.unknown.action') }))
       removal.resolve({ status: 'ok' })
       await clearing
       expect(state.updateRequest.error).toBeNull()
@@ -313,7 +354,7 @@ describe('settings shared save recovery regressions', () => {
     await state.flushPendingSave()
     vi.mocked(settingsClient.deleteSetting).mockRejectedValueOnce(new Error('DELETE failed'))
     await state.clearAsrApiKey()
-    expect(state.updateRequest.error).toContain('credential save failed')
+    expect(state.updateRequest.error).toBe(t('error.format.titleAction', { title: t('error.unknown.title'), action: t('error.unknown.action') }))
     vi.mocked(settingsClient.deleteSetting).mockResolvedValueOnce({ status: 'ok' })
     await state.clearAsrApiKey()
     expect(state.updateRequest.error).toBeNull()
@@ -332,7 +373,7 @@ describe('settings shared save recovery regressions', () => {
     const clearing = state.clearAsrApiKey()
     for (let i = 0; i < 18; i += 1) await Promise.resolve()
     expect(settingsClient.save).toHaveBeenLastCalledWith({ summary: { trigger_messages: 999 } })
-    expect(state.saveError.value).toContain('mixed save failed')
+    expect(state.saveError.value).toBe(t('error.format.titleAction', { title: t('error.unknown.title'), action: t('error.unknown.action') }))
     removal.resolve({ status: 'ok' })
     await clearing
     expect(state.updateRequest.error).toBeNull()
@@ -695,7 +736,6 @@ describe('settings panel operation boundaries', () => {
     await state.handleTestSvc()
     await state.discoverLlmModels({ manual: true })
     await state.applyLocalAsrDiscovery()
-    await state.queueTtsWarmup()
     expect(settingsClient.testLlm).not.toHaveBeenCalled()
     expect(settingsClient.testTts).not.toHaveBeenCalled()
     expect(settingsClient.testSvc).not.toHaveBeenCalled()
@@ -772,7 +812,7 @@ describe('settings panel operation boundaries', () => {
     expect(state.form.asr.base_url).toBe('new draft')
     state.form.tts.api_key = 'old cloud secret'
     state.form.tts.provider = 'genie-tts'
-    state.saveActiveTtsPatch({ lang: 'en' })
+    state.saveTtsField('lang', 'en')
     expect(state.pendingSavePatch.value.tts).not.toHaveProperty('api_key')
   })
 
@@ -803,8 +843,43 @@ describe('settings panel operation boundaries', () => {
 
 
 describe('settings cached draft and runtime application', () => {
+  it('adds independent ChatGPT and custom profiles without overwriting the previous connection', async () => {
+    const original = {
+      ...saved.llm, profile_id: '', provider: 'custom', base_url: 'https://example.invalid/v1',
+      model: 'custom-model', api_key: '********', profiles: {},
+    }
+    saved.llm = original
+    state.hydratePreservingDraft(state.captureFormDraft(), saved)
+    state.createLlmProfile('chatgpt')
+    expect(state.form.llm.profile_id).toBe('chatgpt')
+    expect(state.form.llm.api_key).toBe('')
+    expect(state.llmApiKeyStored.value).toBe(false)
+    state.form.llm.model = 'gpt-model'
+    state.saveLlmField('model', 'gpt-model')
+    const profiles = JSON.parse(JSON.stringify(state.llmProfiles))
+    saved.llm = { ...JSON.parse(JSON.stringify(state.form.llm)), profiles }
+    await state.flushPendingSave()
+    expect(settingsClient.save).toHaveBeenCalledWith({ llm: expect.objectContaining({
+      profile_id: 'chatgpt',
+      profiles: expect.objectContaining({
+        custom: expect.objectContaining({ model: 'custom-model', api_key: '********' }),
+        chatgpt: expect.objectContaining({ model: 'gpt-model', api_key: '' }),
+      }),
+    }) })
+
+    state.selectLlmProfile('custom')
+    expect(state.form.llm.model).toBe('custom-model')
+    expect(state.llmApiKeyStored.value).toBe(true)
+    state.selectLlmProfile('chatgpt')
+    expect(state.form.llm.model).toBe('gpt-model')
+    expect(state.llmApiKeyStored.value).toBe(false)
+    state.createLlmProfile('chatgpt')
+    expect(state.form.llm.profile_id).toBe('chatgpt-2')
+    expect(state.llmProfiles.chatgpt.model).toBe('gpt-model')
+  })
+
   it('saves one LLM field without serializing stale profiles', async () => {
-    state.llmProfiles.openai = { ...state.snapshotLlmProfile(), provider: 'openai', model: 'stale-other' }
+    state.llmProfiles.openai = { ...state.form.llm, provider: 'chatgpt', model: 'stale-other' }
     state.saveLlmField('temperature', 0.4)
     await state.flushPendingSave()
     expect(settingsClient.save).toHaveBeenCalledWith({ llm: { temperature: 0.4, profiles: { custom: { temperature: 0.4 } } } })
@@ -826,7 +901,7 @@ describe('settings cached draft and runtime application', () => {
 
   it('does not report config acknowledgement as service application', () => {
     state.recordSettingsSaved({ runtime_applied: ['llm'], runtime_changed: ['llm'], runtime_reload: { sections: { llm: { state: 'pending', target_revision: 1, applied_revision: null } } } })
-    expect(state.saveStatusDetail.value).toContain('llm')
+    expect(state.saveStatusDetail.value).toContain(t('settings.status.section.llm'))
     expect(state.lastApplied.value).toEqual([])
   })
 })
@@ -850,15 +925,16 @@ it('waits for an in-flight save before refreshing a cached settings page', async
 
 it('keeps old service readiness separate from a pending or failed target', () => {
   state.llmStatus.value = { available: true, last_preconnect_ok: true }
+  state.form.tts.genie_character = 'voice'
   state.ttsStatus.value = { available: true, warmup_done: true }
   state.acceptRuntimeStatus({ sections: {
     llm: { state: 'pending', target_revision: 7, applied_revision: 6 },
     tts: { state: 'failed', target_revision: 8, applied_revision: 6 },
   } })
   expect(state.llmRuntimeTagType.value).toBe('warning')
-  expect(state.ttsRuntimeTagType.value).toBe('danger')
+  expect(state.ttsFeedback.value.tone).toBe('danger')
   expect(state.llmRuntimeLabel.value).not.toBe(t('settings.llm.runtime.ready'))
-  expect(state.ttsRuntimeLabel.value).not.toBe(t('settings.tts.status.ready'))
+  expect(state.ttsFeedback.value.label).not.toBe(t('settings.tts.status.ready'))
 })
 
 
@@ -1011,9 +1087,17 @@ describe('settings loading and save latency', () => {
     expect(settingsClient.save).toHaveBeenLastCalledWith({ summary: { trigger_messages: 30 } })
   })
 
+  it('shows the October groups with each current setting in one place', () => {
+    expect(state.settingSectionGroups.map(({ id, sections }: { id: string; sections: string[] }) => [id, sections])).toEqual([
+      ['connection', ['access', 'llm']],
+      ['voice', ['voice', 'asr', 'svc']],
+      ['memory', ['memory', 'summary']],
+      ['application', ['resources', 'system', 'admin']],
+    ])
+  })
+
   it('opens System by default and loads admin data only in the expanded editor', async () => {
     expect(state.activeSection.value).toBe('system')
-    expect(state.advancedSettingsOpen.value).toBe(false)
     await vi.mocked(onMounted).mock.calls[0][0]()
     expect(state.inputBindingsStore.load).toHaveBeenCalledOnce()
     expect(settingsClient.metadata).not.toHaveBeenCalled()
@@ -1021,7 +1105,6 @@ describe('settings loading and save latency', () => {
     vi.mocked(settingsClient.history).mockResolvedValue({ history: [], count: 0 })
     state.selectSection('admin')
     await nextTick()
-    expect(state.advancedSettingsOpen.value).toBe(true)
     expect(settingsClient.metadata).not.toHaveBeenCalled()
     state.adminCollapseNames.value = ['metadata']
     await nextTick()
@@ -1029,16 +1112,13 @@ describe('settings loading and save latency', () => {
   })
 
   it.each(['access', 'asr', 'memory', 'summary', 'svc', 'resources'])(
-    'reveals the advanced navigation for a %s deep link while Settings is open',
+    'opens the %s deep link from the grouped navigation without saving',
     async (section) => {
-      expect(state.advancedSettingsOpen.value).toBe(false)
       state.route.query.section = [section, 'system']
       await nextTick()
       expect(state.activeSection.value).toBe(section)
-      expect(state.advancedSettingsOpen.value).toBe(true)
-      state.toggleAdvancedSettings()
+      state.selectSection('system')
       expect(state.activeSection.value).toBe('system')
-      expect(state.advancedSettingsOpen.value).toBe(false)
       expect(settingsClient.save).not.toHaveBeenCalled()
     },
   )
@@ -1047,11 +1127,9 @@ describe('settings loading and save latency', () => {
     state.route.query.section = 'svc'
     await vi.mocked(onMounted).mock.calls[0][0]()
     expect(state.activeSection.value).toBe('svc')
-    expect(state.advancedSettingsOpen.value).toBe(true)
     delete state.route.query.section
     await nextTick()
     expect(state.activeSection.value).toBe('system')
-    expect(state.advancedSettingsOpen.value).toBe(false)
   })
 
   it('cancels automatic model discovery when switching away from LLM', async () => {
@@ -1067,7 +1145,7 @@ describe('settings loading and save latency', () => {
     expect(resourceClient.status).not.toHaveBeenCalled()
   })
 
-  it('never warms a voice page that became hidden while status was loading', async () => {
+  it('does not warm the voice model just by opening settings', async () => {
     const status = deferred<any>()
     state.form.tts.genie_character = 'voice'
     vi.mocked(settingsClient.ttsStatus).mockReturnValueOnce(status.promise)
@@ -1075,8 +1153,6 @@ describe('settings loading and save latency', () => {
     state.activeSection.value = 'voice'
     await nextTick()
     expect(settingsClient.ttsStatus).toHaveBeenCalledOnce()
-    state.activeSection.value = 'access'
-    await nextTick()
     status.resolve({ available: true })
     await vi.advanceTimersByTimeAsync(2000)
     expect(settingsClient.warmupTts).not.toHaveBeenCalled()
@@ -1183,90 +1259,133 @@ it('reuses discovered models when returning to the same unchanged LLM configurat
 })
 
 
-describe('connection feedback independent of runtime status', () => {
-  it.each(['llm', 'tts'] as const)('reports %s test failure while its status GET is still pending', async (service) => {
-    const pending = deferred<any>()
-    const test = service === 'llm' ? settingsClient.testLlm : settingsClient.testTts
-    const status = service === 'llm' ? settingsClient.llmStatus : settingsClient.ttsStatus
-    vi.mocked(test).mockResolvedValue({ ok: false, message: 'provider rejected connection' })
-    vi.mocked(status).mockReturnValue(pending.promise)
-    const action = service === 'llm' ? state.handleTestLlm() : state.handleTestTts()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(ElMessage.error).toHaveBeenCalledWith(service === 'llm'
-      ? t('settings.status.llmConnectionFailed')
-      : t('settings.messages.ttsFailed', { message: t('settings.messages.ttsHint') }))
-    pending.resolve(null)
-    await action
-  })
-
-  it('reports warmup failure while runtime status is still pending', async () => {
-    const pending = deferred<any>()
-    state.form.tts.provider = 'genie-tts'
-    state.form.tts.genie_character = 'synthetic-ready-voice'
-    vi.mocked(settingsClient.warmupTts).mockResolvedValue({ ok: false, queued: false, message: 'warmup refused' })
-    vi.mocked(settingsClient.ttsStatus).mockReturnValue(pending.promise)
-    const action = state.handleWarmupTts()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(ElMessage.error).toHaveBeenCalledWith(t('settings.messages.ttsWarmupFailed'))
-    pending.resolve(null)
-    await action
-  })
+it('reports an LLM connection failure while its status GET is still pending', async () => {
+  const pending = deferred<any>()
+  vi.mocked(settingsClient.testLlm).mockResolvedValue({ ok: false, message: 'provider rejected connection' })
+  vi.mocked(settingsClient.llmStatus).mockReturnValue(pending.promise)
+  const action = state.handleTestLlm()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(ElMessage.error).toHaveBeenCalledWith(t('settings.status.llmConnectionFailed'))
+  pending.resolve(null)
+  await action
 })
 
+describe('voice output testing', () => {
+  const stubAudio = () => {
+    const play = vi.fn().mockResolvedValue(undefined)
+    const pause = vi.fn()
+    const setSource = vi.fn()
+    vi.stubGlobal('Audio', class {
+      constructor(src: string) { setSource(src) }
+      play = play
+      pause = pause
+    })
+    return { play, pause, setSource }
+  }
 
-describe('TTS warmup concurrent status feedback', () => {
-  beforeEach(() => {
-    vi.mocked(settingsClient.warmupTts).mockReset()
-    vi.mocked(settingsClient.ttsStatus).mockReset().mockResolvedValue(null as any)
+  beforeEach(async () => {
+    state.form.tts.genie_character = 'local-voice'
+    state.selectSection('voice')
+    await nextTick()
   })
 
-  it('shows the actual handleWarmupTts success after a newer GET supersedes its runtime', async () => {
-    const warmup = deferred<any>()
-    state.form.tts.provider = 'genie-tts'
-    state.form.tts.genie_character = 'synthetic-ready-voice'
-    vi.mocked(settingsClient.warmupTts).mockReturnValueOnce(warmup.promise)
-    const newer = { available: false, provider: 'openai-compatible' }
-    vi.mocked(settingsClient.ttsStatus).mockResolvedValue(newer)
-    const action = state.handleWarmupTts()
-    await vi.advanceTimersByTimeAsync(0)
+  it('runs Genie warmup on demand without calling the synthesis test', async () => {
+    expect(settingsClient.warmupTts).not.toHaveBeenCalled()
+    vi.mocked(settingsClient.warmupTts).mockResolvedValueOnce({
+      ok: true, queued: true, message: 'queued',
+      runtime: { provider: 'genie-tts', character: 'local-voice', available: true, warmup_running: true },
+    })
+    await state.handleWarmupGenie()
     expect(settingsClient.warmupTts).toHaveBeenCalledOnce()
-    await state.refreshTtsStatus()
-    warmup.resolve({ ok: true, queued: true, runtime: { available: true, provider: 'genie-tts' } })
-    await action
-    expect(ElMessage.success).toHaveBeenCalledWith(t('settings.messages.ttsWarmupQueued'))
-    expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(state.ttsStatus.value).toEqual(newer)
+    expect(settingsClient.testTts).not.toHaveBeenCalled()
+    expect(state.ttsFeedback.value.label).toBe(t('settings.tts.status.warming'))
+
+    vi.mocked(settingsClient.ttsStatus).mockResolvedValueOnce({
+      provider: 'genie-tts', character: 'local-voice', available: true, warmup_done: true,
+    })
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(state.ttsFeedback.value.label).toBe(t('settings.tts.status.ready'))
+
+    state.form.tts.provider = 'openai-compatible'
+    await state.handleWarmupGenie()
+    expect(settingsClient.warmupTts).toHaveBeenCalledOnce()
   })
 
-  it.each(['before', 'after'] as const)('keeps a stale GET failure %s warmup ACK out of actual handleWarmupTts feedback', async order => {
-    const status = deferred<any>()
-    const refresh = deferred<any>()
-    const warmup = deferred<any>()
-    state.form.tts.provider = 'genie-tts'
-    state.form.tts.genie_character = 'synthetic-ready-voice'
-    vi.mocked(settingsClient.ttsStatus).mockReturnValueOnce(status.promise).mockReturnValueOnce(refresh.promise)
-    vi.mocked(settingsClient.warmupTts).mockReturnValueOnce(warmup.promise)
-    const loading = state.refreshTtsStatus()
-    const action = state.handleWarmupTts()
-    await vi.advanceTimersByTimeAsync(0)
-    expect(settingsClient.warmupTts).toHaveBeenCalledOnce()
-    const failOldGet = async () => {
-      status.reject(new Error('stale TTS status failure'))
-      await loading
-      expect(state.ttsStatusRequest.error).toBeNull()
-    }
-    if (order === 'before') await failOldGet()
-    const ready = { available: true, provider: 'genie-tts', warmup_done: true }
-    warmup.resolve({ ok: true, queued: true, runtime: ready })
-    await action
-    if (order === 'after') await failOldGet()
-    expect(ElMessage.success).toHaveBeenCalledWith(t('settings.messages.ttsWarmupQueued'))
+  it('gives one useful failure while the optional status read is still pending', async () => {
+    const pending = deferred<null>()
+    const error = 'Invalid ONNX model directory\nMissing base files: vits_fp16.bin\nA valid model folder must contain...'
+    vi.mocked(settingsClient.testTts).mockResolvedValueOnce({ ok: false, message: error })
+    vi.mocked(settingsClient.ttsStatus).mockReturnValueOnce(pending.promise as any)
+    await state.handleTestTts()
+    expect(state.ttsFeedback.value).toEqual({
+      label: t('settings.tts.status.modelFiles'),
+      tone: 'danger',
+      diagnostic: 'Invalid ONNX model directory\nMissing base files: vits_fp16.bin',
+    })
     expect(ElMessage.error).not.toHaveBeenCalled()
-    expect(state.ttsStatus.value).toEqual(ready)
-    expect(state.ttsStatusRequest.error).toBeNull()
     expect(state.ttsStatusRequest.loading).toBe(true)
-    refresh.resolve(ready)
-    await vi.advanceTimersByTimeAsync(0)
-    expect(state.ttsStatusRequest.loading).toBe(false)
+    pending.resolve(null)
+  })
+
+  it('plays the synthesized voice and uses its runtime without a second GET', async () => {
+    const { play, pause, setSource } = stubAudio()
+    vi.mocked(settingsClient.ttsStatus).mockClear()
+    state.ttsStatus.value = { available: false, last_error: 'previous failure' }
+    vi.mocked(settingsClient.testTts).mockResolvedValueOnce({
+      ok: true, audio_wav_base64: 'UklGRg==',
+      runtime: { provider: 'genie-tts', character: 'local-voice', available: true, warmup_done: true },
+    })
+    await state.handleTestTts()
+    expect(state.ttsFeedback.value.label).toBe(t('settings.tts.status.testPassed'))
+    expect(settingsClient.ttsStatus).not.toHaveBeenCalled()
+    expect(setSource).toHaveBeenCalledExactlyOnceWith('data:audio/wav;base64,UklGRg==')
+    expect(play).toHaveBeenCalledOnce()
+
+    state.selectSection('system')
+    expect(pause).toHaveBeenCalledOnce()
+  })
+
+  it('offers manual replay if autoplay fails, without asking the backend to synthesize again', async () => {
+    const { play } = stubAudio()
+    play.mockRejectedValueOnce(new Error('NotAllowedError'))
+    vi.mocked(settingsClient.testTts).mockResolvedValueOnce({ ok: true, audio_wav_base64: 'UklGRg==' })
+
+    await state.handleTestTts()
+    expect(state.ttsFeedback.value.label).toBe(t('settings.tts.status.previewPlaybackFailed'))
+    expect(state.ttsPreviewBlocked.value).toBe(true)
+
+    await state.playTtsPreview()
+    expect(state.ttsPreviewBlocked.value).toBe(false)
+    expect(play).toHaveBeenCalledTimes(2)
+    expect(settingsClient.testTts).toHaveBeenCalledOnce()
+  })
+
+  it('reports a missing audio payload and discards a pending preview after navigating away', async () => {
+    const { play } = stubAudio()
+    vi.mocked(settingsClient.testTts).mockResolvedValueOnce({ ok: true })
+    await state.handleTestTts()
+    expect(state.ttsFeedback.value.diagnostic).toBe(t('settings.tts.status.previewMissing'))
+
+    const result = deferred<{ ok: boolean; audio_wav_base64: string }>()
+    vi.mocked(settingsClient.testTts).mockReturnValueOnce(result.promise)
+    const testing = state.handleTestTts()
+    await vi.waitFor(() => expect(settingsClient.testTts).toHaveBeenCalledTimes(2))
+    state.selectSection('system')
+    state.selectSection('voice')
+    result.resolve({ ok: true, audio_wav_base64: 'UklGRg==' })
+    await testing
+    expect(play).not.toHaveBeenCalled()
+  })
+
+  it('drops a result when the user changes the voice during the test', async () => {
+    const { play } = stubAudio()
+    const result = deferred<{ ok: boolean; audio_wav_base64: string }>()
+    vi.mocked(settingsClient.testTts).mockReturnValueOnce(result.promise)
+    const testing = state.handleTestTts()
+    await vi.waitFor(() => expect(settingsClient.testTts).toHaveBeenCalledOnce())
+    state.form.tts.genie_character = 'other-voice'
+    result.resolve({ ok: true, audio_wav_base64: 'UklGRg==' })
+    await testing
+    expect(play).not.toHaveBeenCalled()
   })
 })

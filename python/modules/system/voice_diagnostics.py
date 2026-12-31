@@ -275,12 +275,6 @@ class VoiceDiagnostics(VoiceComfortDiagnosticsMixin):
             stage, max(0.0, (time.monotonic() - started_at) * 1000.0), **kwargs
         )
 
-    def samples(self, *, stage: str | None = None) -> tuple[VoiceDiagnosticSample, ...]:
-        return tuple(
-            sample for sample in self._samples if stage is None or sample.stage == stage
-        )
-
-
     def snapshot(self) -> dict[str, Any]:
         grouped: dict[str, list[VoiceDiagnosticSample]] = {}
         for sample in self._samples:

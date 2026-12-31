@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { settingsClient } from '@/api/client'
-import type { RuntimeReloadStatusResponse, LlmModelsRequest, LlmModelsResponse, LlmRuntimeStatusResponse, SettingsMutationResponse, SettingsResponse, TestConnectionResponse, TtsRuntimeStatusResponse, TtsWarmupResponse } from '@/api/clients/settings-client'
+import type { RuntimeReloadStatusResponse, LlmModelsRequest, LlmModelsResponse, LlmRuntimeStatusResponse, SettingsMutationResponse, SettingsResponse, TestConnectionResponse, TtsPreviewResponse, TtsRuntimeStatusResponse, TtsWarmupResponse } from '@/api/clients/settings-client'
 import { useDomainRequest } from '@/shared/composables/useDomainRequest'
 
 export function useSettingsDomain() {
@@ -51,7 +51,7 @@ export function useSettingsDomain() {
   const llmModelsRequest = useDomainRequest<LlmModelsResponse>()
   const llmStatusRequest = useDomainRequest<LlmRuntimeStatusResponse>()
   const testLlmRequest = useDomainRequest<TestConnectionResponse>()
-  const testTtsRequest = useDomainRequest<TestConnectionResponse>()
+  const testTtsRequest = useDomainRequest<TtsPreviewResponse>()
   const testSvcRequest = useDomainRequest<TestConnectionResponse>()
   const ttsStatusRequest = useDomainRequest<TtsRuntimeStatusResponse>()
   const warmupTtsRequest = useDomainRequest<TtsWarmupResponse>()
@@ -145,7 +145,14 @@ export function useSettingsDomain() {
   }
 
   const testTts = async () => {
-    return testTtsRequest.execute(() => settingsClient.testTts())
+    const version = invalidateTtsStatusRead()
+    const settingsVersion = settingsSequence
+    const result = await testTtsRequest.execute(() => settingsClient.testTts())
+    // Preserve the test outcome even when a newer request owns the status display.
+    if (version === ttsStatusSequence && settingsVersion === settingsSequence && result?.runtime) {
+      ttsStatus.value = result.runtime
+    }
+    return result
   }
 
   const testSvc = async () => {
@@ -156,7 +163,6 @@ export function useSettingsDomain() {
     const version = invalidateTtsStatusRead()
     const settingsVersion = settingsSequence
     const result = await warmupTtsRequest.execute(() => settingsClient.warmupTts())
-    // Runtime ownership may change while the operation still succeeds. Keep its ACK.
     if (version === ttsStatusSequence && settingsVersion === settingsSequence && result?.runtime) {
       ttsStatus.value = result.runtime
     }
@@ -191,10 +197,10 @@ export function useSettingsDomain() {
     llmStatusRequest,
     ttsStatus,
     ttsStatusRequest,
+    warmupTtsRequest,
     testLlmRequest,
     testTtsRequest,
     testSvcRequest,
-    warmupTtsRequest,
     loadSettings,
     patchSettings,
     loadLlmModels,
@@ -202,7 +208,7 @@ export function useSettingsDomain() {
     loadTtsStatus,
     testLlm,
     testTts,
-    testSvc,
     warmupTts,
+    testSvc,
   }
 }

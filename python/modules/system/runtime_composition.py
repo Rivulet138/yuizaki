@@ -30,7 +30,6 @@ from .runtime_endpoints import (
     build_imported_skills_state_endpoint,
     build_install_mcp_preset_endpoint,
     build_mcp_state_endpoint,
-    build_memory_pipeline_query_endpoint,
     build_orchestration_snapshot,
     build_orchestration_state_endpoint,
     build_permissions_state_endpoint,
@@ -88,7 +87,6 @@ class RuntimeHandlers:
     disable_connector: Callable[..., Any]
     orchestration_state: Callable[..., Any]
     active_workspace: Callable[..., Any]
-    memory_pipeline_query: Callable[..., Any]
     permissions_state: Callable[..., Any]
     revoke_permission: Callable[..., Any]
     clear_permissions: Callable[..., Any]
@@ -175,11 +173,8 @@ def build_runtime_handlers(
     db_repo_provider: Callable[[], Any],
     heartbeat_scheduler_provider: Callable[[], Any],
     companion_runtime_status: Callable[..., Any],
-    retrieval_pipeline_provider: Callable[[], Any],
     relationship_summary_provider: Callable[[], Any],
-    companion_runtime_provider: Callable[[int], dict[str, Any]],
     voice_diagnostics_provider: Callable[[], Any] | None = None,
-    build_memory_query_request: Callable[..., Any],
     llm_health_provider: Callable[..., Any],
     tts_health_provider: Callable[..., Any],
     database_health_provider: Callable[..., Any],
@@ -379,14 +374,6 @@ def build_runtime_handlers(
         active_workspace=build_active_workspace_endpoint(
             active_workspace_state=active_workspace_state,
             db_repo_provider=db_repo_provider,
-        ),
-        memory_pipeline_query=build_memory_pipeline_query_endpoint(
-            retrieval_pipeline_provider=retrieval_pipeline_provider,
-            active_workspace_id_provider=active_workspace_id_provider,
-            db_repo_provider=db_repo_provider,
-            relationship_summary_provider=relationship_summary_provider,
-            companion_runtime_provider=companion_runtime_provider,
-            build_memory_query_request=build_memory_query_request,
         ),
         permissions_state=build_permissions_state_endpoint(sio_server.policy_engine),
         revoke_permission=build_revoke_permission_endpoint(sio_server.policy_engine),

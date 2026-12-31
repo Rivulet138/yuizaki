@@ -22,6 +22,15 @@ describe('control-server Python proxy route contract', () => {
     })
   })
 
+  it('never substitutes another profile key for a selected profile without a key', () => {
+    const llm = { provider: 'custom', base_url: 'https://provider.example/v1', profile_id: 'custom', api_key: '' }
+    const credentials = { 'llm.api_key': 'chatgpt-key', 'llm.profiles.chatgpt.api_key': 'chatgpt-key' }
+    expect(restoreVaultedLlmCredential({ llm }, credentials)).toEqual({ llm })
+    expect(restoreVaultedLlmCredential({ llm }, {
+      ...credentials, 'llm.profiles.custom.api_key': 'custom-key',
+    })).toEqual({ llm: { ...llm, api_key: 'custom-key' } })
+  })
+
   it.each([
     { provider: 'ollama', base_url: 'http://localhost:11434/v1' },
     { provider: 'custom', base_url: 'http://127.0.0.1:9000/v1' },

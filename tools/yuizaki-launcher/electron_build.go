@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -15,6 +16,8 @@ import (
 type electronBuildState struct {
 	InputFingerprint  string `json:"inputFingerprint"`
 	OutputFingerprint string `json:"outputFingerprint"`
+	InputStatStamp    string `json:"inputStatStamp,omitempty"`
+	OutputStatStamp   string `json:"outputStatStamp,omitempty"`
 }
 
 func (r *commandRunner) buildElectron(ctx context.Context) error {
@@ -30,6 +33,8 @@ func (r *commandRunner) buildElectron(ctx context.Context) error {
 		filepath.Join(r.cfg.electronDir, "package-lock.json"),
 		filepath.Join(r.cfg.electronDir, "tsconfig.json"),
 		filepath.Join(r.cfg.electronDir, "vite.config.mts"),
+		filepath.Join(r.cfg.electronDir, "postcss.config.cjs"),
+		filepath.Join(r.cfg.electronDir, "tailwind.config.js"),
 	}
 	if buildIsCurrent(outputPath, statePath, inputs, outputs) {
 		return nil
@@ -46,23 +51,85 @@ func (r *commandRunner) buildElectron(ctx context.Context) error {
 	r.cfg.logger.Detail("build", "界面构建完成")
 	inputFingerprint, inputErr := buildFingerprint(inputs)
 	outputFingerprint, outputErr := buildFingerprint(outputs)
+	inputStatStamp, inputStatErr := buildStatStamp(inputs)
+	outputStatStamp, outputStatErr := buildStatStamp(outputs)
 	if inputErr == nil && outputErr == nil {
-		if err := writeBuildState(statePath, inputFingerprint, outputFingerprint); err != nil {
+		if err := writeBuildStateWithStamps(statePath, inputFingerprint, outputFingerprint, inputStatStamp, outputStatStamp); err != nil {
 			r.cfg.logger.Log("build", "构建状态保存失败 · "+err.Error())
 		}
-	} else {
+	} else if inputStatErr != nil || outputStatErr != nil {
 		r.cfg.logger.Log("build", "构建状态保存失败 · unable to fingerprint build inputs or outputs")
 	}
 	return nil
 }
 
 func buildIsCurrent(outputPath, statePath string, inputs, outputs []string) bool {
-	if buildRequired(outputPath, inputs) {
+	if buildRequired(outputPath, inputs) || !outputTreeExists(outputs) {
 		return false
 	}
+
+	stateContent, err := os.ReadFile(statePath)
+	if err == nil {
+		var state electronBuildState
+		if json.Unmarshal(stateContent, &state) == nil && state.InputStatStamp != "" && state.OutputStatStamp != "" {
+			inputStamp, inputErr := buildStatStamp(inputs)
+			outputStamp, outputErr := buildStatStamp(outputs)
+			return inputErr == nil && outputErr == nil &&
+				state.InputStatStamp == inputStamp && state.OutputStatStamp == outputStamp
+		}
+	}
+
+	// Older launcher state files only contain content hashes. Validate them once
+	// and upgrade the state so later launches only inspect metadata.
 	inputFingerprint, inputErr := buildFingerprint(inputs)
 	outputFingerprint, outputErr := buildFingerprint(outputs)
-	return inputErr == nil && outputErr == nil && buildStateMatches(statePath, inputFingerprint, outputFingerprint)
+	if inputErr != nil || outputErr != nil || !buildStateMatches(statePath, inputFingerprint, outputFingerprint) {
+		return false
+	}
+	inputStamp, inputStampErr := buildStatStamp(inputs)
+	outputStamp, outputStampErr := buildStatStamp(outputs)
+	if inputStampErr == nil && outputStampErr == nil {
+		_ = writeBuildStateWithStamps(statePath, inputFingerprint, outputFingerprint, inputStamp, outputStamp)
+	}
+	return true
+}
+
+func outputTreeExists(outputs []string) bool {
+	for _, output := range outputs {
+		info, err := os.Stat(output)
+		if err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	return true
+}
+
+func buildStatStamp(paths []string) (string, error) {
+	files := make([]string, 0)
+	for _, root := range paths {
+		err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if !entry.IsDir() {
+				files = append(files, path)
+			}
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	sort.Strings(files)
+	hash := sha256.New()
+	for _, path := range files {
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+		_, _ = fmt.Fprintf(hash, "%s\x00%d\x00%d\x00", filepath.ToSlash(path), info.Size(), info.ModTime().UnixNano())
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 func buildRequired(outputPath string, inputs []string) bool {
@@ -137,9 +204,15 @@ func buildStateMatches(statePath, inputFingerprint, outputFingerprint string) bo
 }
 
 func writeBuildState(statePath, inputFingerprint, outputFingerprint string) error {
+	return writeBuildStateWithStamps(statePath, inputFingerprint, outputFingerprint, "", "")
+}
+
+func writeBuildStateWithStamps(statePath, inputFingerprint, outputFingerprint, inputStatStamp, outputStatStamp string) error {
 	content, err := json.Marshal(electronBuildState{
 		InputFingerprint:  inputFingerprint,
 		OutputFingerprint: outputFingerprint,
+		InputStatStamp:    inputStatStamp,
+		OutputStatStamp:   outputStatStamp,
 	})
 	if err != nil {
 		return err

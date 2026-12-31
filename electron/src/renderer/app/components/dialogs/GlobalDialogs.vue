@@ -30,7 +30,7 @@
 
   <!-- Workspace Drawer -->
   <WorkspaceDrawer
-    v-if="workspaceReady"
+    v-if="workspaceReady && workspaceDrawerOpened"
     :visible="dialogStore.workspaceDrawerVisible"
     :workspace="workspaceStore.activeWorkspace"
     :companions="companionStore.companions"
@@ -45,11 +45,10 @@ import { ElButton, ElCheckbox, ElDialog, ElMessage } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/checkbox/style/css'
 import 'element-plus/es/components/dialog/style/css'
-import { nextTick, ref, watch } from 'vue'
+import { defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { useDialogStore } from '@/stores/dialogStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useCompanionStore } from '@/stores/companionStore'
-import WorkspaceDrawer from '../../WorkspaceDrawer.vue'
 import { getSocketClient } from '@/net/socketClient'
 import { publishCompanionRuntimeEvent } from '../../runtime/companionRuntime'
 import { useI18n } from '@/i18n'
@@ -60,6 +59,8 @@ const dialogStore = useDialogStore()
 const workspaceStore = useWorkspaceStore()
 const companionStore = useCompanionStore()
 const { t } = useI18n()
+const WorkspaceDrawer = defineAsyncComponent(() => import('../../WorkspaceDrawer.vue'))
+const workspaceDrawerOpened = ref(false)
 
 const rememberPermissionDecision = ref(false)
 const permissionResponseError = ref('')
@@ -71,6 +72,10 @@ const errorMessage = (error: unknown) => describeFailure(error, t('common.error.
 watch(() => props.workspaceReady, (ready) => {
   if (!ready) dialogStore.workspaceDrawerVisible = false
 }, { flush: 'sync' })
+
+watch(() => props.workspaceReady && dialogStore.workspaceDrawerVisible, (visible) => {
+  if (visible) workspaceDrawerOpened.value = true
+}, { immediate: true, flush: 'sync' })
 
 watch(
   () => dialogStore.permissionRequest?.request_id,

@@ -1,11 +1,6 @@
 import {
-  PROJECT_ROOT,
   WRITABLE_RUNTIME,
-  RESOURCE_LOCK_PATH,
-  DEFAULT_SHERPA_ASSET_URL,
-  DEFAULT_SHERPA_ONLINE_ASSET_URL,
   PYTHON_DIR,
-  PYTHON_EXE,
   SHERPA_DIR,
   SHERPA_ONLINE_DIR,
   DEFAULT_EMBEDDING_MODEL,
@@ -320,13 +315,4 @@ export const importSoulxReferenceAudio = async (
     stderr: [],
     status: getModelResourceStatus(petModelCatalog),
   };
-};
-
-export const resourceManagerPaths = {
-  projectRoot: PROJECT_ROOT,
-  pythonExe: PYTHON_EXE,
-  sherpaAssetUrl: DEFAULT_SHERPA_ASSET_URL,
-  sherpaOnlineAssetUrl: DEFAULT_SHERPA_ONLINE_ASSET_URL,
-  soulxReferenceDir: SOULX_REFERENCE_DIR,
-  resourceLockPath: RESOURCE_LOCK_PATH,
 };

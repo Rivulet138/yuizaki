@@ -98,6 +98,17 @@ describe('app workspace route ownership', () => {
     expect(document.documentElement.dataset['yuizakiAppReady']).toBe('true')
   })
 
+  it('starts workspace discovery while companion loading is pending', async () => {
+    const pending = deferred()
+    mocks.loadCompanions.mockReturnValueOnce(pending.promise)
+    await mount()
+    expect(mocks.syncFromBackend).toHaveBeenCalledOnce()
+    expect(mocks.activate).not.toHaveBeenCalled()
+    pending.resolve()
+    await flush()
+    expect(workspace.activeWorkspaceId).toBe('audit-a')
+  })
+
   it('uses the latest route if navigation changes while backend discovery is pending', async () => {
     const pending = deferred()
     mocks.syncFromBackend.mockImplementationOnce(async () => { await pending.promise; workspace.workspaces = workspaces() })
@@ -297,4 +308,14 @@ describe('app workspace route ownership', () => {
     expect(mocks.loadSessions).toHaveBeenCalledTimes(loads)
     expect(push).not.toHaveBeenCalled()
   })
+  it('makes a workspace panel ready before its background session refresh completes', async () => {
+    const pending = deferred()
+    mocks.loadSessions.mockReturnValueOnce(pending.promise)
+    await mount('/w/audit-a/settings')
+    expect(orchestrator.workspaceRouteReady.value).toBe(true)
+    expect(mocks.loadSessions).toHaveBeenCalledOnce()
+    pending.resolve()
+    await flush()
+  })
+
 })

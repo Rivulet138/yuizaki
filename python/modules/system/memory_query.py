@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..memory.schema import RetrievalRequest
-
 
 def build_style_aware_retrieval_strategy(
     *,
@@ -71,34 +69,3 @@ def build_style_aware_retrieval_strategy(
         "layers": resolved_layers,
         "reasoning": reasoning,
     }
-
-
-def build_memory_query_request(
-    *,
-    query: str,
-    session_id: str | None,
-    workspace_id: str | None,
-    scope: str | None,
-    layers: str | None,
-    top_k: int,
-    support_style: str | None = None,
-    relationship_stage: str | None = None,
-    milestone_salience: str | None = None,
-    recent_signal_kinds: list[str] | None = None,
-) -> RetrievalRequest:
-    strategy = build_style_aware_retrieval_strategy(
-        support_style=support_style,
-        relationship_stage=relationship_stage,
-        milestone_salience=milestone_salience,
-        recent_signal_kinds=recent_signal_kinds,
-        layers=layers,
-    )
-    resolved_layers = strategy["layers"]
-    return RetrievalRequest(
-        query=query,
-        scope=scope,
-        session_id=session_id,
-        workspace_id=workspace_id,
-        top_k=top_k,
-        layers=resolved_layers,
-    )

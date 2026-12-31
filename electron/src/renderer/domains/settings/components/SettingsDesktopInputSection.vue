@@ -279,6 +279,13 @@ const desktopActionStatusType = computed(() => {
 
 const applyDesktopActionResult = (result: DesktopActionResult<DesktopActionStatus>) => {
   desktopAction.status = result.status
+  if (!result.ok) {
+    desktopAction.status = {
+      ...result.status,
+      degraded: true,
+      lastError: { at: new Date().toISOString(), code: result.code, message: result.message },
+    }
+  }
 }
 
 const runDesktopAction = async (operation: 'status' | 'enable' | 'disable' | 'rearm' | 'manageAuthorization') => {
@@ -287,8 +294,12 @@ const runDesktopAction = async (operation: 'status' | 'enable' | 'disable' | 're
   desktopAction.loading = true
   try {
     applyDesktopActionResult(await api[operation]())
-  } catch {
-    desktopAction.status = { ...desktopAction.status, degraded: true }
+  } catch (error) {
+    desktopAction.status = {
+      ...desktopAction.status,
+      degraded: true,
+      lastError: { at: new Date().toISOString(), code: 'IPC_ERROR', message: error instanceof Error ? error.message : String(error) },
+    }
   } finally {
     desktopAction.loading = false
   }
@@ -339,6 +350,9 @@ const bindingStatus = (action: KeyboardShortcutAction): { label: string; type: '
   const value = state.settings.keyboard[action]
   if (!value) return { label: t('settingsSection.desktopInput.shortcutDisabled'), type: 'info' }
   if (state.browserFallback) {
+    if (state.browserShortcutsEnabled && (action === 'interact' || action === 'lock')) {
+      return { label: t('settingsSection.desktopInput.chatPageOnly'), type: 'info' }
+    }
     return state.browserShortcutsEnabled
       ? { label: t('settingsSection.desktopInput.listeningInPage'), type: 'success' }
       : { label: t('settingsSection.desktopInput.paused'), type: 'info' }

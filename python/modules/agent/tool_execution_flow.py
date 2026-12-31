@@ -5,12 +5,10 @@ import inspect
 import logging
 import time
 import uuid
-from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
-from .companion_events import CompanionJobEventLog
 from .models import RuntimeLoopRecord
 from .perception import redact_sensitive_payload
 from .permission_receipt import build_permission_receipt

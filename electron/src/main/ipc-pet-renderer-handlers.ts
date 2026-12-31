@@ -200,16 +200,6 @@ export function registerPetInteractionHandlers(ctx: IpcContext): void {
     ctx.live2dWindow.handleLipSyncReady(event.sender, payload)
   })
 
-  ipcMain.on('pet:interact-enable', (event) => {
-    if (!allowTrustedIpcSender(event)) return
-    ctx.applyPetStateToRenderer(ctx.petStateStore.setInteractMode(true))
-  })
-
-  ipcMain.on('pet:interact-disable', (event) => {
-    if (!allowTrustedIpcSender(event)) return
-    ctx.applyPetStateToRenderer(ctx.petStateStore.setInteractMode(false))
-  })
-
   ipcMain.on('pet:open-control-panel', (event) => {
     if (!allowTrustedIpcSender(event)) return
     void ctx.openPanel('pet')
@@ -329,10 +319,9 @@ export function registerUiForwardingHandlers(ctx: IpcContext): void {
 
   const normalizeLipSyncLevel = (
     data: Partial<PetLipSyncLevelPayload>,
-    forcedSource?: PetLipSyncLevelPayload['source'],
   ): PetLipSyncLevelPayload | null => {
     const parsedLevel = Number(data?.level)
-    const source = forcedSource ?? data?.source
+    const source = data?.source
     if (
       !Number.isFinite(parsedLevel)
       || typeof data?.active !== 'boolean'
@@ -349,14 +338,6 @@ export function registerUiForwardingHandlers(ctx: IpcContext): void {
   ipcMain.on('ui:set-lipsync-level', (event, data: Partial<PetLipSyncLevelPayload>) => {
     if (!allowTrustedIpcSender(event)) return
     const payload = normalizeLipSyncLevel(data)
-    if (payload) {
-      ctx.live2dWindow.sendToRenderer('pet:lipsync-level', payload)
-    }
-  })
-
-  ipcMain.on('ui:set-realtime-lipsync', (event, data: Partial<PetLipSyncLevelPayload>) => {
-    if (!allowTrustedIpcSender(event)) return
-    const payload = normalizeLipSyncLevel(data, 'realtime')
     if (payload) {
       ctx.live2dWindow.sendToRenderer('pet:lipsync-level', payload)
     }

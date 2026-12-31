@@ -10,6 +10,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from modules.core.paths import genie_character_root, genie_data_dir_from_env
+
 DISCOVERY_TIMEOUT_SECONDS = 0.35
 
 
@@ -180,11 +182,18 @@ async def _discover_asr(timeout: float) -> list[dict[str, object]]:
     return results
 
 
-_GENIE_MODEL_FILES = (
+_GENIE_BASE_MODEL_FILES = (
+    "t2s_encoder_fp32.bin",
     "t2s_encoder_fp32.onnx",
     "t2s_first_stage_decoder_fp32.onnx",
+    "t2s_shared_fp16.bin",
     "t2s_stage_decoder_fp32.onnx",
+    "vits_fp16.bin",
     "vits_fp32.onnx",
+)
+_GENIE_V2PP_MODEL_FILES = (
+    *_GENIE_BASE_MODEL_FILES,
+    "prompt_encoder_fp16.bin",
     "prompt_encoder_fp32.onnx",
 )
 _GENIE_CHARACTER_LANGUAGES = {
@@ -200,12 +209,8 @@ def discover_genie_tts_characters(
     genie_data_dir: Path | None = None,
 ) -> list[dict[str, object]]:
     """Enumerate local Genie character bundles and their reference prompts."""
-    root = character_root or (_backend_root() / "CharacterModels" / "v2ProPlus")
-    data_dir = genie_data_dir or (
-        Path(os.getenv("GENIE_DATA_DIR", "")).expanduser()
-        if os.getenv("GENIE_DATA_DIR")
-        else _backend_root() / ".cache" / "GenieData" / "GenieData"
-    )
+    root = character_root or genie_character_root()
+    data_dir = genie_data_dir or genie_data_dir_from_env()
     shared_missing: list[str] = []
     if not (data_dir / "speaker_encoder.onnx").is_file():
         shared_missing.append("speaker_encoder.onnx")
@@ -222,7 +227,7 @@ def discover_genie_tts_characters(
         model_dir = character_dir / "tts_models"
         if not model_dir.is_dir():
             model_dir = character_dir
-        missing = [name for name in _GENIE_MODEL_FILES if not (model_dir / name).is_file()]
+        missing = [name for name in _GENIE_V2PP_MODEL_FILES if not (model_dir / name).is_file()]
 
         prompt_audio: Path | None = None
         prompt_text = ""
@@ -271,27 +276,22 @@ def discover_genie_tts_characters(
 
 
 def _discover_tts() -> list[dict[str, object]]:
-    default_cache = _backend_root() / ".cache" / "GenieData" / "GenieData"
-    configured_cache = Path(os.getenv("GENIE_DATA_DIR", "")).expanduser() if os.getenv("GENIE_DATA_DIR") else default_cache
-    model_dirs = _dedupe([
-        *(str(Path(item).expanduser()) for item in _split_urls(os.getenv("YUIZAKI_GENIE_MODEL_DIRS"))),
-        str(configured_cache),
-    ])
     installed = importlib.util.find_spec("genie_tts") is not None
-    results: list[dict[str, object]] = []
-    for model_dir in model_dirs:
-        model_dir_exists = Path(model_dir).exists()
-        results.append({
-            "id": "genie-tts",
-            "label": "Genie TTS",
-            "provider": "genie-tts",
-            "ok": installed or model_dir_exists,
-            "installed": installed,
-            "model_dir": model_dir,
-            "model_dir_exists": model_dir_exists,
-            "message": "library installed" if installed else ("model directory found" if model_dir_exists else "not found"),
-        })
-    return results
+    candidates = (Path(value).expanduser() for value in _split_urls(os.getenv("YUIZAKI_GENIE_MODEL_DIRS")))
+    model_dir = next((
+        candidate for candidate in candidates
+        if all((candidate / name).is_file() for name in _GENIE_BASE_MODEL_FILES)
+    ), None)
+    return [{
+        "id": "genie-tts",
+        "label": "Genie TTS",
+        "provider": "genie-tts",
+        "ok": installed,
+        "installed": installed,
+        "model_dir": str(model_dir) if model_dir else "",
+        "model_dir_exists": model_dir is not None,
+        "message": "library installed" if installed else "not found",
+    }]
 
 
 async def _discover_svc(timeout: float) -> list[dict[str, object]]:

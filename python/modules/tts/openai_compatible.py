@@ -4,6 +4,7 @@ import asyncio
 import io
 import logging
 import time
+import wave
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ from modules.core.paths import DEFAULT_AUDIO_CACHE_DIR
 from modules.system.voice_diagnostics import VoiceDiagnostics
 from modules.tts.capabilities import resolve_tts_provider_capabilities
 from modules.tts.companion_voice import CompanionVoiceOverride
+from modules.tts.preview_audio import encode_preview_wav
 from modules.tts.text_processing import _split_tts_segments
 
 logger = logging.getLogger("yuizaki.tts.openai_compatible")
@@ -321,16 +323,24 @@ class OpenAICompatibleTTSClient:
             return {"ok": False, "message": self._last_error, "runtime": self.status_snapshot()}
         started = time.perf_counter()
         try:
-            audio = await self._request_audio("test")
-            ok = bool(audio)
+            audio = await self._request_audio("This is a voice preview.")
+            if self._response_format == "pcm":
+                buffer = io.BytesIO()
+                with wave.open(buffer, "wb") as wav:
+                    wav.setnchannels(1)
+                    wav.setsampwidth(2)
+                    wav.setframerate(self._pcm_sample_rate)
+                    wav.writeframes(audio)
+                audio = buffer.getvalue()
+            preview = encode_preview_wav(audio)
             self._last_generation_ms = (time.perf_counter() - started) * 1000
-            self._last_error = None if ok else "TTS provider returned empty audio"
-        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
-            ok = False
-            self._last_error = f"TTS connection failed: {exc}"
+            self._last_error = None
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, wave.Error) as exc:
+            self._last_error = f"TTS preview failed: {exc}"
+            return {"ok": False, "message": self._last_error, "runtime": self.status_snapshot()}
         return {
-            "ok": ok,
-            "message": "OpenAI-compatible TTS connection OK" if ok else self._last_error,
+            "ok": True,
+            "audio_wav_base64": preview,
             "runtime": self.status_snapshot(),
         }
 
@@ -395,7 +405,6 @@ def _round_ms(value: float | None) -> float | None:
 
 def _wav_duration_ms(audio: bytes) -> float | None:
     """Read duration without decoding; malformed provider output stays compatible."""
-    import wave
 
     try:
         with wave.open(io.BytesIO(audio), "rb") as wav_file:

@@ -1,7 +1,6 @@
 """Memory write routing and quality policy helpers."""
 from __future__ import annotations
 
-from collections.abc import Mapping
 from datetime import UTC, datetime
 from difflib import SequenceMatcher
 from typing import Any
@@ -15,7 +14,7 @@ from .payloads import (
   _validate_memory_role,
 )
 from .schema import MemorySearchFilters
-from .vector_store import Document, MemoryType, is_memory_recallable
+from .vector_store import Document, MemoryType
 
 
 def build_memory_metadata(payload: dict[str, Any], *, layer: str, scope: str, memory_type: str, importance: float) -> dict[str, Any]:

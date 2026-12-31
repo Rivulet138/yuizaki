@@ -31,8 +31,6 @@ from .stream_runtime_persistence import (
     _ACTION_SPECS,
     _EXTERNAL_ACTIONS,
     _MAX_ACTION_REQUEST_ID,
-    _MAX_EVENT_AUTHOR,
-    _MAX_EVENT_TEXT,
     _MAX_PERSISTED_ACTIONS,
     StreamPersistenceMixin,
 )

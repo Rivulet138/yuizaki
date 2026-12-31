@@ -1,6 +1,5 @@
 <template>
-  <PanelShell :title="t('settings.title')" tone="admin">
-    <CompanionSettingsLinks v-if="activeSection === 'system'" />
+  <PanelShell :title="t('settings.title')" tone="admin" hide-header>
     <AsyncState :loading="settingsRequest.loading && !settings" :empty="!settings && !settingsRequest.error" :empty-text="t('settings.empty')">
       <div class="settings-panel">
         <el-alert
@@ -35,20 +34,17 @@
           </template>
         </el-alert>
 
-        <SettingsRuntimeFeedback
-          :status="runtimeReload"
-          :status-error="runtimeStatusRequest.error || ''"
-          :retry-error="runtimeRetryRequest.error || ''"
-          :loading="runtimeStatusRequest.loading || runtimeRetryRequest.loading || saveBusy"
-          @refresh="refreshRuntimeApplication"
-          @retry="retryRuntimeApplication"
-        />
-
         <div class="settings-workspace">
           <nav class="settings-section-nav" :aria-label="t('settings.sectionNav')">
-            <div class="settings-section-group">
+            <section
+              v-for="group in settingSectionGroups"
+              :key="group.id"
+              class="settings-section-group"
+              :aria-labelledby="`settings-group-${group.id}`"
+            >
+              <h3 :id="`settings-group-${group.id}`" class="settings-section-group-label">{{ t(`settings.groups.${group.id}`) }}</h3>
               <button
-                v-for="id in commonSettingSectionIds"
+                v-for="id in group.sections"
                 :key="id"
                 type="button"
                 class="settings-section-button"
@@ -59,36 +55,19 @@
               >
                 {{ sectionLabel(id) }}
               </button>
-              <button
-                type="button"
-                class="settings-section-button settings-advanced-toggle"
-                :aria-expanded="advancedSettingsOpen"
-                aria-controls="settings-advanced"
-                @click="toggleAdvancedSettings"
-              >
-                {{ t('companion.home.advanced') }}
-              </button>
-            </div>
-            <div v-show="advancedSettingsOpen" id="settings-advanced" class="settings-advanced">
-              <div class="settings-section-group">
-                <button
-                  v-for="id in advancedSettingSectionIds"
-                  :key="id"
-                  type="button"
-                  class="settings-section-button"
-                  :class="{ active: activeSection === id }"
-                  :aria-current="activeSection === id ? 'page' : undefined"
-                  :aria-controls="`pane-${id}`"
-                  @click="selectSection(id)"
-                >
-                  {{ sectionLabel(id) }}
-                </button>
-              </div>
-              <AdvancedSettingsLinks v-if="advancedSettingsOpen" />
-            </div>
+            </section>
           </nav>
 
           <el-tabs v-model="activeSection" class="settings-content-tabs">
+            <el-button
+              v-if="runtimeFailedSections.length"
+              text
+              size="small"
+              :disabled="saveBusy || runtimeStatusRequest.loading"
+              :loading="runtimeRetryRequest.loading"
+              @click="retryFailedRuntime"
+            >{{ t('settings.status.retryRuntime') }}</el-button>
+
           <el-tab-pane :label="t('settings.tabs.access')" name="access" lazy>
             <SettingsAccessSection
               v-model:backend-token="backendTokenInput"
@@ -103,7 +82,7 @@
             />
           </el-tab-pane>
 
-          <el-tab-pane :label="t('settings.tabs.llm')" name="llm" lazy>
+          <el-tab-pane :label="t('settings.llm.service')" name="llm" lazy>
             <el-card class="llm-settings-card" shadow="never">
               <template #header>
                 <div class="card-header">
@@ -125,6 +104,9 @@
                           <el-icon><Connection /></el-icon>
                           {{ t('settings.llm.test') }}
                         </el-button>
+                        <el-button type="primary" :loading="manualSaveLoading" @click="handleSaveSettings">
+                          {{ t('common.save') }}
+                        </el-button>
                       </div>
                     </div>
                   </div>
@@ -135,25 +117,33 @@
                   <aside class="llm-profile-rail">
                     <div class="profile-rail-head">
                       <strong>{{ t('settings.llm.profileTitle') }}</strong>
+                      <el-button text size="small" :disabled="llmProfileSwitchLocked" :aria-expanded="addingLlmProfile" @click="addingLlmProfile = !addingLlmProfile">
+                        {{ t(addingLlmProfile ? 'common.cancel' : 'settings.llm.addProfile') }}
+                      </el-button>
                     </div>
-                    <el-select v-model="form.llm.profile_id" :aria-label="t('settings.llm.profileTitle')" @change="selectLlmProfile">
-                      <el-option v-for="(profile, id) in llmProfiles" :key="id" :label="`${id} · ${profile.model || profile.provider}`" :value="id" />
+                    <el-select
+                      v-if="addingLlmProfile"
+                      :disabled="llmProfileSwitchLocked"
+                      :placeholder="t('settings.llm.chooseProfilePreset')"
+                      :aria-label="t('settings.llm.chooseProfilePreset')"
+                      @change="addLlmProfile"
+                    >
+                      <el-option v-for="option in llmProviderOptions" :key="option.value" :label="option.label" :value="option.value" />
                     </el-select>
-                    <div class="provider-stack" role="radiogroup" :aria-label="t('settings.llm.providerPreset')">
+                    <div class="provider-stack" role="group" :aria-label="t('settings.llm.profileTitle')">
                       <button
-                        v-for="option in llmProviderOptionRows"
-                        :key="option.value"
+                        v-for="profile in llmProfileOptions"
+                        :key="profile.id"
                         class="provider-option"
-                        :class="{ 'is-active': option.value === llmProviderPreset }"
+                        :class="{ 'is-active': profile.id === form.llm.profile_id }"
                         type="button"
-                        role="radio"
-                        :aria-checked="option.value === llmProviderPreset"
-                        :aria-label="`${option.label}: ${option.status}`"
-                        @click="applyLlmProviderPreset(option.value)"
+                        :aria-current="profile.id === form.llm.profile_id ? 'true' : undefined"
+                        :disabled="llmProfileSwitchLocked"
+                        @click="selectLlmProfile(profile.id)"
                       >
                         <span class="provider-option-label">
-                          <strong>{{ option.label }}</strong>
-                          <small :class="`status-${option.statusClass}`">{{ option.status }}</small>
+                          <strong>{{ profile.label }}</strong>
+                          <small>{{ profile.model || t('settings.providerStatus.modelMissing') }}</small>
                         </span>
                       </button>
                     </div>
@@ -202,15 +192,13 @@
                       </details>
                     </el-form-item>
 
-                    <details class="settings-disclosure">
-                      <summary>{{ t('companion.home.advanced') }}</summary>
+                    <div class="llm-configuration">
                       <div class="button-row">
                         <el-button plain :loading="llmStatusRequest.loading" @click="refreshLlmStatus">
                           <el-icon><Refresh /></el-icon>
                           {{ t('settings.llm.refreshStatus') }}
                         </el-button>
-                        <el-button plain @click="createLlmProfile">{{ t('workspaceDrawer.capabilities.modelProfile') }}</el-button>
-                        <el-button plain @click="resetCurrentLlmProfile">
+                        <el-button plain :disabled="llmProfileSwitchLocked" @click="resetCurrentLlmProfile">
                           <el-icon><Refresh /></el-icon>
                           {{ t('settings.llm.resetProfile') }}
                         </el-button>
@@ -218,7 +206,7 @@
                       <div class="form-grid">
                         <el-form-item :label="t('workspaceDrawer.capabilities.profileModel')">
                           <el-select v-model="form.llm.fallback_profile_ids" multiple :multiple-limit="8" @change="saveLlmRouting">
-                            <el-option v-for="(profile, id) in llmProfiles" :key="id" :label="`${id} · ${profile.model || profile.provider}`" :value="id" :disabled="id === form.llm.profile_id" />
+                            <el-option v-for="profile in llmProfileOptions" :key="profile.id" :label="[profile.label, profile.model].filter(Boolean).join(' · ')" :value="profile.id" :disabled="profile.id === form.llm.profile_id" />
                           </el-select>
                         </el-form-item>
                         <el-form-item :label="t('shell.retry')">
@@ -242,7 +230,7 @@
                         @save-field="saveLlmField"
                         @apply-recommended="applyRecommendedLlmSettings"
                       />
-                    </details>
+                    </div>
                   </div>
                 </div>
               </el-form>
@@ -256,64 +244,52 @@
                   <div class="header-title">
                     <span>{{ t('settings.tts.service') }}</span>
                   </div>
-                  <div class="tts-toolbar">
-                    <div class="tts-status-strip">
-                      <el-tag :type="ttsRuntimeTagType">{{ ttsRuntimeLabel }}</el-tag>
-                      <el-tag :type="hasTtsVoice ? 'success' : 'warning'">{{ hasTtsVoice ? t('common.ready') : t('settings.tts.incomplete') }}</el-tag>
-                      <el-tag v-if="ttsRuntimeError" type="danger">{{ t('settings.tts.status.error') }}</el-tag>
-                    </div>
-                    <div class="button-row">
-                      <el-button type="primary" plain :loading="testTtsRequest.loading" @click="handleTestTts">
-                        <el-icon><Connection /></el-icon>
-                        {{ t('settings.tts.test') }}
+                  <div class="tts-actions">
+                    <template v-if="form.tts.provider === 'genie-tts'">
+                      <el-button plain :loading="ttsStatusRequest.loading" :disabled="warmupTtsRequest.loading || testTtsRequest.loading" @click="refreshGenieStatus">
+                        <el-icon><Refresh /></el-icon>
+                        {{ t('settings.tts.refreshStatus') }}
                       </el-button>
-                    </div>
+                      <el-button plain :loading="genieCharactersRequest.loading" @click="loadGenieCharacters">
+                        <el-icon><Connection /></el-icon>
+                        {{ t('settings.tts.detectCharacters') }}
+                      </el-button>
+                      <el-button plain :loading="warmupTtsRequest.loading" :disabled="!hasTtsVoice || testTtsRequest.loading || genieWarming" @click="handleWarmupGenie">
+                        <el-icon><Refresh /></el-icon>
+                        {{ t('settings.tts.warmup') }}
+                      </el-button>
+                    </template>
+                    <el-button type="primary" plain :loading="testTtsRequest.loading" :disabled="!hasTtsVoice || warmupTtsRequest.loading" @click="handleTestTts">
+                      <el-icon><Connection /></el-icon>
+                      {{ t('settings.tts.test') }}
+                    </el-button>
                   </div>
                 </div>
               </template>
               <el-form label-position="top" @submit.prevent>
-                <div class="voice-main-form single">
+                <div class="voice-main-form">
                   <SettingsTtsForm
                     :model-value="form.tts"
                     :api-key-stored="ttsApiKeyStored"
                     :api-key-deleting="isSensitiveDeleting('tts.api_key')"
                     :characters="genieCharacters"
                     :selected-character="selectedGenieCharacter"
+                    :no-local-characters="genieCharactersRequest.data !== null && !genieCharactersRequest.loading && !genieCharactersRequest.error && !genieCharacters.length"
                     :character-option-label="genieCharacterOptionLabel"
                     @update-field="saveTtsField"
                     @flush-save="flushTtsSave"
                     @clear-api-key="clearTtsApiKey"
                     @select-genie-character="selectGenieCharacter"
                   >
-                    <template #advanced>
-                      <div class="button-row">
-                        <el-button plain :loading="ttsStatusRequest.loading" @click="refreshTtsStatus">
-                          <el-icon><Refresh /></el-icon>
-                          {{ t('settings.tts.refreshStatus') }}
-                        </el-button>
-                        <el-button plain :loading="genieCharactersRequest.loading" @click="loadGenieCharacters">
-                          <el-icon><Connection /></el-icon>
-                          {{ t('settings.tts.detectCharacters') }}
-                        </el-button>
-                        <el-button plain :loading="warmupTtsRequest.loading" :disabled="!hasTtsVoice" @click="handleWarmupTts">
-                          <el-icon><Refresh /></el-icon>
-                          {{ t('settings.tts.warmup') }}
-                        </el-button>
-                        <el-button plain :loading="localDiscoveryRequest.loading" @click="applyLocalTtsDiscovery">
-                          <el-icon><Connection /></el-icon>
-                          {{ t('settings.discovery.detectLocal') }}
-                        </el-button>
-                        <el-button plain @click="resetCurrentTtsProfile">
-                          <el-icon><Refresh /></el-icon>
-                          {{ t('settings.tts.resetProfile') }}
-                        </el-button>
-                      </div>
-                      <SettingsTtsRuntimeDetails :metric-items="ttsRuntimeMetricItems" :show-details="Boolean(ttsStatus || ttsStatusRequest.loading || ttsRuntimeError)" :runtime-error="ttsRuntimeError" />
+                    <template #feedback>
+                      <SettingsTtsRuntimeDetails v-bind="ttsFeedback" :metrics="genieRuntimeMetrics" />
+                      <el-button v-if="ttsPreviewBlocked" text @click="playTtsPreview">
+                        {{ t('settings.tts.playPreview') }}
+                      </el-button>
                     </template>
                   </SettingsTtsForm>
                 </div>
               </el-form>
-              <VoiceSelfCheck />
             </el-card>
           </el-tab-pane>
 
@@ -360,7 +336,7 @@
               :before-action="flushPendingSave"
               :test-result="svcTestResult"
               @discover-local="applyLocalSvcDiscovery"
-              @open-service="openServiceSettings"
+              @open-resources="selectSection('resources')"
               @test-service="handleTestSvc"
               @reset="resetSvcSettings"
               @update-field="saveSvcField"
@@ -414,6 +390,11 @@
                 @set-keyboard="setKeyboardBinding"
                 @retry="retryDesktopInputBindings"
               />
+              <details class="settings-disclosure settings-panel-links">
+                <summary>{{ t('settings.relatedPanels') }}</summary>
+                <CompanionSettingsLinks />
+                <AdvancedSettingsLinks />
+              </details>
             </div>
           </el-tab-pane>
           <el-tab-pane :label="t('settings.admin.title')" name="admin" lazy>
@@ -464,7 +445,7 @@ import { ElTag } from 'element-plus'
 import { ElCard } from 'element-plus'
 import 'element-plus/es/components/card/style/css'
 import 'element-plus/es/components/tag/style/css'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElForm, ElFormItem, ElMessage, ElOption, ElSelect, ElTabPane, ElTabs } from 'element-plus'
 import 'element-plus/es/components/table/style/css'
@@ -486,24 +467,20 @@ import { useSettingsStore } from '@/state/settingsStore'
 import { DEFAULT_QDRANT_DOCKER_IMAGE } from '@/../shared/runtime-defaults'
 import { useSettingsInputBindings } from '../composables/useSettingsInputBindings'
 import { createSettingsForm, DEFAULT_EMBEDDING_MODEL, useSettingsForm } from '../composables/useSettingsForm'
-import { settingsClient, type GenieCharacterResource, type GenieCharacterResourcesResponse, type TtsRuntimeStatusResponse, type SettingsMutationResponse } from '@/api/clients/settings-client'
+import { settingsClient, type GenieCharacterResource, type GenieCharacterResourcesResponse, type SettingsMutationResponse } from '@/api/clients/settings-client'
 import { useSettingsLlmConfiguration } from '../composables/useSettingsLlmConfiguration'
 import { useSettingsTtsConfiguration } from '../composables/useSettingsTtsConfiguration'
 import { useSettingsSave } from '../composables/useSettingsSave'
 import { useSettingsBackendToken } from '../composables/useSettingsBackendToken'
 import { useSettingsDomain } from '../composables/useSettingsDomain'
-import {
-  advancedSettingSectionIds, commonSettingSectionIds, useSettingsPanelLifecycle, type SettingSectionId,
-} from '../composables/useSettingsPanelLifecycle'
+import { settingSectionGroups, useSettingsPanelLifecycle, type SettingSectionId } from '../composables/useSettingsPanelLifecycle'
 import AdvancedSettingsLinks from '@/navigation/AdvancedSettingsLinks.vue'
 import CompanionSettingsLinks from '@/navigation/CompanionSettingsLinks.vue'
 import { useSettingsResources } from '../composables/useSettingsResources'
 import { useSettingsLlmModelDiscovery } from '../composables/useSettingsLlmModelDiscovery'
 import { useSettingsLocalRuntime } from '../composables/useSettingsLocalRuntime'
 import { useSettingsRuntimeStatus } from '../composables/useSettingsRuntimeStatus'
-import SettingsRuntimeFeedback from '../components/SettingsRuntimeFeedback.vue'
 import SettingsAdminSection from '../components/SettingsAdminSection.vue'
-import VoiceSelfCheck from '@/domains/onboarding/components/VoiceSelfCheck.vue'
 import SettingsAsrSection, { type AsrSettings } from '../components/SettingsAsrSection.vue'
 import SettingsTtsForm from '../components/SettingsTtsForm.vue'
 import SettingsTtsRuntimeDetails from '../components/SettingsTtsRuntimeDetails.vue'
@@ -518,10 +495,10 @@ import SettingsInterfaceSection from '../components/SettingsInterfaceSection.vue
 import SettingsResourcesSection from '../components/SettingsResourcesSection.vue'
 import { normalizeOpenAiBaseUrl } from '../llmDiscovery'
 import type { LlmProviderPreset } from '../llmProviders'
-import { defaultLlmProfile, llmProfileNeedsApiKey, sanitizeLlmProfile, type LlmProfile } from '../llmProfile'
+import type { LlmProfile } from '../llmProfile'
 import { useSettingsCredentials } from '../composables/useSettingsCredentials'
 import { useSettingsAdmin } from '../composables/useSettingsAdmin'
-import { buildTtsRuntimeMetricItems } from '../ttsRuntimePresentation'
+import { buildGenieRuntimeMetrics, presentTtsFailure } from '../ttsRuntimePresentation'
 import { buildLlmModelSelectOptions, buildLlmRuntimePresentation, getLlmModelStatusLabel } from '../llmRuntimePresentation'
 import { runtimeSectionLabel } from '../runtimeSectionLabel'
 
@@ -536,7 +513,6 @@ type LlmVisionPatch = Partial<{
   timeout: number
   detail: 'low' | 'high' | 'auto' | 'original'
 }>
-type ProviderStatusClass = 'ready' | 'warning' | 'muted'
 type TagType = 'success' | 'warning' | 'info' | 'danger'
 
 const {
@@ -556,6 +532,7 @@ const {
   llmStatusRequest,
   ttsStatus,
   ttsStatusRequest,
+  warmupTtsRequest,
   testLlmRequest,
   testTtsRequest,
   testSvcRequest,
@@ -566,9 +543,8 @@ const {
   loadTtsStatus,
   testLlm,
   testTts,
-  testSvc,
-  warmupTtsRequest,
   warmupTts,
+  testSvc,
 } = useSettingsDomain()
 
 const genieCharacters = ref<GenieCharacterResource[]>([])
@@ -595,7 +571,7 @@ const form = createSettingsForm()
 const sectionLabels = {
   system: 'settings.tabs.system',
   llm: 'settings.llm.service',
-  voice: 'settings.groups.voice',
+  voice: 'settings.tabs.tts',
   access: 'settings.tabs.access',
   asr: 'settings.tabs.asr',
   memory: 'settings.tabs.memory',
@@ -742,26 +718,22 @@ const {
   applyRecommendedLlmSettings,
   saveLlmField,
   handleLlmApiKeyFocus,
-  applyLlmProviderPreset,
   resetCurrentLlmProfile,
   handleLlmEndpointChange,
-  snapshotLlmProfile
 } = useSettingsLlmConfiguration({
   form, llmProviderPreset, llmProfiles, llmApiKeyStored, llmModels,
   llmModelStatus, llmModelAutoSelected, scheduleLlmModelDiscovery,
-  scheduleLlmApiKeyDiscovery, debouncedSave,
+  scheduleLlmApiKeyDiscovery, debouncedSave, getSavedLlm: () => settings.value?.llm,
 })
 
 const {
   applyTtsProfileToForm,
-  saveActiveTtsPatch,
   selectedGenieCharacter,
   genieCharacterOptionLabel,
   selectGenieCharacter,
   flushTtsSave,
   saveTtsField,
   hasTtsVoice,
-  resetCurrentTtsProfile,
 } = useSettingsTtsConfiguration({ form, genieCharacters, debouncedSave, flushPendingSave })
 
 const { hydrateForm } = useSettingsForm({
@@ -802,36 +774,28 @@ const clearAsrApiKey = () => clearCredential('asr.api_key')
 const clearMemoryApiKey = () => clearCredential('memory.qdrant_api_key')
 
 const loadGenieCharacters = async () => {
+  if (form.tts.provider !== 'genie-tts' || genieCharactersRequest.loading) return
   const result = await genieCharactersRequest.execute(() => settingsClient.ttsCharacters())
   if (result) genieCharacters.value = result.characters
+  return result
 }
 
-const readLlmProfileForStatus = (provider: LlmProviderPreset): LlmProfile => {
-  if (provider === llmProviderPreset.value) {
-    return snapshotLlmProfile()
-  }
-  return sanitizeLlmProfile(provider, llmProfiles[provider] || defaultLlmProfile(provider))
+const addingLlmProfile = ref(false)
+const llmProfileSwitchLocked = computed(() => isSensitiveDeleting('llm.api_key') || testLlmRequest.loading)
+const addLlmProfile = (provider: LlmProviderPreset) => {
+  createLlmProfile(provider)
+  addingLlmProfile.value = false
 }
-
-const getLlmProviderStatus = (provider: LlmProviderPreset): { status: string; statusClass: ProviderStatusClass } => {
-  const profile = readLlmProfileForStatus(provider)
-  if (!profile.base_url.trim()) {
-    return { status: t('settings.providerStatus.missing'), statusClass: 'muted' }
-  }
-  const hasStoredKey = provider === llmProviderPreset.value && llmApiKeyStored.value
-  if (llmProfileNeedsApiKey(profile) && !profile.api_key.trim() && !hasStoredKey) {
-    return { status: t('settings.providerStatus.missingKey'), statusClass: 'warning' }
-  }
-  if (!profile.model.trim()) {
-    return { status: t('settings.providerStatus.modelMissing'), statusClass: 'warning' }
-  }
-  return { status: t('settings.providerStatus.ready'), statusClass: 'ready' }
-}
-
-const llmProviderOptionRows = computed(() => llmProviderOptions.value.map((option) => ({
-  ...option,
-  ...getLlmProviderStatus(option.value),
-})))
+const llmProfileOptions = computed(() => {
+  const labels = new Map(llmProviderOptions.value.map(option => [option.value, option.label]))
+  const counts = new Map<LlmProviderPreset, number>()
+  return Object.entries(llmProfiles).map(([id, profile]) => {
+    const index = (counts.get(profile.provider) ?? 0) + 1
+    counts.set(profile.provider, index)
+    const label = labels.get(profile.provider) ?? t('common.custom')
+    return { id, label: index === 1 ? label : `${label} ${index}`, model: profile.model }
+  })
+})
 
 const hasLlmEndpoint = computed(() => Boolean(form.llm.base_url.trim() && form.llm.model.trim()))
 const hasLlmApiKey = computed(() => !llmProviderNeedsApiKey.value || Boolean(form.llm.api_key.trim()) || llmApiKeyStored.value)
@@ -849,6 +813,19 @@ const llmRuntimeTagType = computed(() => llmRuntimePresentation.value.tagType)
 const llmModelStatusLabel = computed(() => getLlmModelStatusLabel({
   loading: llmModelsRequest.loading, error: llmModelsRequest.error || '', status: llmModelStatus.value,
 }, t))
+
+const manualSaveLoading = ref(false)
+const handleSaveSettings = async () => {
+  if (manualSaveLoading.value) return
+  manualSaveLoading.value = true
+  try {
+    if (await flushPendingSave() && !isUnmounted()) {
+      ElMessage.success(t('settings.status.saved'))
+    }
+  } finally {
+    manualSaveLoading.value = false
+  }
+}
 
 const saveStatusType = computed<AlertType>(() => {
   if (saveBusy.value) return 'warning'
@@ -979,16 +956,14 @@ const handleSystemLanguageChange = async (value: string | number | boolean) => {
 const {
   localDiscoveryRequest,
   applyLocalAsrDiscovery,
-  applyLocalTtsDiscovery,
   applyLocalSvcDiscovery,
   applyLocalMemoryDiscovery,
 } = useSettingsLocalRuntime({
-  form: { asr: form.asr, tts: form.tts, svc: form.svc, memory: form.memory },
+  form: { asr: form.asr, svc: form.svc, memory: form.memory },
   flushPendingSave,
   isUnmounted: () => isUnmounted(),
   captureFormDraft,
   debouncedSave,
-  saveActiveTtsPatch,
   translate: t,
   notify: ElMessage,
 })
@@ -1016,13 +991,9 @@ watch(svcConfigKey, () => {
   svcTestResult.value = null
 }, { flush: 'sync' })
 
-const openServiceSettings = async (section: 'llm' | 'voice' | 'asr') => {
-  if (!(await flushPendingSave()) || isUnmounted()) return
-  activeSection.value = section
-}
-
 const handleTestLlm = async () => {
-  if (!(await flushPendingSave()) || isUnmounted()) return
+  const profileId = form.llm.profile_id
+  if (!(await flushPendingSave()) || isUnmounted() || profileId !== form.llm.profile_id) return
   const tested = JSON.stringify(form.llm)
   const res = await testLlm()
   if (isUnmounted() || tested !== JSON.stringify(form.llm)) return
@@ -1041,60 +1012,95 @@ const refreshLlmStatus = async () => {
   await loadLlmStatus()
 }
 
-const refreshTtsStatus = async (): Promise<TtsRuntimeStatusResponse | null> => {
+const ttsTestResult = ref<{ ok: boolean; error: string } | null>(null)
+const ttsPreviewBlocked = ref(false)
+let ttsPreviewAudio: HTMLAudioElement | null = null
+let ttsPreviewRevision = 0
+const ttsWarmupError = ref<string | null>(null)
+const genieWarmupPolls = ref(0)
+const currentGenieStatus = computed(() => {
+  const status = ttsStatus.value
+  if (form.tts.provider !== 'genie-tts' || status?.provider !== 'genie-tts' || serviceApplicationTag('tts')) return null
+  if (form.tts.genie_character && status.character && status.character !== form.tts.genie_character) return null
+  return status
+})
+const genieWarming = computed(() => Boolean(currentGenieStatus.value?.warmup_running || currentGenieStatus.value?.warming_up))
+const genieRuntimeMetrics = computed(() => buildGenieRuntimeMetrics(currentGenieStatus.value, t))
+let ttsFormRevision = 0
+const clearTtsPreview = () => {
+  ttsPreviewRevision++
+  ttsPreviewAudio?.pause()
+  ttsPreviewAudio = null
+  ttsPreviewBlocked.value = false
+  ttsTestResult.value = null
+}
+const playTtsPreview = async () => {
+  const audio = ttsPreviewAudio
+  if (!audio || !isSectionVisible('voice')) return
+  try {
+    await audio.play()
+    if (audio === ttsPreviewAudio) ttsPreviewBlocked.value = false
+  } catch {
+    if (audio === ttsPreviewAudio) ttsPreviewBlocked.value = true
+  }
+}
+watch(form.tts, () => {
+  ttsFormRevision++
+  clearTtsPreview()
+  ttsWarmupError.value = null
+  genieWarmupPolls.value = 0
+}, { flush: 'sync' })
+
+const canRunTtsOperation = () => hasTtsVoice.value && isSectionVisible('voice') && !testTtsRequest.loading && !warmupTtsRequest.loading
+const prepareTtsOperation = async () => {
+  if (!canRunTtsOperation() || !(await flushPendingSave()) || !canRunTtsOperation()) return false
+  const tested = ttsFormRevision
+  const target = runtimeReload.value?.sections.tts
+  if (target && target.state !== 'applied') {
+    await refreshRuntimeApplication()
+    const current = runtimeReload.value?.sections.tts
+    if ((current && current.state !== 'applied') || tested !== ttsFormRevision || !canRunTtsOperation()) return false
+  }
+  return true
+}
+const handleTestTts = async () => {
+  if (!(await prepareTtsOperation()) || !canRunTtsOperation()) return
+  clearTtsPreview()
+  const tested = ttsPreviewRevision
+  ttsWarmupError.value = null
+  const res = await testTts()
+  if (!isSectionVisible('voice') || tested !== ttsPreviewRevision) return
+  const audio = res?.ok ? res.audio_wav_base64 : undefined
+  ttsTestResult.value = {
+    ok: Boolean(audio),
+    error: res?.ok && !audio
+      ? t('settings.tts.status.previewMissing')
+      : res?.runtime?.last_error || res?.message || testTtsRequest.error || '',
+  }
+  if (!res?.runtime) void loadTtsStatus()
+  if (audio) {
+    ttsPreviewAudio = new Audio(`data:audio/wav;base64,${audio}`)
+    await playTtsPreview()
+  }
+}
+
+const refreshGenieStatus = () => {
+  ttsWarmupError.value = null
   return loadTtsStatus()
 }
-
-const queueTtsWarmup = async () => {
-  if (!isSectionVisible('voice')) return
-  if (isUnmounted() || !settings.value || !hasTtsVoice.value || !(await flushPendingSave())) return
-  if (!isSectionVisible('voice')) return
-  const snapshot = ttsStatus.value
-  if (warmupTtsRequest.loading || snapshot?.warmup_done || snapshot?.warmup_running || snapshot?.warming_up) return
+const handleWarmupGenie = async () => {
+  if (form.tts.provider !== 'genie-tts' || !(await prepareTtsOperation())
+    || form.tts.provider !== 'genie-tts' || !canRunTtsOperation() || genieWarming.value) return
+  const requestedRevision = ttsFormRevision
+  ttsWarmupError.value = null
+  clearTtsPreview()
   const result = await warmupTts()
-  if (!result && !isUnmounted()) {
-    console.info('[Settings] Voice warmup request failed:', warmupTtsRequest.error)
-    ElMessage.error(t('settings.messages.ttsWarmupFailed'))
-  }
-  if (result?.ok && isSectionVisible('voice')) {
-    void loadTtsStatus()
-  }
-}
-
-const handleWarmupTts = async () => {
-  if (!hasTtsVoice.value) {
-    ElMessage.warning(t('settings.messages.ttsWarmupNeedsConfig'))
-    return
-  }
-  if (!(await flushPendingSave()) || isUnmounted()) return
-  const result = await warmupTts()
-  void refreshTtsStatus()
-  if (isUnmounted()) return
-  if (result?.ok || result?.queued) {
-    ElMessage.success(t('settings.messages.ttsWarmupQueued'))
-  } else if (result) {
-    console.info('[Settings] Voice warmup returned an unavailable status:', result.message)
-    ElMessage.error(t('settings.messages.ttsWarmupFailed'))
-  } else {
-    console.info('[Settings] Voice warmup request failed:', warmupTtsRequest.error)
-    ElMessage.error(t('settings.messages.ttsWarmupFailed'))
-  }
-}
-
-const handleTestTts = async () => {
-  if (!(await flushPendingSave()) || isUnmounted()) return
-  const tested = JSON.stringify(form.tts)
-  const res = await testTts()
-  void refreshTtsStatus()
-  if (isUnmounted() || tested !== JSON.stringify(form.tts)) return
-  if (res?.ready ?? res?.ok ?? res?.status === 'ok') {
-    ElMessage.success(t('settings.messages.ttsOk'))
-  } else if (res) {
-    console.info('[Settings] TTS test returned an unavailable status:', res.message)
-    ElMessage.error(t('settings.messages.ttsFailed', { message: t('settings.messages.ttsHint') }))
-  } else {
-    console.info('[Settings] TTS test request failed:', testTtsRequest.error)
-    ElMessage.error(t('settings.messages.ttsFailed', { message: t('settings.messages.ttsHint') }))
+  if (isUnmounted() || requestedRevision !== ttsFormRevision) return
+  if (!result?.ok) {
+    ttsWarmupError.value = result?.runtime?.last_error || result?.message || warmupTtsRequest.error || ''
+  } else if (genieWarming.value) {
+    // Only poll a user-started warmup, with a bounded number of status reads.
+    genieWarmupPolls.value = 60
   }
 }
 
@@ -1149,35 +1155,49 @@ const serviceApplicationTag = (section: string): TagType | null => {
   if (!status || status.state === 'applied') return null
   return status.state === 'failed' || status.state === 'unavailable' ? 'danger' : 'warning'
 }
-const ttsRuntimeError = computed(() => ttsStatusRequest.error || ttsStatus.value?.last_error || '')
-const ttsRuntimeLabel = computed(() => {
-  if (serviceApplicationHint('tts')) return serviceApplicationHint('tts')
-  const snapshot = ttsStatus.value
-  if (ttsStatusRequest.loading) return t('settings.tts.status.refreshing')
-  if (ttsStatusRequest.error) return t('settings.tts.status.unreadable')
-  if (!snapshot) return t('settings.tts.status.unread')
-  if ((snapshot.provider && snapshot.provider !== form.tts.provider)
-    || (form.tts.provider === 'genie-tts' && snapshot.character && snapshot.character !== form.tts.genie_character)) return t('settings.tts.status.configChanged')
-  if (snapshot.loading) return t('settings.tts.status.loading')
-  if (snapshot.warmup_running || snapshot.warming_up) return t('settings.tts.status.warming')
-  if (snapshot.inference_running) return t('settings.tts.status.synthesizing')
-  if (snapshot.warmup_done) return t('settings.tts.status.ready')
-  if (snapshot.available) return t('settings.tts.status.loaded')
-  return t('settings.tts.status.cold')
-})
-const ttsRuntimeTagType = computed<TagType>(() => {
+const ttsFeedback = computed(() => {
+  const show = (key: string, tone: TagType = 'info', diagnostic = '') => ({ label: t(key), tone, diagnostic })
+  const genie = form.tts.provider === 'genie-tts'
+  const test = ttsTestResult.value
+  const failure = (error: string) => {
+    const { key, detail } = presentTtsFailure(error, genie)
+    return show(key, 'danger', detail)
+  }
+  if (!hasTtsVoice.value) return show(genie ? 'settings.tts.status.genieConfig' : 'settings.tts.status.remoteConfig', 'warning')
+  if (testTtsRequest.loading) return show('settings.tts.status.testing')
+  if (genie && warmupTtsRequest.loading) return show('settings.tts.status.warming')
   const applicationTag = serviceApplicationTag('tts')
-  if (applicationTag) return applicationTag
+  if (applicationTag) return {
+    label: serviceApplicationHint('tts'),
+    tone: applicationTag,
+    diagnostic: runtimeReload.value?.sections.tts?.error || '',
+  }
   const snapshot = ttsStatus.value
-  if (ttsStatusRequest.error || snapshot?.last_error) return 'danger'
-  if (ttsStatusRequest.loading || snapshot?.loading || snapshot?.warmup_running || snapshot?.warming_up || snapshot?.inference_running) return 'warning'
   if ((snapshot?.provider && snapshot.provider !== form.tts.provider)
-    || (form.tts.provider === 'genie-tts' && snapshot?.character && snapshot.character !== form.tts.genie_character)) return 'warning'
-  if (snapshot?.warmup_done || snapshot?.available) return 'success'
-  return 'info'
+    || (genie && form.tts.genie_character && snapshot?.character && snapshot.character !== form.tts.genie_character)) {
+    return show('settings.tts.status.configChanged', 'warning')
+  }
+  if (test && !test.ok) return failure(test.error)
+  if (ttsPreviewBlocked.value) return show('settings.tts.status.previewPlaybackFailed', 'warning')
+  if (genie && ttsWarmupError.value !== null) return show('settings.tts.status.warmupFailed', 'danger', ttsWarmupError.value)
+  if (genieWarming.value) return ttsStatusRequest.error
+    ? show('settings.tts.status.unreadable', 'warning', ttsStatusRequest.error)
+    : show('settings.tts.status.warming')
+  if (snapshot?.last_error) return failure(snapshot.last_error)
+  if (test?.ok) return show('settings.tts.status.testPassed', 'success')
+  if (genie && genieCharactersRequest.error) return show('settings.tts.status.rolesUnreadable', 'warning', genieCharactersRequest.error)
+  const role = selectedGenieCharacter.value
+  if (genie && role && !role.ready && form.tts.genie_model_dir === role.model_dir
+    && form.tts.ref_audio === role.ref_audio && form.tts.ref_text === role.ref_text) {
+    return show('settings.tts.status.roleIncomplete', 'warning', role.details.join('\n'))
+  }
+  if (ttsStatusRequest.loading || snapshot?.loading || snapshot?.warmup_running || snapshot?.warming_up) return show('settings.tts.status.loading')
+  if (ttsStatusRequest.error) return show('settings.tts.status.unreadable', 'warning', ttsStatusRequest.error)
+  if (genie && snapshot?.inference_running) return show('settings.tts.status.synthesizing')
+  if (genie && snapshot?.warmup_done) return show('settings.tts.status.ready', 'success')
+  if (genie && snapshot?.available) return show('settings.tts.status.loaded', 'success')
+  return show('settings.tts.status.unread')
 })
-
-const ttsRuntimeMetricItems = computed(() => buildTtsRuntimeMetricItems(ttsStatus.value, t))
 
 const themeOptions = computed(() => [
   { label: t('settings.theme.light'), value: 'light' },
@@ -1203,6 +1223,15 @@ const {
   isSectionVisible: (section) => isSectionVisible(section),
 })
 
+const retryFailedRuntime = async () => {
+  const targets = Object.fromEntries(Object.entries(runtimeReload.value?.sections ?? {})
+    .filter(([, status]) => status.state === 'failed' || status.state === 'unavailable')
+    .map(([section, status]) => [section, status.target_revision]))
+  if (!Object.keys(targets).length) return
+  await retryRuntimeApplication(targets)
+  if (runtimeRetryRequest.error) ElMessage.error(t('settings.status.runtimeRetryFailed'))
+}
+
 const {
   adminCollapseNames, settingsMetadata, settingsHistory, rollbackSteps,
   lookupKey, lookupResult, setKey, setValueJson, setValueMode, deleteKey, keyOperation, keyError,
@@ -1226,7 +1255,6 @@ const refreshSettingsSection = async (section: SettingSectionId): Promise<void> 
       break
     case 'voice':
       await Promise.all([refreshRuntimeApplication(), loadTtsStatus(), loadGenieCharacters()])
-      if (isSectionVisible('voice')) await queueTtsWarmup()
       break
     case 'resources':
       await refreshResourcePanel()
@@ -1244,7 +1272,7 @@ const refreshSettingsSection = async (section: SettingSectionId): Promise<void> 
 }
 
 const {
-  activeSection, advancedSettingsOpen, selectSection, toggleAdvancedSettings, isActive, isUnmounted, isSectionVisible,
+  activeSection, selectSection, isActive, isUnmounted, isSectionVisible,
   refreshActivatedSettings, refreshActiveSection, handleResourceProgressVisibility,
 } = useSettingsPanelLifecycle({
   route, settings, settingsRequest, loadSettings, captureFormDraft, hydratePreservingDraft,
@@ -1252,12 +1280,31 @@ const {
   scheduleRuntimeStatusPoll, stopRuntimeStatusPoll,
   stopResourceProgressPolling, stopLlmModelDiscoveryTimer, invalidateLlmModelDiscovery,
 })
+watch(activeSection, (section) => {
+  if (section !== 'voice') clearTtsPreview()
+}, { flush: 'sync' })
+onDeactivated(clearTtsPreview)
+onBeforeUnmount(clearTtsPreview)
 const retrySettingsLoad = async () => {
   await refreshActivatedSettings()
   await refreshActiveSection()
 }
 void refreshActiveSection
 void handleResourceProgressVisibility
+
+watch(() => form.tts.provider, (provider) => {
+  if (provider === 'genie-tts' && isSectionVisible('voice')) void loadGenieCharacters()
+})
+
+watch([genieWarmupPolls, genieWarming, activeSection, () => ttsStatusRequest.loading, () => ttsStatusRequest.error], (_, __, onCleanup) => {
+  if (!genieWarmupPolls.value || !genieWarming.value || !isSectionVisible('voice') || ttsStatusRequest.loading || ttsStatusRequest.error) return
+  const timer = setTimeout(() => {
+    if (!isSectionVisible('voice')) return
+    genieWarmupPolls.value--
+    void loadTtsStatus()
+  }, 2000)
+  onCleanup(() => clearTimeout(timer))
+})
 
 watch(currentLocale, (value) => {
   form.system.language = value

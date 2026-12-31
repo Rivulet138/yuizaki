@@ -5,10 +5,11 @@ from types import SimpleNamespace
 
 import pytest
 import socket_server as socket_module
+import socket_server_handlers as socket_handlers_module
 from modules.agent.context import AgentPipelineResult
 from modules.core.state import GenerationManager
 from socket_events import SystemEvents
-from socket_server import _translate_tts_text_to_japanese
+from socket_server_voice import _translate_tts_text_to_japanese
 
 
 class _TranslationClient:
@@ -136,7 +137,7 @@ async def test_streaming_tts_reports_language_lookup_failure(
     for composition_name in (
         "system_composition", "chat_composition", "tool_composition", "voice_composition", "memory_composition",
     ):
-        monkeypatch.setattr(getattr(socket_module, composition_name), "register", lambda *args, **kwargs: None)
+        monkeypatch.setattr(getattr(socket_handlers_module, composition_name), "register", lambda *args, **kwargs: None)
 
     server._register_handlers()
     await server.sio.handlers["agent:chat"]("sid", {

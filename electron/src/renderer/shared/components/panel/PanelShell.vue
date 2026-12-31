@@ -1,6 +1,6 @@
 <template>
-  <section class="panel-shell" :class="[`panel-shell--${tone}`, `panel-shell--${density}`, { 'panel-shell--minimal': minimal }]">
-    <header v-if="!minimal" class="panel-shell__header">
+  <section class="panel-shell" :class="[`panel-shell--${tone}`, `panel-shell--${density}`, { 'panel-shell--minimal': minimal }]" :aria-label="hideHeader ? title : undefined">
+    <header v-if="!minimal && !hideHeader" class="panel-shell__header">
       <div class="panel-shell__title-group">
         <div v-if="$slots.status" class="panel-shell__status-row">
           <slot name="status" />
@@ -27,6 +27,7 @@ withDefaults(defineProps<{
   tone?: 'companion' | 'admin' | 'neutral' | 'tool'
   density?: 'comfortable' | 'compact'
   minimal?: boolean
+  hideHeader?: boolean
 }>(), {
   tone: 'neutral',
   density: 'comfortable',

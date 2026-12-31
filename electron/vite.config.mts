@@ -38,6 +38,16 @@ export default defineConfig({
     outDir: '../../dist/renderer',
     emptyOutDir: true,
     chunkSizeWarningLimit: 1300,
+    modulePreload: {
+      // Route components are loaded on navigation. Do not let their shared
+      // chunks become part of the initial HTML preload set. Native dynamic
+      // import will fetch the same chunk when the route is actually opened.
+      resolveDependencies: (filename, deps, context) => {
+        if (context.hostType !== 'html' || !filename.endsWith('.js')) return deps
+        const deferredRouteChunk = /(?:ToolPanel|InfrastructurePanel|AgentTracePanel|AgentGovernancePanel|SettingsPanel|PromptPanel|PetControlPanel|PluginManagementPanel|PersonaMemory|MemoryPanel|I18nPanel)/
+        return deps.filter((dependency) => !deferredRouteChunk.test(dependency))
+      },
+    },
     rolldownOptions: {
       onLog(level, log, handler) {
         if (

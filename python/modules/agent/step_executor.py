@@ -1,31 +1,24 @@
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import hmac
 import re
 import secrets
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from threading import Lock
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar
 
 from .context import AgentPipelineResult, AgentRequestContext
 from .step_conditions import StepConditionMixin
-from .step_capabilities import StepCapabilityMixin, _strict_json_object
+from .step_capabilities import StepCapabilityMixin
 from .step_execution import (
     ExecutePlanMixin,
     _LedgerAttestation,
-    _PlanExecutionLease,
-    _missing_agent_result,
-    _project_non_retryable_recovery,
 )
 from .failure_recovery import (
     FailureRecoveryManager,
     StepFailure,
 )
 from .models import StepConditionRecord, StepExecutionRecord, StepResultRecord
-from .permission_receipt import PermissionReceipt
 from .planner import (
     AgentStep,
     AnalysisStep,
@@ -37,8 +30,6 @@ from .planner import (
     ScheduleStep,
     ToolStep,
     canonical_json_bytes,
-    strict_json_loads,
-    validate_plan,
 )
 from .recovery_store import SQLiteStepRecoveryStore
 from .schema_validation import type_matches, validate_schema

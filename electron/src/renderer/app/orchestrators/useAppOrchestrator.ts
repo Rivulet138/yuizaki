@@ -63,17 +63,27 @@ export function useAppOrchestrator() {
 
   const completeRoute = async (workspaceId: string, change: number) => {
     const attemptedRoute = route.fullPath
+    const routeNeedsSession = route.name === 'chat' || Boolean(routeSessionId.value)
     let sessionsLoaded = false
-    await runRecoverableTask('load sessions from workspace route', async () => {
+    const sessionsTask = runRecoverableTask('load sessions from workspace route', async () => {
       await sessionStore.loadSessions()
       sessionsLoaded = true
     })
+
+    // Settings and operational panels do not need the chat session list to paint.
+    // Keep refreshing it in the background so returning to chat stays warm, while
+    // avoiding a full /api/sessions?scope=all round trip on every panel switch.
+    if (routeNeedsSession) await sessionsTask
+    else void sessionsTask.then(() => {
+      if (ownsWorkspaceChange(change) && sessionsLoaded && route.name !== 'chat') openRouteSession(workspaceId, true)
+    })
+
     if (!ownsWorkspaceChange(change)) return
     if (routeSessionId.value && (!sessionsLoaded || !ownsRouteSession(workspaceId))) {
       markRouteFailed(sessionsLoaded ? 'session-not-found' : 'sessions')
       return
     }
-    openRouteSession(workspaceId, true)
+    if (routeNeedsSession) openRouteSession(workspaceId, true)
     if (failedWorkspaceRoute.value === attemptedRoute || failedWorkspaceRoute.value === route.fullPath) failedWorkspaceRoute.value = ''
     lastReadyRoute = route.fullPath
     loadedWorkspaceId.value = workspaceId
@@ -163,9 +173,10 @@ export function useAppOrchestrator() {
 
   onMounted(async () => {
     chatStore.initChatStore()
-    await runRecoverableTask('load companions', companionStore.loadCompanions)
-    if (disposed) return
-    await runRecoverableTask('sync workspaces', workspaceStore.syncFromBackend)
+    await Promise.all([
+      runRecoverableTask('load companions', companionStore.loadCompanions),
+      runRecoverableTask('sync workspaces', workspaceStore.syncFromBackend),
+    ])
     if (disposed) return
     workspacesReady = true
     await activateRouteWorkspace()

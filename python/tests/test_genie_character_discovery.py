@@ -1,13 +1,17 @@
 import json
 from pathlib import Path
 
-from modules.system.service_discovery import discover_genie_tts_characters
+from modules.system.service_discovery import _discover_tts, discover_genie_tts_characters
 
 MODEL_FILES = (
+    "t2s_encoder_fp32.bin",
     "t2s_encoder_fp32.onnx",
     "t2s_first_stage_decoder_fp32.onnx",
+    "t2s_shared_fp16.bin",
     "t2s_stage_decoder_fp32.onnx",
+    "vits_fp16.bin",
     "vits_fp32.onnx",
+    "prompt_encoder_fp16.bin",
     "prompt_encoder_fp32.onnx",
 )
 
@@ -44,6 +48,11 @@ def test_genie_character_discovery_returns_ready_local_bundle(tmp_path: Path) ->
         "details": [],
     }]
 
+    (model_dir / "vits_fp16.bin").unlink()
+    incomplete = discover_genie_tts_characters(character_root=root, genie_data_dir=genie_data)
+    assert incomplete[0]["ready"] is False
+    assert incomplete[0]["details"] == ["vits_fp16.bin"]
+
 
 def test_genie_character_discovery_reports_missing_assets(tmp_path: Path) -> None:
     root = tmp_path / "CharacterModels" / "v2ProPlus"
@@ -55,3 +64,12 @@ def test_genie_character_discovery_reports_missing_assets(tmp_path: Path) -> Non
     assert "speaker_encoder.onnx" in result[0]["details"]
     assert "t2s_encoder_fp32.onnx" in result[0]["details"]
     assert "prompt_wav/*.wav" in result[0]["details"]
+
+
+def test_local_discovery_does_not_offer_shared_assets_as_model_dir(tmp_path, monkeypatch) -> None:
+    (tmp_path / "speaker_encoder.onnx").touch()
+    monkeypatch.setenv("GENIE_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("YUIZAKI_GENIE_MODEL_DIRS", str(tmp_path))
+
+    assert _discover_tts()[0]["model_dir"] == ""
+    assert _discover_tts()[0]["model_dir_exists"] is False

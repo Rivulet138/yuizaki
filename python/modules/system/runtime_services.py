@@ -288,12 +288,9 @@ def _tts_warmup_enabled() -> bool:
 
 async def initialize_asr(service_config: ServiceConfig, logger: logging.Logger) -> ASRManager | None:
     try:
-        from ..asr.sensevoice import (
-            SenseVoiceClient,
-            SenseVoiceServiceClient,
-            SherpaOnnxOnlineClient,
-            SherpaOnnxSenseVoiceClient,
-        )
+        from ..asr.sensevoice import SenseVoiceClient
+        from ..asr.sensevoice_service import SenseVoiceServiceClient
+        from ..asr.sensevoice_sherpa import SherpaOnnxOnlineClient, SherpaOnnxSenseVoiceClient
 
         provider = service_config.asr.provider.strip().lower()
         if provider in {"disabled", "none", "off"}:

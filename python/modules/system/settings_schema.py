@@ -19,6 +19,7 @@ from ..core.config import (
     DEFAULT_QDRANT_DOCKER_IMAGE,
     DEFAULT_QDRANT_DOCKER_VOLUME,
     DEFAULT_TTS_LANG,
+    normalize_genie_model_dir,
     normalize_qdrant_docker_image,
 )
 from ..core.config import (
@@ -221,6 +222,7 @@ class TTSSettingsModel(BaseModel):
 
     def model_post_init(self, __context: Any) -> None:
         self.save_mode = TTS_SAVE_MODE
+        self.genie_model_dir = normalize_genie_model_dir(self.genie_model_dir, character=self.genie_character)
 
 
 class ASRSettingsModel(BaseModel):

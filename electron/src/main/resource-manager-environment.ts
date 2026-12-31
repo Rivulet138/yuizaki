@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { app } from "electron";
 import { resolvePythonRuntime } from "./python-runtime";
 import {
@@ -176,6 +177,26 @@ export const DEFAULT_GENIE_DATA_DIR =
   WRITABLE_RUNTIME?.genieDataDir ??
   path.join(PYTHON_DIR, ".cache", "GenieData", "GenieData");
 export const DEFAULT_GENIE_ROOT = path.dirname(DEFAULT_GENIE_DATA_DIR);
+const resolveGenieEnvironmentPath = (value: string): string => {
+  const expanded = value === "~" ? os.homedir() : value.startsWith("~/") || value.startsWith("~\\")
+    ? path.join(os.homedir(), value.slice(2))
+    : value;
+  return path.resolve(PYTHON_DIR, expanded);
+};
+const genieEnvironmentValue = (name: string): string => {
+  const external = ["1", "true", "yes", "external"].includes(
+    process.env["DESKTOP_PET_SKIP_INTERNAL_PYTHON"]?.trim().toLowerCase() ?? "",
+  );
+  return WRITABLE_RUNTIME && !external ? "" : process.env[name]?.trim() ?? "";
+};
+export const genieDataDir = (): string => {
+  const value = genieEnvironmentValue("GENIE_DATA_DIR");
+  return value ? resolveGenieEnvironmentPath(value) : DEFAULT_GENIE_DATA_DIR;
+};
+export const genieWorkspaceRoot = (): string => {
+  const value = genieEnvironmentValue("YUIZAKI_DATA_DIR");
+  return value ? resolveGenieEnvironmentPath(value) : WRITABLE_RUNTIME?.genieWorkspaceRoot ?? PYTHON_DIR;
+};
 export const GENIE_CHARACTER_ROOT = path.join(
   WRITABLE_RUNTIME?.genieWorkspaceRoot ?? PYTHON_DIR,
   "CharacterModels",
@@ -227,11 +248,16 @@ export const ensureWritableSoulxService = (): void => {
 };
 
 export const readStoredSettings = (): StoredSettings => {
-  if (!fs.existsSync(SETTINGS_PATH)) {
+  const explicitPath = genieEnvironmentValue("YUIZAKI_SETTINGS_PATH");
+  const dataDir = genieEnvironmentValue("YUIZAKI_DATA_DIR");
+  const settingsPath = explicitPath
+    ? resolveGenieEnvironmentPath(explicitPath)
+    : dataDir ? path.join(resolveGenieEnvironmentPath(dataDir), "settings.json") : SETTINGS_PATH;
+  if (!fs.existsSync(settingsPath)) {
     return {};
   }
   try {
-    return JSON.parse(fs.readFileSync(SETTINGS_PATH, "utf8")) as StoredSettings;
+    return JSON.parse(fs.readFileSync(settingsPath, "utf8")) as StoredSettings;
   } catch {
     return {};
   }
@@ -264,11 +290,17 @@ const genieBuiltinMode = (): boolean =>
   lockedResource("tts").mode === "builtin";
 export const normalizeGenieModelDir = (value: string | undefined): string => {
   const normalized = value?.trim().replace(/\\/g, "/") ?? "";
+  // The shared cache contains engine assets, not the ONNX files for a character.
+  const modelDir = path.resolve(PYTHON_DIR, normalized);
+  if (path.relative(DEFAULT_GENIE_DATA_DIR, modelDir) === ""
+    || path.relative(genieDataDir(), modelDir) === "") {
+    return "";
+  }
   return genieBuiltinMode() && normalized === LEGACY_BUILTIN_GENIE_MODEL_DIR
     ? ""
     : normalized;
 };
 export const genieCharacterDir = (character: string): string =>
-  path.join(GENIE_CHARACTER_ROOT, normalizeGenieCharacter(character));
+  path.join(genieWorkspaceRoot(), "CharacterModels", "v2ProPlus", normalizeGenieCharacter(character));
 export const genieCharacterMetadataDir = (character: string): string =>
   path.join(GENIE_CHARACTER_METADATA_ROOT, normalizeGenieCharacter(character));

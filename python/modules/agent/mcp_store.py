@@ -121,7 +121,7 @@ class MCPStoreMixin:
         next_generation = self._pointer_generation + 1
         body = {**payload, "generation": next_generation}
         self._store_file.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self._store_file.with_name(f"{self._store_file.name}.{_manager_compat("os").getpid()}.tmp")
+        temporary = self._store_file.with_name(f"{self._store_file.name}.{_manager_compat('os').getpid()}.tmp")
         try:
             temporary.write_text(_manager_compat("json").dumps(body, ensure_ascii=False, indent=2), encoding="utf-8")
             _manager_compat("os").replace(temporary, self._store_file)
@@ -179,7 +179,7 @@ class MCPStoreMixin:
     def _quarantine_store_pointer(self, exc: BaseException) -> bool:
         """Move an unreadable pointer file aside so recovery can proceed."""
         backup = self._store_file.with_name(
-            f"{self._store_file.name}.corrupt-{_manager_compat("datetime").now().strftime('%Y%m%dT%H%M%S')}"
+            f"{self._store_file.name}.corrupt-{_manager_compat('datetime').now().strftime('%Y%m%dT%H%M%S')}"
         )
         try:
             _manager_compat("os").replace(self._store_file, backup)

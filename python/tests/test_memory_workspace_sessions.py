@@ -9,7 +9,6 @@ from modules.memory.operations import MemoryOperationLog, new_operation
 from modules.memory.pipeline import RetrievalPipeline
 from modules.memory.routes import (
     MemoryState,
-    create_memory_pipeline_router,
     create_memory_router,
 )
 from modules.memory.schema import MemorySearchFilters, RetrievalRequest
@@ -28,12 +27,6 @@ def make_client(store, active):
     app = FastAPI()
     getter = (lambda: active[0]) if active is not None else None
     app.include_router(create_memory_router(MemoryState(store=store), get_active_workspace_id=getter))
-    pipeline = RetrievalPipeline(store)
-    app.include_router(create_memory_pipeline_router(
-        lambda **kwargs: pipeline.recall(RetrievalRequest(
-            **{**kwargs, "layers": kwargs["layers"].split(",") if kwargs["layers"] else ["semantic"]},
-        )), get_active_workspace_id=getter,
-    ))
     return TestClient(app)
 
 
@@ -70,13 +63,12 @@ def test_session_routes_exclude_other_workspace_and_unassigned(store, endpoint, 
         assert response.json()["workspace_id"] == "A"
 
 
-@pytest.mark.parametrize("endpoint", ["/memory/query", "/memory/rag/query", "/api/memory/pipeline/query"])
-def test_session_recall_routes_exclude_cross_workspace(store, endpoint):
+def test_session_recall_excludes_cross_workspace(store):
     for doc_id, workspace in [("owned-a", "A"), ("owned-b", "B"), ("unassigned", None)]:
         seed(store, doc_id, workspace)
     payload = {"query": "synthetic secret", "scope": "session", "session_id": "shared", "top_k": 10}
     with make_client(store, ["A"]) as client:
-        response = client.get(endpoint, params=payload) if endpoint.startswith("/api/") else client.post(endpoint, json=payload)
+        response = client.post("/memory/query", json=payload)
     assert response.status_code == 200, response.text
     assert [item["doc"]["id"] for item in response.json()["results"]] == ["owned-a"]
     assert response.json()["trace"]["workspace_id"] == "A"

@@ -17,9 +17,6 @@ from typing import Any
 
 import numpy as np
 
-from .sensevoice_service import SenseVoiceServiceClient, resolve_sensevoice_service_base_url
-from .sensevoice_sherpa import SherpaOnnxOnlineClient, SherpaOnnxSenseVoiceClient
-
 logger = logging.getLogger("yuizaki.asr.sensevoice")
 
 _SENSEVOICE_MODEL = "iic/SenseVoiceSmall"

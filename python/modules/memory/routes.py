@@ -7,62 +7,34 @@ Week 1 Task 1.3: Added typed memory write with importance filtering.
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import inspect
-import json
 import logging
-import threading
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime, timedelta
-from difflib import SequenceMatcher
+from datetime import UTC, datetime
 from functools import wraps
 from typing import Any
-from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException
 from starlette.concurrency import run_in_threadpool
 
-from .backend import MemoryBackend, MemorySearchIncompleteError
-from .expiry import is_memory_expired, normalize_memory_expiry
+from .backend import MemorySearchIncompleteError
+from .expiry import normalize_memory_expiry
 from .metadata import (
   append_memory_version,
   candidate_tombstone_metadata,
   has_prior_version_snapshot,
-  is_auto_admitted_candidate,
   memory_scope_rejection_reason,
-  memory_state,
   normalize_memory_metadata,
   normalize_memory_validity,
-  recall_rejection_reason,
 )
 from .operations import new_operation
-from .route_state import MemoryState
+from .route_state import MemoryIndexRebuildJob, MemoryState
 from .payloads import (
-  SERVER_OWNED_METADATA_FIELDS,
-  VALID_MEMORY_LAYERS,
-  VALID_MEMORY_SCOPES,
-  MemoryAddPayload,
-  MemoryCorrectionPayload,
-  MemoryDocBatchDeletePayload,
-  MemoryDocPayload,
-  MemoryDocUpdatePayload,
-  MemoryFeedbackPayload,
-  MemoryImportPayload,
-  MemoryMaintenanceApplyPayload,
-  MemoryMaintenancePayload,
-  MemoryRagQueryPayload,
-  MemoryReviewPayload,
-  MemoryRollbackPayload,
-  MemorySoftForgetPayload,
-  _mark_deprecated,
   _normalize_optional_session_id,
   _normalize_optional_workspace_id,
   _payload_dict,
   _require_session_id,
   _sanitize_create_metadata,
   _validate_layer,
-  _validate_memory_role,
   _validate_scope,
   _validate_write_scope,
 )
@@ -71,15 +43,13 @@ from .import_routes import register_memory_import_route
 from .maintenance_routes import register_memory_maintenance_routes
 from .query_routes import register_memory_query_routes
 from .delete_routes import register_memory_delete_routes
-from .pipeline_routes import create_memory_pipeline_router
 from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
 from .review_routes import register_memory_review_routes
 from .lifecycle_routes import register_memory_lifecycle_routes
 from .create_routes import register_memory_create_routes
 from .update_routes import register_memory_update_route
-from .schema import MemorySearchFilters
-from .vector_store import Document, MemoryType, is_memory_recallable
+from .vector_store import Document, MemoryType
 
 logger = logging.getLogger(__name__)
 
@@ -87,19 +57,14 @@ from .route_policy import (
   _append_audit,
   _apply_memory_role_governance,
   _apply_provenance,
-  _candidate_payload,
   _coerce_importance,
   _coerce_unit,
   _find_merge_candidates,
   _memory_role_counts,
   _memory_type_value,
-  _normalized_memory_text,
-  _resolve_memory_layer,
   _resolve_memory_role,
   _resolve_memory_scope,
   _score_memory_quality,
-  _timestamp_value,
-  build_memory_metadata,
   route_memory_write,
 )
 

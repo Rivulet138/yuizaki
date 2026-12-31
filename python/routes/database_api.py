@@ -62,9 +62,6 @@ def create_database_router(
         guard = await _enforce_active_session_workspace(db_repo, session_id, workspace_id)
         return session_id, guard
 
-    def _session_record_workspace_id(record: dict[str, Any]) -> str:
-        return str(record.get("workspace_id") or "default").strip() or "default"
-
     @router.get("/api/history/{session_id:path}")
     async def get_chat_history(session_id: str, limit: int = 100, workspace_id: str | None = None):
         db_repo = get_db_repo()

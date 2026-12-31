@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { settingsClient, type LocalRuntimeDiscoveryResponse } from '@/api/clients/settings-client'
 import { useSettingsLocalRuntime } from './useSettingsLocalRuntime'
+import { t } from '@/i18n'
 
 vi.mock('@/api/clients/settings-client', () => ({ settingsClient: { discoverLocal: vi.fn() } }))
 
@@ -14,7 +15,6 @@ const emptyDiscovery = (): LocalRuntimeDiscoveryResponse => ({ llm: [], asr: [],
 const setup = () => {
   const form = {
     asr: { provider: 'existing', base_url: 'old-asr' },
-    tts: { provider: 'openai-compatible' as 'openai-compatible' | 'genie-tts', genie_model_dir: 'old-models' },
     svc: { provider: 'existing', base_url: 'old-svc' },
     memory: { backend: 'local', qdrant_url: 'old-memory' },
   }
@@ -24,9 +24,8 @@ const setup = () => {
     isUnmounted: vi.fn(() => false),
     captureFormDraft: () => form,
     debouncedSave: vi.fn(),
-    saveActiveTtsPatch: vi.fn(),
     translate: (key: string) => key,
-    notify: { warning: vi.fn(), info: vi.fn(), success: vi.fn(), error: vi.fn() },
+    notify: { warning: vi.fn(), info: vi.fn(), error: vi.fn() },
   }
   return { ...deps, ...useSettingsLocalRuntime(deps) }
 }
@@ -46,7 +45,6 @@ describe('local runtime candidate application', () => {
     await state[action]()
     expect(state.form[service]).toEqual(patch)
     expect(state.debouncedSave).toHaveBeenCalledExactlyOnceWith({ [service]: patch })
-    expect(state.saveActiveTtsPatch).not.toHaveBeenCalled()
     expect(state.notify.info).toHaveBeenCalledWith('settings.messages.localDetectDraft')
   })
 
@@ -57,23 +55,7 @@ describe('local runtime candidate application', () => {
     expect(state.debouncedSave).toHaveBeenCalledWith({ asr: { provider: 'sherpa-onnx', base_url: 'new-asr' } })
   })
 
-  it.each([true, false])('applies TTS through the active profile callback with model directory present=%s', async exists => {
-    const state = setup()
-    vi.mocked(settingsClient.discoverLocal).mockResolvedValue({
-      ...emptyDiscovery(), tts: [{ id: 'tts', ok: true, installed: true, model_dir: 'new-models', model_dir_exists: exists }],
-    })
-    await state.applyLocalTtsDiscovery()
-    expect(state.form.tts).toEqual({ provider: 'genie-tts', genie_model_dir: exists ? 'new-models' : 'old-models' })
-    expect(state.saveActiveTtsPatch).toHaveBeenCalledExactlyOnceWith(exists
-      ? { provider: 'genie-tts', genie_model_dir: 'new-models' }
-      : { provider: 'genie-tts' })
-    expect(state.debouncedSave).not.toHaveBeenCalled()
-    expect(exists ? state.notify.info : state.notify.success).toHaveBeenCalledWith(exists
-      ? 'settings.messages.localDetectDraft'
-      : 'settings.messages.localTtsLibraryDetected')
-  })
-
-  it.each(['applyLocalAsrDiscovery', 'applyLocalTtsDiscovery', 'applyLocalSvcDiscovery', 'applyLocalMemoryDiscovery'] as const)(
+  it.each(['applyLocalAsrDiscovery', 'applyLocalSvcDiscovery', 'applyLocalMemoryDiscovery'] as const)(
     'warns without changing the form when %s finds no candidate', async action => {
       const state = setup()
       const before = JSON.stringify(state.form)
@@ -82,7 +64,6 @@ describe('local runtime candidate application', () => {
       expect(JSON.stringify(state.form)).toBe(before)
       expect(state.notify.warning).toHaveBeenCalledWith('settings.messages.localDetectNone')
       expect(state.debouncedSave).not.toHaveBeenCalled()
-      expect(state.saveActiveTtsPatch).not.toHaveBeenCalled()
     },
   )
 })
@@ -124,7 +105,7 @@ describe('local runtime discovery guards', () => {
     try {
       vi.mocked(settingsClient.discoverLocal).mockRejectedValueOnce(new Error('discovery failed'))
       await state.applyLocalAsrDiscovery()
-      expect(state.localDiscoveryRequest.error).toContain('discovery failed')
+      expect(state.localDiscoveryRequest.error).toBe(t('error.format.titleAction', { title: t('error.unknown.title'), action: t('error.unknown.action') }))
       expect(state.localDiscoveryRequest.loading).toBe(false)
       expect(state.notify.error).toHaveBeenCalledWith(state.localDiscoveryRequest.error)
       expect(state.debouncedSave).not.toHaveBeenCalled()

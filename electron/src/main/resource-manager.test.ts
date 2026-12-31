@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PetModelCatalog } from "./pet-model-catalog";
 import type { ManagedModelResourceId } from "../shared/resource-manager";
 
@@ -87,6 +87,7 @@ function childProcess() {
 }
 
 describe("resource manager boundaries", () => {
+  afterEach(() => vi.unstubAllEnvs());
   beforeEach(() => {
     mocks.files.clear();
     mocks.settings = {};
@@ -153,6 +154,67 @@ describe("resource manager boundaries", () => {
       ),
     );
     expect(status.character).toBe("普拉琪娜_e15_e8_correct_sampling_v2");
+  });
+  it("checks the selected Genie bundle instead of its shared cache", () => {
+    mocks.files.add(pythonPath("config", "settings.json"));
+    mocks.settings = {
+      tts: { genie_model_dir: ".cache/GenieData/GenieData", genie_character: "local-role" },
+    };
+    const role = pythonPath("CharacterModels", "v2ProPlus", "local-role");
+    const cache = pythonPath(".cache", "GenieData", "GenieData");
+    for (const name of ["speaker_encoder.onnx", "chinese-hubert-base", "G2P"]) {
+      mocks.files.add(path.join(cache, name));
+    }
+    for (const name of ["tts_models", "prompt_wav", "prompt_wav.json"]) {
+      mocks.files.add(path.join(role, name));
+    }
+    mocks.files.add(role);
+    expect(getModelResourceStatus(catalog).tts).toMatchObject({ modelDir: role, ready: false, state: "partial" });
+    for (const name of [
+      "t2s_encoder_fp32.bin", "t2s_encoder_fp32.onnx", "t2s_first_stage_decoder_fp32.onnx",
+      "t2s_shared_fp16.bin", "t2s_stage_decoder_fp32.onnx", "vits_fp16.bin", "vits_fp32.onnx",
+      "prompt_encoder_fp16.bin", "prompt_encoder_fp32.onnx",
+    ]) {
+      mocks.files.add(path.join(role, "tts_models", name));
+    }
+    expect(getModelResourceStatus(catalog).tts).toMatchObject({ modelDir: role, ready: true });
+  });
+  it("uses Python environment paths for TTS status and settings", () => {
+    vi.stubEnv("GENIE_DATA_DIR", "custom/GenieData");
+    vi.stubEnv("YUIZAKI_DATA_DIR", "custom/workspace");
+    const workspace = path.resolve(pythonPath("custom", "workspace"));
+    const cache = path.resolve(pythonPath("custom", "GenieData"));
+    mocks.files.add(path.join(workspace, "settings.json"));
+    mocks.settings = { tts: { genie_character: "local-role", genie_model_dir: "custom/GenieData" } };
+    for (const name of ["speaker_encoder.onnx", "chinese-hubert-base", "G2P"]) {
+      mocks.files.add(path.join(cache, name));
+    }
+    const status = getModelResourceStatus(catalog).tts;
+    expect(status).toMatchObject({
+      cacheDir: cache,
+      modelDir: path.join(workspace, "CharacterModels", "v2ProPlus", "local-role"),
+      state: "partial",
+    });
+    expect(status.details).not.toContain("Genie speaker encoder is missing");
+  });
+  it("passes resolved TTS paths to the preparation process", async () => {
+    vi.stubEnv("GENIE_DATA_DIR", "custom/GenieData");
+    vi.stubEnv("YUIZAKI_DATA_DIR", "custom/workspace");
+    const probe = childProcess();
+    const prefetch = childProcess();
+    mocks.spawn.mockReturnValueOnce(probe).mockReturnValueOnce(prefetch);
+    const task = prepareModelResources(["tts"], catalog);
+    probe.emit("close", 0);
+    await vi.waitFor(() => expect(mocks.spawn).toHaveBeenCalledTimes(2));
+    const cache = path.resolve(pythonPath("custom", "GenieData"));
+    const workspace = path.resolve(pythonPath("custom", "workspace"));
+    expect(mocks.spawn).toHaveBeenLastCalledWith(
+      "fixture-python",
+      expect.arrayContaining(["--genie-data-dir", cache, "--workspace-root", workspace]),
+      expect.objectContaining({ env: expect.objectContaining({ GENIE_DATA_DIR: cache }) }),
+    );
+    prefetch.emit("close", 0);
+    await task;
   });
   it("deduplicates missing resources and ignores unknown identifiers", () => {
     const status = getModelResourceStatus(catalog);

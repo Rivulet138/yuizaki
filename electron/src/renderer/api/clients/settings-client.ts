@@ -310,6 +310,10 @@ export interface TestConnectionResponse {
   runtime?: TtsRuntimeStatusResponse
 }
 
+export interface TtsPreviewResponse extends TestConnectionResponse {
+  audio_wav_base64?: string
+}
+
 export interface TtsWarmupResponse {
   ok: boolean
   queued: boolean
@@ -377,7 +381,7 @@ export const settingsClient = {
     body: JSON.stringify(payload),
     timeoutMs: resolveLlmModelsClientTimeoutMs(payload.timeout),
   }),
-  testTts: async () => requestJson<TestConnectionResponse>(`${CONTROL_ORIGIN}/api/settings/test/tts`, { method: 'POST', timeoutMs: TTS_CONNECTION_TEST_TIMEOUT_MS }),
+  testTts: async () => requestJson<TtsPreviewResponse>(`${CONTROL_ORIGIN}/api/settings/test/tts`, { method: 'POST', timeoutMs: TTS_CONNECTION_TEST_TIMEOUT_MS }),
   testSvc: async () => requestJson<TestConnectionResponse>(`${CONTROL_ORIGIN}/api/settings/test/svc`, { method: 'POST', timeoutMs: MODEL_CONNECTION_TIMEOUT_MS }),
   ttsStatus: async () => requestJson<TtsRuntimeStatusResponse>(`${CONTROL_ORIGIN}/api/settings/tts/status`),
   ttsCharacters: async () => requestJson<GenieCharacterResourcesResponse>(`${CONTROL_ORIGIN}/api/settings/tts/characters`),

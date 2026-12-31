@@ -8,6 +8,7 @@ DEFAULT_DATA_DIR = BACKEND_ROOT / "data"
 DEFAULT_AUDIO_CACHE_DIR = BACKEND_ROOT / "audio_cache"
 DEFAULT_RUNTIME_TEMP_DIR = BACKEND_ROOT / "tmp"
 DEFAULT_SETTINGS_PATH = BACKEND_ROOT / "config" / "settings.json"
+DEFAULT_GENIE_DATA_DIR = BACKEND_ROOT / ".cache" / "GenieData" / "GenieData"
 
 
 def resolve_backend_path(value: str | Path | None, default: Path) -> Path:
@@ -27,6 +28,15 @@ def resolve_optional_backend_path(value: str | Path | None) -> Path | None:
 
 def data_dir_from_env() -> Path:
     return resolve_backend_path(os.getenv("YUIZAKI_DATA_DIR"), DEFAULT_DATA_DIR)
+
+
+def genie_data_dir_from_env() -> Path:
+    return resolve_backend_path(os.getenv("GENIE_DATA_DIR"), DEFAULT_GENIE_DATA_DIR)
+
+
+def genie_character_root() -> Path:
+    workspace = data_dir_from_env() if os.getenv("YUIZAKI_DATA_DIR", "").strip() else BACKEND_ROOT
+    return workspace / "CharacterModels" / "v2ProPlus"
 
 
 def database_url_from_env() -> str:

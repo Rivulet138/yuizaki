@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 
-const rendererDir = resolve(process.cwd(), 'dist/renderer')
+const rendererDir = resolve(process.env.RENDERER_DIST_DIR || 'dist/renderer')
 const panelHtml = readFileSync(resolve(rendererDir, 'index.html'), 'utf8')
 const petHtml = readFileSync(resolve(rendererDir, 'pet-window.html'), 'utf8')
 const assetDir = resolve(rendererDir, 'assets')
@@ -12,9 +12,20 @@ if (!/MocVersion_53/.test(cubismCore) || !/getRenderOrders/.test(cubismCore)) {
   throw new Error('Live2D Cubism Core must be Cubism 5 SDK for Web R5 (MocVersion_53/getRenderOrders)')
 }
 
-const mainEntryBytes = readdirSync(assetDir)
-  .filter((name) => /^main-[^~].*\.js$/i.test(name))
-  .reduce((total, name) => total + statSync(resolve(assetDir, name)).size, 0)
+const mainEntryNames = [...panelHtml.matchAll(/<script[^>]+src=\"\.\/assets\/(main-[^\"]+\.js)\"/gi)]
+  .map((match) => match[1])
+const mainEntryBytes = mainEntryNames.reduce((total, name) => total + statSync(resolve(assetDir, name)).size, 0)
+const entryAssetNames = [...panelHtml.matchAll(/(?:src|href)=\"\.\/assets\/([^\"]+\.(?:js|css))\"/gi)]
+  .map((match) => match[1])
+const entryAssetBytes = entryAssetNames.reduce((total, name) => total + statSync(resolve(assetDir, name)).size, 0)
+const entryAssetBudgetBytes = 1_200 * 1024
+const entryAssetBudgetCount = 46
+if (entryAssetBytes > entryAssetBudgetBytes) {
+  throw new Error(`Initial renderer resources exceed ${entryAssetBudgetBytes} bytes: ${entryAssetBytes}`)
+}
+if (entryAssetNames.length > entryAssetBudgetCount) {
+  throw new Error(`Initial renderer resource count exceeds ${entryAssetBudgetCount}: ${entryAssetNames.length}`)
+}
 // Keep the control-panel entry bounded so it cannot silently absorb a large
 // dependency. The current entry is ~479 KiB; 512 KiB leaves room for small UI
 // changes while still failing on a meaningful dependency regression.
@@ -52,4 +63,4 @@ if (elementPlusCssBytes > 220 * 1024) {
   throw new Error(`Control panel Element Plus CSS exceeds ${220 * 1024} bytes: ${elementPlusCssBytes}`)
 }
 
-console.log(`Renderer bundle audit passed: main ${mainEntryBytes} bytes; icon ${iconChunkBytes} bytes; Element Plus JS ${elementPlusChunkBytes} bytes; CSS ${elementPlusCssBytes} bytes`)
+console.log(`Renderer bundle audit passed: entry ${entryAssetBytes} bytes / ${entryAssetNames.length} resources; main ${mainEntryBytes} bytes; icon ${iconChunkBytes} bytes; Element Plus JS ${elementPlusChunkBytes} bytes; CSS ${elementPlusCssBytes} bytes`)

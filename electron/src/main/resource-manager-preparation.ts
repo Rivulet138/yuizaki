@@ -1,7 +1,6 @@
 import path from "node:path";
 
 import {
-  WRITABLE_RUNTIME,
   RESOURCE_LOCK_PATH,
   lockedSource,
   DEFAULT_SHERPA_ASSET_URL,
@@ -12,7 +11,8 @@ import {
   PYTHON_EXE,
   HF_CACHE_ROOT,
   DEFAULT_EMBEDDING_MODEL,
-  DEFAULT_GENIE_DATA_DIR,
+  genieDataDir,
+  genieWorkspaceRoot,
   SOULX_SERVICE_DIR,
   SOULX_REFERENCE_DIR,
   SOULX_DOWNLOAD_SCRIPT,
@@ -311,6 +311,7 @@ const runPrepareGenieTts = async (
     settings.tts?.genie_model_dir,
   );
   const scriptPath = path.join(PYTHON_DIR, "scripts", "prefetch_genie_tts.py");
+  const cacheDir = genieDataDir();
   const args = [
     scriptPath,
     "--character",
@@ -320,9 +321,9 @@ const runPrepareGenieTts = async (
     "--revision",
     lockedSource("tts").revision ?? "",
     "--genie-data-dir",
-    DEFAULT_GENIE_DATA_DIR,
+    cacheDir,
     "--workspace-root",
-    WRITABLE_RUNTIME?.genieWorkspaceRoot ?? PYTHON_DIR,
+    genieWorkspaceRoot(),
   ];
   if (configuredModelDir) {
     args.push("--model-dir", configuredModelDir);
@@ -332,7 +333,7 @@ const runPrepareGenieTts = async (
     resourceId: "tts",
     env: {
       PYTHONIOENCODING: "utf-8",
-      GENIE_DATA_DIR: DEFAULT_GENIE_DATA_DIR,
+      GENIE_DATA_DIR: cacheDir,
       HF_HOME: HF_CACHE_ROOT,
       HF_HUB_CACHE: path.join(HF_CACHE_ROOT, "hub"),
     },

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { localeTables } from './index'
+import { localeTables } from './fullCatalog'
 
 /**
  * Table-level invariants for the shipped locales.

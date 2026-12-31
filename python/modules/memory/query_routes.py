@@ -4,13 +4,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Response
+from fastapi import APIRouter, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from .backend import MemorySearchIncompleteError
 from .payloads import (
   MemoryRagQueryPayload,
-  _mark_deprecated,
   _normalize_optional_session_id,
   _require_session_id,
 )
@@ -67,10 +66,4 @@ def register_memory_query_routes(
     @router.post("/query")
     async def rag_query(payload: MemoryRagQueryPayload) -> dict[str, Any]:
       """Canonical memory retrieval endpoint."""
-      return await _execute_rag_query(payload)
-
-    @router.post("/rag/query", deprecated=True)
-    async def legacy_rag_query(payload: MemoryRagQueryPayload, response: Response) -> dict[str, Any]:
-      """Compatibility alias for clients migrating to ``/memory/query``."""
-      _mark_deprecated(response)
       return await _execute_rag_query(payload)

@@ -27,8 +27,7 @@ import {
   SHERPA_ONLINE_PARTIAL_ARCHIVE_PATH,
   HF_CACHE_ROOT,
   DEFAULT_EMBEDDING_MODEL,
-  DEFAULT_GENIE_DATA_DIR,
-  DEFAULT_GENIE_ROOT,
+  genieDataDir,
   SOULX_SERVICE_DIR,
   SOULX_LAUNCHER,
   SOULX_PREPROCESS_DIR,
@@ -118,7 +117,7 @@ export const resumableResourceDownloads = (
     !resourceProcesses.has("tts")
   ) {
     const state = readResumableResourceDirectories("tts", [
-      DEFAULT_GENIE_ROOT,
+      path.dirname(genieDataDir()),
       genieCharacterDir(tts.character),
       genieCharacterMetadataDir(tts.character),
       ...huggingFaceRepoCachePaths("High-Logic/Genie"),
@@ -344,31 +343,37 @@ export const buildEmbeddingStatus = (
 };
 
 export const buildTtsStatus = (settings: StoredSettings): TtsResourceStatus => {
+  const cacheDir = genieDataDir();
   const configuredValue = normalizeGenieModelDir(settings.tts?.genie_model_dir);
   const configuredModelDir = configuredValue
     ? resolveBackendRelativePath(configuredValue, configuredValue)
     : null;
   const character = normalizeGenieCharacter(settings.tts?.genie_character);
   const modelDir = configuredModelDir ?? genieCharacterDir(character);
-  const modelFilesReady = (root: string): boolean =>
-    [
-      "t2s_encoder_fp32.onnx",
-      "t2s_first_stage_decoder_fp32.onnx",
-      "t2s_stage_decoder_fp32.onnx",
-      "vits_fp32.onnx",
-      "prompt_encoder_fp32.onnx",
-    ].every((name) => fs.existsSync(path.join(root, name)));
+  const modelFiles = [
+    "t2s_encoder_fp32.bin",
+    "t2s_encoder_fp32.onnx",
+    "t2s_first_stage_decoder_fp32.onnx",
+    "t2s_shared_fp16.bin",
+    "t2s_stage_decoder_fp32.onnx",
+    "vits_fp16.bin",
+    "vits_fp32.onnx",
+  ];
+  const modelFilesReady = [
+    ...modelFiles,
+    ...(configuredModelDir ? [] : ["prompt_encoder_fp32.onnx", "prompt_encoder_fp16.bin"]),
+  ].every((name) => fs.existsSync(path.join(configuredModelDir ?? path.join(modelDir, "tts_models"), name)));
   const checks: Array<[boolean, string]> = [
     [
-      fs.existsSync(path.join(DEFAULT_GENIE_DATA_DIR, "speaker_encoder.onnx")),
+      fs.existsSync(path.join(cacheDir, "speaker_encoder.onnx")),
       "Genie speaker encoder is missing",
     ],
     [
-      fs.existsSync(path.join(DEFAULT_GENIE_DATA_DIR, "chinese-hubert-base")),
+      fs.existsSync(path.join(cacheDir, "chinese-hubert-base")),
       "Genie Hubert assets are missing",
     ],
     [
-      fs.existsSync(path.join(DEFAULT_GENIE_DATA_DIR, "G2P")),
+      fs.existsSync(path.join(cacheDir, "G2P")),
       "Genie G2P assets are missing",
     ],
     [
@@ -380,7 +385,7 @@ export const buildTtsStatus = (settings: StoredSettings): TtsResourceStatus => {
   ];
   if (configuredModelDir) {
     checks.push([
-      modelFilesReady(modelDir),
+      modelFilesReady,
       "Genie character model files are incomplete",
     ]);
     const refAudio = resolveBackendRelativePath(settings.tts?.ref_audio, "");
@@ -395,8 +400,8 @@ export const buildTtsStatus = (settings: StoredSettings): TtsResourceStatus => {
   } else {
     checks.push(
       [
-        fs.existsSync(path.join(modelDir, "tts_models")),
-        "Genie character TTS models are missing",
+        modelFilesReady,
+        "Genie character model files are incomplete",
       ],
       [
         fs.existsSync(path.join(modelDir, "prompt_wav")),
@@ -417,7 +422,7 @@ export const buildTtsStatus = (settings: StoredSettings): TtsResourceStatus => {
       settings.tts?.provider === "genie-tts" ? ["语音合成"] : [],
     ),
     character,
-    cacheDir: DEFAULT_GENIE_DATA_DIR,
+    cacheDir,
     modelDir,
   };
 };

@@ -9,7 +9,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .paths import DEFAULT_AUDIO_CACHE_DIR, audio_cache_dir_from_env, data_dir_from_env
+from .paths import (
+    BACKEND_ROOT,
+    DEFAULT_AUDIO_CACHE_DIR,
+    DEFAULT_GENIE_DATA_DIR,
+    audio_cache_dir_from_env,
+    data_dir_from_env,
+    genie_character_root,
+    genie_data_dir_from_env,
+)
 
 DEFAULT_TTS_LANG = "ja"
 DEFAULT_LLM_CONTEXT_MAX_TOKENS = 500_000
@@ -34,10 +42,24 @@ DEFAULT_QDRANT_DOCKER_VOLUME = "yuizaki-qdrant-storage"
 DEFAULT_MEMORY_SQLITE_PATH = data_dir_from_env() / "memory.db"
 
 
-def normalize_genie_model_dir(value: str | None) -> str:
-    """Treat the old default character path as the built-in Genie mode."""
+def normalize_genie_model_dir(value: str | None, *, character: str = "") -> str:
     normalized = str(value or "").strip().replace("\\", "/")
-    return "" if normalized == LEGACY_BUILTIN_GENIE_MODEL_DIR else normalized
+    if normalized == LEGACY_BUILTIN_GENIE_MODEL_DIR:
+        return ""
+    if not normalized:
+        return ""
+
+    # Older automatic discovery offered the shared cache as a character model.
+    # Recover only that known bad path, without touching valid custom paths.
+    role = character.strip()
+    if role and role not in {".", ".."} and not any(c in role for c in "/\\:\0"):
+        configured = os.path.normcase(os.path.normpath(BACKEND_ROOT / normalized))
+        shared = {os.path.normcase(os.path.normpath(path)) for path in (DEFAULT_GENIE_DATA_DIR, genie_data_dir_from_env())}
+        if configured in shared:
+            model_dir = genie_character_root() / role / "tts_models"
+            if model_dir.is_dir():
+                return model_dir.as_posix()
+    return normalized
 
 
 def normalize_qdrant_docker_image(value: str | None) -> str:

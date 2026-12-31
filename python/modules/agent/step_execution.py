@@ -9,10 +9,7 @@ from .context import AgentRequestContext
 from .models import StepResultRecord
 from .planner import PlanStepUnion, PlanValidationError
 from .step_action_execution import StepActionExecutionMixin
-from .immediate_step_execution import (
-    ImmediateStepExecutionMixin,
-    _project_non_retryable_recovery,
-)
+from .immediate_step_execution import ImmediateStepExecutionMixin
 from .step_recovery import _PlanCapability
 from .tool_result import ToolResultEnvelope, is_known_success
 

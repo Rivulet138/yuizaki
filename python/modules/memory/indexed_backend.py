@@ -10,10 +10,7 @@ from .backend import MemoryBackend
 from .indexed_query import IndexedMemoryQueryMixin
 from .indexed_rebuild import IndexedMemoryRebuildMixin
 from .operations import MemoryOperation
-from .vector_store import (
-    Document,
-    _raise_if_rebuild_cancelled,
-)
+from .vector_store import Document
 from .vector_store import (
     MemoryIndexRebuildCancelled as _MemoryIndexRebuildCancelled,
 )

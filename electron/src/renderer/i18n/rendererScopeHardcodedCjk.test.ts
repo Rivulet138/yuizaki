@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { localeTables } from './index'
+import { localeTables } from './fullCatalog'
 
 const source = (relativePath: string) => readFileSync(resolve(import.meta.dirname, '..', relativePath), 'utf8')
 
@@ -9,7 +9,8 @@ describe('renderer CJK scope localization', () => {
   it('uses existing locale keys for the localized settings labels', () => {
     const settingsPanel = source('domains/settings/views/SettingsPanel.vue')
     expect(settingsPanel).toContain("t('settings.llm.profileTitle')")
-    expect(settingsPanel).toContain("t('workspaceDrawer.capabilities.modelProfile')")
+    expect(settingsPanel).toContain("'settings.llm.addProfile'")
+    expect(settingsPanel).toContain("t('settings.llm.chooseProfilePreset')")
     expect(settingsPanel).toContain("t('workspaceDrawer.capabilities.profileModel')")
     expect(settingsPanel).toContain("t('shell.retry')")
     expect(settingsPanel).not.toContain('模型档案')
@@ -26,7 +27,8 @@ describe('renderer CJK scope localization', () => {
   it('keeps every reused key available in all supported locale tables', () => {
     const keys = [
       'settings.llm.profileTitle',
-      'workspaceDrawer.capabilities.modelProfile',
+      'settings.llm.addProfile',
+      'settings.llm.chooseProfilePreset',
       'workspaceDrawer.capabilities.profileModel',
       'shell.retry',
       'shell.workspaceSave.conflict',

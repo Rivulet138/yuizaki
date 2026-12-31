@@ -41,6 +41,7 @@ export function useChatVoiceInput({ startMic, stopMic }: VoiceInputOptions) {
       await startMic()
     } finally {
       holdStartPending.value = false
+      if (!isHoldActive.value) stopMic()
     }
   }
 
@@ -65,14 +66,7 @@ export function useChatVoiceInput({ startMic, stopMic }: VoiceInputOptions) {
     if (mode === 'tap' && isHoldActive.value) endHoldToTalk()
   })
 
-  const handleBrowserInputAction = (event: Event): void => {
-    const action = (event as CustomEvent<{ action?: string }>).detail?.action
-    if (action === 'startVoice') void startMic()
-    if (action === 'stopVoice') stopMic()
-  }
-
   onMounted(() => {
-    window.addEventListener('yuizaki:input-action', handleBrowserInputAction)
     const warmupTts = () => {
       void settingsClient.warmupTts().catch(() => undefined)
     }
@@ -80,7 +74,7 @@ export function useChatVoiceInput({ startMic, stopMic }: VoiceInputOptions) {
   })
 
   onUnmounted(() => {
-    window.removeEventListener('yuizaki:input-action', handleBrowserInputAction)
+    endHoldToTalk()
     if (warmupTimer !== null) {
       window.clearTimeout(warmupTimer)
       warmupTimer = null

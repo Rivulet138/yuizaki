@@ -6,7 +6,7 @@ from typing import Any, cast
 from .context import AgentRequestContext
 from .failure_recovery import StepFailure
 from .models import StepResultRecord
-from .planner import PlanStepUnion
+from .planner import PlanStepUnion, PlanValidationError
 from .step_recovery import _PlanCapability
 
 

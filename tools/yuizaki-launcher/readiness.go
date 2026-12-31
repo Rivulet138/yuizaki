@@ -297,7 +297,7 @@ func (r *commandRunner) waitHTTP(ctx context.Context, name, url string, headers 
 			return ctx.Err()
 		case err := <-exited:
 			return fmt.Errorf("%s exited before %s became ready: %v", serviceName, name, err)
-		case <-time.After(1 * time.Second):
+		case <-time.After(200 * time.Millisecond):
 		}
 	}
 	return fmt.Errorf("%s did not respond within %s: %s", name, timeout, url)

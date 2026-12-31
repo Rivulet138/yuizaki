@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any, ClassVar, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .plan_json import PlanValidationError, canonical_json_bytes, strict_json_loads
 
@@ -388,7 +386,7 @@ class PlanResult:
 
 
 
-from .plan_validation import _validate_predicate, validate_plan
+from .plan_validation import validate_plan
 
 
 __all__ = [

@@ -215,6 +215,30 @@ func TestBuildRequiredWhenOutputIsMissing(t *testing.T) {
 	}
 }
 
+func TestDependencyStatStampIncludesInstalledPackageMetadata(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	sitePackages := filepath.Join(root, "site-packages")
+	metadata := filepath.Join(sitePackages, "demo-1.0.dist-info", "METADATA")
+	mustWriteFile(t, metadata)
+	first, err := dependencyStatStamp(sitePackages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metadata, []byte("changed"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustChtimes(t, metadata, time.Now().Add(time.Minute))
+	second, err := dependencyStatStamp(sitePackages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first == second {
+		t.Fatal("expected installed package metadata changes to invalidate the dependency stamp")
+	}
+}
+
 func TestBuildFingerprintChangesWithContent(t *testing.T) {
 	t.Parallel()
 

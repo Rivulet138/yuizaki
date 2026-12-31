@@ -8,14 +8,16 @@ SoulX SVC is an optional local HTTP voice-conversion service. Text chat, ASR, an
 
 使用 Docker： / With Docker:
 
-```bash
-cd services/soulx-svc
-docker compose up --build
+先在“系统设置 → 资源”下载 SoulX 模型并导入参考音频。首次启动前，将同一个 `SOULX_AUTH_TOKEN` 设置给应用和 Docker Compose。在 Windows PowerShell 中，可在仓库根目录使用以下命令，再从同一终端启动应用：
+
+```powershell
+$env:SOULX_AUTH_TOKEN = '替换为自己的随机令牌'
+docker compose -f services/soulx-svc/docker-compose.yml up --build -d
 ```
 
-在 `python/.env` 中设置 `SVC_BASE_URL`，默认值为 `http://127.0.0.1:7861`。
+然后在 SVC 设置中启用服务，填写 `http://127.0.0.1:7861` 并检测。也可在 `python/.env` 中为应用配置相同的 `SOULX_AUTH_TOKEN`，Docker Compose 仍需从启动终端环境获取该变量。打包版的模型和参考音频目录以资源面板展示的路径为准，启动 Compose 时需使用这些目录对应的服务文件。
 
-Set `SVC_BASE_URL` in `python/.env`; the default is `http://127.0.0.1:7861`.
+Prepare the models and a reference recording in Settings → Resources. Set the same `SOULX_AUTH_TOKEN` for the app and Docker Compose before starting them, then enable SVC and configure `http://127.0.0.1:7861`. The application also accepts the token in `python/.env`. Compose reads it from the launching environment. For packaged installations, use the service directory shown in Resources.
 
 ## 模型与硬件 / Models and hardware
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import math
 import sqlite3
 import threading
 import time
@@ -15,9 +14,7 @@ from typing import Any
 
 from .activity_frame_models import (
     _FEEDBACK_SCORE_WEIGHTS,
-    BEHAVIOR_FEEDBACK_KINDS,
     FEEDBACK_HALF_LIFE_SECONDS,
-    FEEDBACK_KINDS,
     FEEDBACK_LEARNING_WINDOW_SECONDS,
     FEEDBACK_RETENTION_SECONDS,
     SOURCE_KIND,

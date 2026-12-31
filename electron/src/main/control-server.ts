@@ -131,6 +131,10 @@ export class ControlServer {
     private readonly mcpVaultToken: string = '',
   ) {}
 
+  private readonly rendererRoot = path.resolve(this.rendererDistDir)
+  private realRendererRoot: string | null = null
+  private indexHtmlTemplate: string | null = null
+
   private resolveAllowedOrigin(originHeader: string | undefined): string | null {
     const origin = String(originHeader || '').trim()
     if (!origin) {
@@ -394,11 +398,17 @@ export class ControlServer {
       return
     }
 
-    const rendererRoot = path.resolve(this.rendererDistDir)
-    let realRendererRoot: string
-    try {
-      realRendererRoot = fs.realpathSync.native(rendererRoot)
-    } catch {
+    const rendererRoot = this.rendererRoot
+    const realRendererRoot = this.realRendererRoot ?? (() => {
+      try {
+        const resolved = fs.realpathSync.native(rendererRoot)
+        this.realRendererRoot = resolved
+        return resolved
+      } catch {
+        return null
+      }
+    })()
+    if (!realRendererRoot) {
       sendJson(res, 404, { error: 'File not found' })
       return
     }
@@ -411,11 +421,22 @@ export class ControlServer {
     }
 
     let filePath = absolutePath
-    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-      filePath = path.join(this.rendererDistDir, 'index.html')
+    let fileStat: fs.Stats | null = null
+    try {
+      fileStat = fs.statSync(filePath)
+    } catch {
+      // SPA routes fall back to the entry document.
+    }
+    if (!fileStat?.isFile()) {
+      filePath = path.join(rendererRoot, 'index.html')
+      try {
+        fileStat = fs.statSync(filePath)
+      } catch {
+        fileStat = null
+      }
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!fileStat?.isFile()) {
       sendJson(res, 404, { error: 'File not found' })
       return
     }
@@ -433,7 +454,7 @@ export class ControlServer {
       return
     }
 
-    if (!fs.statSync(realFilePath).isFile()) {
+    if (fileStat.isDirectory()) {
       sendJson(res, 404, { error: 'File not found' })
       return
     }
@@ -442,12 +463,12 @@ export class ControlServer {
     const mimeType = MIME_TYPES[extension] ?? 'application/octet-stream'
 
     if (extension === '.html' && path.basename(realFilePath).toLowerCase() === 'index.html') {
-      const html = fs.readFileSync(realFilePath, 'utf8')
+      this.indexHtmlTemplate ??= fs.readFileSync(realFilePath, 'utf8')
       res.writeHead(200, {
         'Content-Type': mimeType,
         'Cache-Control': 'no-store',
       })
-      res.end(injectRuntimeMetadata(html, {
+      res.end(injectRuntimeMetadata(this.indexHtmlTemplate, {
         controlToken: this.getControlToken(),
         controlOrigin: this.panelUrl.replace(/\/$/, ''),
         apiOrigin: resolvePythonApiOrigin(),
@@ -455,7 +476,14 @@ export class ControlServer {
       return
     }
 
-    res.writeHead(200, { 'Content-Type': mimeType })
+    // Vite's content-hashed assets can be reused across page loads. Mutable
+    // public files and the HTML bootstrap keep their existing cache behavior.
+    const immutableAsset = filePath === absolutePath
+      && /^\/assets\/[^/]+-[\w-]{8}\.(?:js|css|png|jpe?g|webp|svg|woff2?)$/i.test(decodedPath)
+    res.writeHead(200, {
+      'Content-Type': mimeType,
+      ...(immutableAsset ? { 'Cache-Control': 'public, max-age=31536000, immutable' } : {}),
+    })
     createReadStream(realFilePath).pipe(res)
   }
 }

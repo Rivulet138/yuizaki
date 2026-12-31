@@ -15,6 +15,31 @@ from sqlalchemy import Column, Integer, MetaData, Table, UniqueConstraint, event
 from sqlalchemy.exc import IntegrityError
 
 
+def test_plan_validation_accepts_finite_float_timeout() -> None:
+    from modules.agent.planner import PlanStep, validate_plan
+
+    validate_plan([PlanStep(id='tool', title='Tool', kind='tool', timeout_seconds=1.5)])
+
+
+@pytest.mark.asyncio
+async def test_invalid_immediate_execution_returns_validation_error() -> None:
+    from modules.agent.context import AgentRequestContext
+    from modules.agent.immediate_step_execution import ImmediateStepExecutionMixin
+    from modules.agent.planner import PlanStep, PlanValidationError
+
+    class Executor(ImmediateStepExecutionMixin):
+        def _validate_execution_slice(self, *args, **kwargs):
+            raise PlanValidationError('changed step')
+
+        def _execution_summary(self, steps, results, *, stopped_reason):
+            return {'stopped_reason': stopped_reason}
+
+    ctx = AgentRequestContext(sid='socket', session_id='session', messages=[])
+    step = PlanStep(id='tool', title='Tool', kind='tool')
+    result = await Executor().execute_immediate_steps(ctx, [step], validation_capability=object())
+    assert result['error'] == 'invalid_plan:changed step'
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Iterator[DatabaseRepository]:
     repository = DatabaseRepository(tmp_path / "review.db")

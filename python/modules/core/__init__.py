@@ -11,8 +11,8 @@ from .config import (
     config,
     public_config_snapshot,
 )
+from .asr_pipeline_state import ASRPipeline
 from .state import (
-    ASRPipeline,
     Generation,
     GenerationManager,
 )

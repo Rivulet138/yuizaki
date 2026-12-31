@@ -151,6 +151,7 @@ describe('browser model replacement lifecycle', () => {
     await setDocumentHidden(false)
     await setDocumentHidden(false)
     expect(mocks.catalog).toHaveBeenCalledTimes(1)
+    expect(mocks.core).toHaveBeenCalledTimes(1)
     expect(mocks.init).toHaveBeenCalledTimes(1)
     expect(mocks.instances[0]!.path).toBe(type === 'vrm' ? '/a.vrm' : '/a.json')
   })

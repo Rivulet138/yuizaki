@@ -110,6 +110,8 @@ onUnmounted(() => {
   gap: 12px;
 }
 
+.execution-area > :deep(.el-button) { align-self: flex-start; }
+
 .conversion-context { overflow-wrap: anywhere; color: var(--yui-text-muted); }
 
 .audio-player {

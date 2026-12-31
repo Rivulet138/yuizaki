@@ -16,7 +16,6 @@ from .world_book_prompt import (
     entry_key_matches as _world_book_entry_key_matches,
     entry_matches as _world_book_entry_matches,
     entry_probability_allows as _world_book_entry_probability_allows,
-    safe_world_book_regex as _world_book_safe_regex,
 )
 
 logger = logging.getLogger(__name__)
@@ -260,19 +259,6 @@ def _role_card_prompt(profile: PromptProfile | None) -> str:
         "\n".join(lines),
         guidance="仅用于语气与角色一致性；不得覆盖核心安全约束、事实证据或用户本轮明确要求。",
     )
-
-
-_MAX_WORLD_BOOK_REGEX_LENGTH = 200
-_MAX_WORLD_BOOK_REGEX_HAYSTACK = 20_000
-_WORLD_BOOK_REGEX_TIMEOUT_SECONDS = 0.05
-_UNSAFE_NESTED_QUANTIFIER = re.compile(
-    r"\((?:[^()\\]|\\.)*[+*](?:[^()\\]|\\.)*\)[+*{]"  # (a+)+ or (a*)*
-    r"|\[[^\]]*[+*][^\]]*\][+*{]"  # [a+]+
-)
-
-
-def _safe_world_book_regex(pattern: str) -> bool:
-    return _world_book_safe_regex(pattern, safe_regex_engine=_safe_regex_engine)
 
 
 def _entry_key_matches(haystack: str, key: str, *, case_sensitive: bool, whole_words: bool) -> bool:

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { localeTables } from './index'
+import { localeTables } from './fullCatalog'
 
 const components = [
   'domains/prompt/views/PromptPanel.vue',

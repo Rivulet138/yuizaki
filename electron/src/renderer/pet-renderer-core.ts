@@ -122,7 +122,10 @@ const loadCubismCoreScript = (src: string): Promise<void> =>
     script.async = true
     script.dataset.live2dCore = 'true'
     script.onload = () => resolve()
-    script.onerror = () => reject(new Error(`Failed to load Cubism Core: ${src}`))
+    script.onerror = () => {
+      script.remove()
+      reject(new Error(`Failed to load Cubism Core: ${src}`))
+    }
     document.head.appendChild(script)
   })
 

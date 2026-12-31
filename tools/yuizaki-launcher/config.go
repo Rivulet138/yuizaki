@@ -408,14 +408,6 @@ func envMap() map[string]string {
 	return result
 }
 
-func envOr(key, fallback string) string {
-	value := strings.TrimSpace(os.Getenv(key))
-	if value == "" {
-		return fallback
-	}
-	return value
-}
-
 func envOrMap(values map[string]string, key, fallback string) string {
 	value := strings.TrimSpace(values[key])
 	if value == "" {

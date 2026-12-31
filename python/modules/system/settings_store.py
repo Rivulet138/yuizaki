@@ -174,6 +174,11 @@ class SettingsStore:
                 settings = {}
         for field_path, secret in _credential_environment().items():
             _set_path(settings, field_path, secret)
+        llm = settings.get("llm")
+        if isinstance(llm, dict) and isinstance(profile_id := llm.get("profile_id"), str) and profile_id:
+            profiles = llm.get("profiles")
+            active = profiles.get(profile_id) if isinstance(profiles, dict) else None
+            llm["api_key"] = active.get("api_key", "") if isinstance(active, dict) else ""
         return settings
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -216,11 +221,18 @@ class SettingsStore:
             if clean:
                 normalized[field_path] = clean
         changed = 0
+        active_profile_id = self.get("llm.profile_id")
         for section in _PROVIDER_CREDENTIAL_SECTIONS:
             for field in _SECRET_FIELD_NAMES:
                 field_path = f"{section}.{field}"
                 current = self.get(field_path)
-                next_value = normalized.get(field_path)
+                # The top-level key is a mirror, not a fallback for a different profile.
+                vault_path = (
+                    f"llm.profiles.{active_profile_id}.api_key"
+                    if field_path == "llm.api_key" and active_profile_id
+                    else field_path
+                )
+                next_value = normalized.get(vault_path)
                 if current != next_value:
                     self.set(field_path, next_value or "")
                     changed += 1

@@ -20,6 +20,11 @@ import { logger } from '../logger';
 
 const DEFAULT_EMBEDDING_MODEL = 'Qwen/Qwen3-Embedding-0.6B'
 
+// Keep concurrent shell and panel requests on one network flight. Settings are
+// still fetched again after the flight completes when a caller explicitly asks
+// for a refresh, so this only removes duplicate startup work.
+let settingsFetchInFlight: Promise<void> | null = null
+
 export interface SettingsState extends SettingsResponse {
   loading: boolean;
   error: string | null;
@@ -148,29 +153,39 @@ function assignSection<K extends keyof SettingsState>(key: K, value: SettingsSta
   }
 }
 
-export async function fetchSettings() {
-  state.loading = true;
-  state.error = null;
-  try {
-    const data = await settingsClient.load();
-    if (data && typeof data === 'object') {
-      const updates = data as Partial<SettingsState>
-      for (const key of Object.keys(updates) as Array<keyof SettingsState>) {
-        if (key in state) {
-          assignSection(key, updates[key] as SettingsState[typeof key])
+export function fetchSettings(options: { force?: boolean } = {}): Promise<void> {
+  if (settingsFetchInFlight && !options.force) return settingsFetchInFlight
+
+  const request = (async () => {
+    state.loading = true;
+    state.error = null;
+    try {
+      const data = await settingsClient.load();
+      if (data && typeof data === 'object') {
+        const updates = data as Partial<SettingsState>
+        for (const key of Object.keys(updates) as Array<keyof SettingsState>) {
+          if (key in state) {
+            assignSection(key, updates[key] as SettingsState[typeof key])
+          }
         }
       }
+    } catch (err: unknown) {
+      state.error = errorMessage(err, 'Failed to fetch settings');
+      if (isAuthMissingError(err)) {
+        logger.warn('Fetch settings skipped until control authorization is available:', err);
+      } else {
+        logger.error('Fetch settings error:', err);
+      }
+    } finally {
+      state.loading = false;
     }
-  } catch (err: unknown) {
-    state.error = errorMessage(err, 'Failed to fetch settings');
-    if (isAuthMissingError(err)) {
-      logger.warn('Fetch settings skipped until control authorization is available:', err);
-    } else {
-      logger.error('Fetch settings error:', err);
-    }
-  } finally {
-    state.loading = false;
-  }
+  })()
+
+  settingsFetchInFlight = request
+  void request.finally(() => {
+    if (settingsFetchInFlight === request) settingsFetchInFlight = null
+  })
+  return request
 }
 
 export async function saveSettings(updates: Partial<SettingsState>) {

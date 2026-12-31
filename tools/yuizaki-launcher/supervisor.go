@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -77,30 +76,64 @@ func (r *commandRunner) Run(ctx context.Context) error {
 			return fmt.Errorf("Vite 渲染器: %w", err)
 		}
 	}
+	// Database migration and Electron's control server are independent startup
+	// paths. Run the migration in parallel with Electron boot so a slow SQLite
+	// migration cannot extend the browser-facing startup critical path.
+	backendStart := make(chan error, 1)
+	if !backendAlreadyRunning {
+		go func() { backendStart <- r.startBackend(ctx) }()
+	}
 	if err := r.startElectron(ctx); err != nil {
+		if !backendAlreadyRunning {
+			<-backendStart
+		}
 		return fmt.Errorf("Electron 进程启动: %w", err)
 	}
 	if err := r.waitHTTP(ctx, "control", cfg.controlURL+"/api/health", nil, 240*time.Second); err != nil {
+		if !backendAlreadyRunning {
+			<-backendStart
+		}
 		return fmt.Errorf("Electron 控制服务未就绪: %w", err)
 	}
 	cfg.logger.Log("launcher", "[3/4] 启动对话服务并检查连接")
+	mcpStarted := false
 	if cfg.withMCP {
-		if err := r.ensureMCP(ctx); err != nil {
+		var err error
+		mcpStarted, err = r.startMCP(ctx)
+		if err != nil {
 			cfg.logger.Detail("mcp", err.Error())
 			cfg.logger.Log("mcp", "可选的浏览器工具未启动，其余功能继续启动。")
 			cfg.withMCP = false
 		}
 	}
 	if !backendAlreadyRunning {
-		if err := r.startBackend(ctx); err != nil {
+		if err := <-backendStart; err != nil {
 			return fmt.Errorf("数据库初始化或 Python 后端启动: %w", err)
 		}
-		if err := r.waitHTTP(ctx, "backend", cfg.backendURL+"/api/ping", nil, 120*time.Second); err != nil {
-			return fmt.Errorf("Python 后端未就绪: %w", err)
-		}
+	}
+	checks := make([]readinessCheck, 0, 2)
+	if !backendAlreadyRunning {
+		checks = append(checks, readinessCheck{name: "backend", wait: func(waitCtx context.Context) error {
+			return r.waitHTTP(waitCtx, "backend", cfg.backendURL+"/api/ping", nil, 120*time.Second)
+		}})
 	} else {
 		cfg.logger.Detail("launcher", "已连接现有后端 "+cfg.backendURL)
 	}
+	if mcpStarted {
+		checks = append(checks, readinessCheck{name: "mcp", wait: func(waitCtx context.Context) error {
+			return r.waitHTTP(waitCtx, "mcp", cfg.mcpURL+"/health", nil, 120*time.Second)
+		}})
+	}
+	results := runReadinessChecks(ctx, checks...)
+	if err := results["backend"]; err != nil {
+		return fmt.Errorf("Python 后端未就绪: %w", err)
+	}
+	if err := results["mcp"]; mcpStarted && err != nil {
+		cfg.logger.Detail("mcp", err.Error())
+		cfg.logger.Log("mcp", "可选的浏览器工具未启动，其余功能继续启动。")
+		cfg.withMCP = false
+	}
+
 	if err := r.verifyControlBackend(ctx); err != nil {
 		return fmt.Errorf("控制服务到后端的连接: %w", err)
 	}
@@ -160,15 +193,15 @@ func (r *commandRunner) startBackend(ctx context.Context) error {
 	return r.startService(ctx, "backend", r.cfg.pythonDir, pythonExecutable(r.cfg.pythonDir), "-m", "uvicorn", "app:app", "--host", r.cfg.serverHost, "--port", r.cfg.serverPort, "--env-file", filepath.Join(r.cfg.pythonDir, ".env"), "--log-level", "info")
 }
 
-func (r *commandRunner) ensureMCP(ctx context.Context) error {
+func (r *commandRunner) startMCP(ctx context.Context) (bool, error) {
 	if r.httpOK(ctx, r.cfg.mcpURL+"/health", nil, 3*time.Second) {
 		r.cfg.logger.Log("mcp", "已连接现有 MCP 服务 "+r.cfg.mcpURL)
-		return nil
+		return false, nil
 	}
 	if err := r.startService(ctx, "mcp", r.cfg.nodeMCPDir, nodeExecutable(), "server.mjs"); err != nil {
-		return err
+		return false, err
 	}
-	return r.waitHTTP(ctx, "mcp", r.cfg.mcpURL+"/health", nil, 120*time.Second)
+	return true, nil
 }
 
 func (r *commandRunner) ensureRenderer(ctx context.Context) error {
@@ -280,20 +313,6 @@ func (r *commandRunner) runNpm(ctx context.Context, name, script string) error {
 	return r.runLogged(ctx, name, r.cfg.electronDir, executable, "run", script)
 }
 
-func (r *commandRunner) runCapture(ctx context.Context, name, workdir, exe string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, exe, args...)
-	cmd.Dir = workdir
-	cmd.Env = r.cfg.envList()
-	var output bytes.Buffer
-	cmd.Stdout = &output
-	cmd.Stderr = &output
-	if err := cmd.Run(); err != nil {
-		r.cfg.logger.Detail(name, strings.TrimSpace(output.String()))
-		return output.String(), fmt.Errorf("%s failed: %w", name, err)
-	}
-	return output.String(), nil
-}
-
 func (r *commandRunner) StopAll() {
 	r.mu.Lock()
 	services := append([]*serviceProcess(nil), r.services...)
@@ -356,4 +375,33 @@ func readSupervisorState(path string) (supervisorState, error) {
 		return supervisorState{}, err
 	}
 	return state, nil
+}
+
+type readinessCheck struct {
+	name string
+	wait func(context.Context) error
+}
+
+type readinessResult struct {
+	name string
+	err  error
+}
+
+func runReadinessChecks(ctx context.Context, checks ...readinessCheck) map[string]error {
+	results := make(map[string]error, len(checks))
+	if len(checks) == 0 {
+		return results
+	}
+	resultCh := make(chan readinessResult, len(checks))
+	for _, check := range checks {
+		check := check
+		go func() {
+			resultCh <- readinessResult{name: check.name, err: check.wait(ctx)}
+		}()
+	}
+	for range checks {
+		result := <-resultCh
+		results[result.name] = result.err
+	}
+	return results
 }

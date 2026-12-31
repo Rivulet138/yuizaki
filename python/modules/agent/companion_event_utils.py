@@ -24,22 +24,6 @@ _JOB_DATA_SECRET_TEXT_PATTERNS = (
 )
 
 
-class CompanionJobCapacityError(RuntimeError):
-    """Raised when a bounded event log cannot admit a job without losing active state."""
-
-
-class CompanionPresentationCapacityError(RuntimeError):
-    """Raised when a presentation stream cannot be admitted safely."""
-
-
-class CompanionPresentationStaleEventError(ValueError):
-    """Raised for an out-of-order or stale presentation event."""
-
-
-class CompanionPresentationTerminalError(ValueError):
-    """Raised when a terminal presentation stream receives another event."""
-
-
 def _sanitize_job_data(value: Any, *, depth: int = 0) -> Any:
     """Return a bounded, redacted projection suitable for durable job events."""
     if depth >= _JOB_DATA_MAX_DEPTH:

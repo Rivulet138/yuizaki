@@ -56,6 +56,22 @@ def test_save_scrubs_secrets_before_persisting(tmp_path) -> None:
     assert json.loads(raw)["llm"] == {"api_key": "", "model": "deepseek-flash"}
 
 
+def test_active_profile_key_is_independent_during_startup_and_vault_sync(tmp_path, monkeypatch) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"llm": {"profile_id": "custom", "profiles": {"custom": {}, "chatgpt": {}}}}), encoding="utf-8")
+    credentials = {"llm.api_key": "legacy-chatgpt-key", "llm.profiles.chatgpt.api_key": "chatgpt-key"}
+    monkeypatch.setenv("YUIZAKI_PROVIDER_CREDENTIALS_JSON", json.dumps(credentials))
+
+    store = SettingsStore(path)
+    assert store.get("llm.api_key") == ""
+    assert store.get("llm.profiles.chatgpt.api_key") == "chatgpt-key"
+    store.reload_provider_credentials(credentials)
+    assert store.get("llm.api_key") == ""
+    store.set("llm.profile_id", "chatgpt")
+    store.reload_provider_credentials(credentials)
+    assert store.get("llm.api_key") == "chatgpt-key"
+
+
 def test_load_quarantines_unparsable_settings(tmp_path) -> None:
     path = tmp_path / "settings.json"
     path.write_text('{"theme": "dark"', encoding="utf-8")

@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from fastapi import Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 VALID_MEMORY_LAYERS = {'profile', 'working', 'episodic', 'relationship', 'reflective', 'semantic', 'session'}
@@ -14,11 +13,6 @@ VALID_MEMORY_ROLES = {
   'user_fact', 'relationship_event', 'task_experience',
   'failure_reflection', 'reusable_skill', 'tool_permission',
 }
-
-
-def _mark_deprecated(response: Response) -> None:
-  response.headers["Deprecation"] = "true"
-  response.headers["Link"] = '</memory/query>; rel="successor-version"'
 
 
 SERVER_OWNED_METADATA_FIELDS = frozenset({

@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from .plan_json import PlanValidationError, canonical_json_bytes
+
+if TYPE_CHECKING:
+    from .plan_schema import AnyPlanStep
 
 
 def _validate_predicate(

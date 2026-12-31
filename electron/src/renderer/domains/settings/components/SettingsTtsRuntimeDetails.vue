@@ -1,129 +1,93 @@
 <template>
-  <details v-if="showDetails" class="tts-runtime-details">
-    <summary>{{ t('settingsPanel.ttsRuntimeDetails') }}</summary>
-    <div class="tts-runtime-panel">
-      <div
-        v-for="item in metricItems"
-        :key="item.label"
-        class="tts-runtime-item"
-      >
-        <span>{{ item.label }}</span>
-        <strong>{{ item.value }}</strong>
-        <small v-if="item.detail">{{ item.detail }}</small>
+  <div class="tts-feedback">
+    <details v-if="diagnostic || metrics.length">
+      <summary>{{ t('settingsPanel.ttsRuntimeDetails') }}</summary>
+      <div class="tts-runtime-panel">
+        <dl v-if="metrics.length" class="tts-metrics">
+          <div v-for="metric in metrics" :key="metric.label">
+            <dt>{{ metric.label }}</dt>
+            <dd>{{ metric.value }}</dd>
+            <dd v-if="metric.detail" class="tts-metric-detail">{{ metric.detail }}</dd>
+          </div>
+        </dl>
+        <div v-if="diagnostic" class="tts-diagnostic">
+          <span>{{ t('settings.tts.diagnosticTitle') }}</span>
+          <pre>{{ diagnostic }}</pre>
+        </div>
       </div>
-      <div v-if="runtimeError" class="tts-runtime-error">
-        <span>{{ t('settingsPanel.ttsRuntimeError') }}</span>
-        <pre>{{ runtimeError }}</pre>
-      </div>
-    </div>
-  </details>
-  <el-alert
-    v-if="runtimeError"
-    class="tts-runtime-alert"
-    :title="t('settings.tts.status.error')"
-    type="error"
-    show-icon
-    :closable="false"
-  />
+    </details>
+    <el-alert
+      v-if="label !== t('settings.tts.status.ready')"
+      :title="label"
+      :type="tone === 'danger' ? 'error' : tone === 'success' || tone === 'warning' ? tone : 'info'"
+      show-icon
+      :closable="false"
+    />
+  </div>
 </template>
 
 <script setup lang="ts">
 import { ElAlert } from 'element-plus'
+import 'element-plus/es/components/alert/style/css'
 import { t } from '@/i18n'
-import type { TtsRuntimeMetricItem } from '../ttsRuntimePresentation'
+import type { TtsRuntimeMetric } from '../ttsRuntimePresentation'
 
 defineProps<{
-  metricItems: TtsRuntimeMetricItem[]
-  showDetails: boolean
-  runtimeError: string | null
+  label: string
+  tone: string
+  diagnostic: string
+  metrics: TtsRuntimeMetric[]
 }>()
 </script>
 
 <style scoped>
-.tts-runtime-details {
-  margin-bottom: 12px;
+.tts-feedback {
+  margin-top: 12px;
+  color: var(--yui-muted);
+  font-size: 13px;
 }
 
-.tts-runtime-details summary {
+.tts-feedback details { margin-block-end: 12px; }
+
+.tts-feedback summary {
   width: fit-content;
+  padding-block: 5px;
   cursor: pointer;
-  color: var(--yui-muted);
-  font-size: 12px;
 }
 
 .tts-runtime-panel {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(156px, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-  padding: 10px;
+  margin-block-start: 4px;
+  padding: 12px;
   border: 1px solid var(--yui-border);
   border-radius: 8px;
   background: var(--yui-surface-muted);
 }
 
-.tts-runtime-item {
-  display: grid;
-  min-width: 0;
-  gap: 3px;
-}
-
-.tts-runtime-item span {
-  color: var(--yui-muted);
-  font-size: 11px;
-  line-height: 1.3;
-}
-
-.tts-runtime-item small {
-  color: var(--yui-muted);
-  font-size: 10px;
-  line-height: 1.3;
-  overflow-wrap: anywhere;
-}
-
-.tts-runtime-item strong {
-  overflow: hidden;
-  color: var(--yui-text);
-  font-size: 13px;
-  font-weight: 760;
-  line-height: 1.3;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tts-runtime-error {
-  display: grid;
-  grid-column: 1 / -1;
-  gap: 4px;
-  min-width: 0;
-  color: var(--yui-muted);
-  font-size: 11px;
-}
-
-.tts-runtime-error pre {
-  max-height: 180px;
+.tts-diagnostic pre {
+  max-height: 240px;
   margin: 0;
+  padding-block-start: 6px;
   overflow: auto;
   color: var(--yui-text);
-  font: inherit;
+  font-size: 12px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
-.tts-runtime-alert {
-  margin-bottom: 12px;
+.tts-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
+  gap: 10px 16px;
+  margin: 0;
 }
 
-@media (max-width: 520px) {
-  .tts-runtime-panel {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 9px 12px;
-    padding: 8px;
-  }
-
-  .tts-runtime-item strong {
-    overflow: visible;
-    text-overflow: clip;
-  }
+.tts-metrics dt { font-size: 12px; }
+.tts-metrics dd {
+  margin: 2px 0 0;
+  color: var(--yui-text);
+  font-weight: 600;
 }
+
+.tts-metrics .tts-metric-detail { color: var(--yui-muted); font-size: 12px; font-weight: 400; }
+.tts-metrics + .tts-diagnostic { margin-block-start: 12px; }
 </style>

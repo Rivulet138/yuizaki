@@ -21,7 +21,11 @@ export function useSettingsInputBindings() {
   }
 
   const setBrowserShortcutsEnabled = (value: string | number | boolean) => {
-    inputBindingsStore.setBrowserShortcutsEnabled(Boolean(value))
+    try {
+      inputBindingsStore.setBrowserShortcutsEnabled(Boolean(value))
+    } catch (error) {
+      ElMessage.error(describeFailure(error, t('settingsPanel.message.desktopShortcutSaveFailed')))
+    }
   }
 
   const setPushToTalkMouseButton = (value: unknown) => {

@@ -38,10 +38,6 @@ from .runtime_extension_endpoints import (
     build_toggle_mcp_endpoint,
     build_update_agent_plugin_config_endpoint,
 )
-from .runtime_memory_endpoints import (
-    build_memory_pipeline_query_endpoint,
-    build_memory_query_request_payload,
-)
 from .runtime_schedule_endpoints import (
     build_cancel_schedule_endpoint,
     build_create_interval_schedule_endpoint,
@@ -86,8 +82,6 @@ __all__ = [
     "build_imported_skills_state_endpoint",
     "build_install_mcp_preset_endpoint",
     "build_mcp_state_endpoint",
-    "build_memory_pipeline_query_endpoint",
-    "build_memory_query_request_payload",
     "build_orchestration_snapshot",
     "build_orchestration_state_endpoint",
     "build_permissions_state_endpoint",

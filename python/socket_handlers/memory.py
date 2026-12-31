@@ -6,7 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
-from modules.memory.routes import MemoryRagQueryPayload
+from modules.memory.payloads import MemoryRagQueryPayload
 from modules.memory.schema import RetrievalRequest
 from pydantic import ValidationError
 from socket_events import MemoryEvents

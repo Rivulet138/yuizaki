@@ -315,6 +315,7 @@ const handleBrowserShortcut = (event: KeyboardEvent): boolean => {
   if (!action) return false
   event.preventDefault()
   event.stopPropagation()
+  if (event.repeat) return true
   if (action === 'toggleVision') {
     handleToggleVisionShortcut()
   } else if (action === 'emergencyStop') {
@@ -330,19 +331,27 @@ const handleBrowserShortcut = (event: KeyboardEvent): boolean => {
 }
 
 const browserMouseButton = computed(() => inputBindingsStore.state.settings.pushToTalk.mouseButton - 1)
+let heldBrowserMouseButton: number | null = null
 const handleBrowserMouseDown = (event: MouseEvent) => {
   if (!inputBindingsStore.state.browserFallback || !inputBindingsStore.state.browserShortcutsEnabled || !inputBindingsStore.state.settings.pushToTalk.enabled) return
-  if (event.button !== browserMouseButton.value) return
+  if (event.button !== browserMouseButton.value || heldBrowserMouseButton !== null) return
   event.preventDefault()
+  heldBrowserMouseButton = event.button
   dispatchBrowserInputAction('startVoice')
 }
 const handleBrowserMouseUp = (event: MouseEvent) => {
-  if (!inputBindingsStore.state.browserFallback || !inputBindingsStore.state.browserShortcutsEnabled) return
-  if (event.button === browserMouseButton.value) dispatchBrowserInputAction('stopVoice')
+  if (event.button === heldBrowserMouseButton) releaseBrowserMouseVoice()
 }
-const releaseBrowserMouseVoice = () => dispatchBrowserInputAction('stopVoice', true)
+const releaseBrowserMouseVoice = () => {
+  if (heldBrowserMouseButton === null) return
+  heldBrowserMouseButton = null
+  dispatchBrowserInputAction('stopVoice', true)
+}
 
 watch(() => inputBindingsStore.state.browserShortcutsEnabled, (enabled) => {
+  if (!enabled) releaseBrowserMouseVoice()
+})
+watch(() => inputBindingsStore.state.settings.pushToTalk.enabled, (enabled) => {
   if (!enabled) releaseBrowserMouseVoice()
 })
 
@@ -389,6 +398,7 @@ const minimize = () => {
 const maximize = () => callWindowAction('maximize')
 const close = () => callWindowAction('close')
 const handleDocumentVisibilityChange = (): void => {
+  if (document.hidden) releaseBrowserMouseVoice()
   syncBrowserPetLayer(activeTab.value)
 }
 const handlePermissionRequest = (data: unknown) => {
@@ -408,6 +418,7 @@ const handleSocketDisconnect = () => {
 }
 
 const stopAppRuntime = () => {
+  releaseBrowserMouseVoice()
   visualCaptureRuntime.stop()
   window.removeEventListener('keydown', handleGlobalKeydown)
   window.removeEventListener('mousedown', handleBrowserMouseDown, true)

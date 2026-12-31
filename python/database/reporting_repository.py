@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from io import StringIO
 from typing import Any
 
@@ -94,10 +94,11 @@ class ReportingRepositoryMixin:
         """
         session = self.SessionLocal()
         try:
-            today = datetime.now().strftime("%Y-%m-%d")
+            now = datetime.now(UTC)
+            today = now.strftime("%Y-%m-%d")
 
-            # 统计今日数据
-            today_start = datetime.strptime(today, "%Y-%m-%d")
+            # 统计今日数据，消息时间戳统一按 UTC 计算。
+            today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
             today_end = today_start + timedelta(days=1)
 
             total_msgs = session.query(func.count(ChatMessage.id))\
@@ -233,9 +234,13 @@ class ReportingRepositoryMixin:
         """
         session = self.SessionLocal()
         try:
-            total_messages = session.query(func.count(ChatMessage.id)).scalar() or 0
+            total_messages, total_tokens = session.query(
+                func.count(ChatMessage.id),
+                func.sum(ChatMessage.tokens_used),
+            ).one()
+            total_messages = total_messages or 0
+            total_tokens = total_tokens or 0
             total_sessions = session.query(func.count(ChatSession.id)).scalar() or 0
-            total_tokens = session.query(func.sum(ChatMessage.tokens_used)).scalar() or 0
 
             return {
                 "total_messages": total_messages,

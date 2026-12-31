@@ -1,9 +1,8 @@
 import { computed, type Ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { t } from '@/i18n'
 import type { GenieCharacterResource } from '@/api/clients/settings-client'
 import { settingsPanelTtsTokens as TTS_CONTRACT_VALUES } from '@/i18n/settingsPanelMessages'
-import { createDefaultTtsProfile, sanitizeTtsProfile, ttsRuntimePatchFromProfile, type TtsProfile } from '../ttsProfile'
+import { sanitizeTtsProfile, ttsRuntimePatchFromProfile, type TtsProfile } from '../ttsProfile'
 
 type SettingsPatch = Record<string, unknown>
 type TtsProfileField = keyof TtsProfile
@@ -17,11 +16,6 @@ type SettingsTtsConfigurationDependencies = {
 
 export const useSettingsTtsConfiguration = (deps: SettingsTtsConfigurationDependencies) => {
   const { form, genieCharacters, debouncedSave, flushPendingSave } = deps
-  const activeTtsProviderLabel = computed(() => form.tts.provider === 'openai-compatible'
-    ? t('settings.tts.provider.openai')
-    : t('settings.tts.genieProvider'))
-  const defaultTtsProfile = createDefaultTtsProfile
-
   const snapshotTtsProfile = (): TtsProfile => sanitizeTtsProfile({
     ...form.tts,
   })
@@ -125,36 +119,14 @@ export const useSettingsTtsConfiguration = (deps: SettingsTtsConfigurationDepend
   const hasTtsVoice = computed(() => {
     return ttsProfileHasRunnableConfig(sanitizeTtsProfile(form.tts))
   })
-  const resetCurrentTtsProfile = async () => {
-    try {
-      await ElMessageBox.confirm(
-        t('settings.confirm.resetProviderProfileMessage', { provider: activeTtsProviderLabel.value }),
-        t('settings.confirm.resetProviderProfileTitle'),
-        {
-          confirmButtonText: t('common.reset'),
-          cancelButtonText: t('common.cancel'),
-          type: 'warning',
-        },
-      )
-    } catch {
-      return
-    }
-
-    const nextProfile = defaultTtsProfile()
-    applyTtsProfileToForm(nextProfile)
-    saveActiveTtsPatch(ttsRuntimePatchFromProfile(nextProfile))
-    ElMessage.success(t('settings.messages.providerProfileReset'))
-  }
 
   return {
     applyTtsProfileToForm,
-    saveActiveTtsPatch,
     selectedGenieCharacter,
     genieCharacterOptionLabel,
     selectGenieCharacter,
     flushTtsSave,
     saveTtsField,
     hasTtsVoice,
-    resetCurrentTtsProfile,
   }
 }

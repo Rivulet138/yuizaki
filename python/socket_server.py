@@ -11,14 +11,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import time
-from dataclasses import dataclass
-from typing import Any
 
 from modules.agent import (
     AgentRuntime,
-    fetch_plugin_snapshot,
-    register_plugin_tools,
 )
 from modules.agent.agent_trace_store import AgentTraceStore
 from modules.agent.context import (
@@ -39,44 +34,13 @@ from modules.llm.client import LLMClient
 from modules.ocr.recognizer import OCRClient
 from modules.svc.converter import SVCClient
 from modules.tts.synthesizer import TTSClient
-from modules.tts.visemes import normalize_viseme_cues
-from socket_events import (
-    AgentEvents,
-    LLMEvents,
-    LLMFinalData,
-    PetEvents,
-    TTSEvents,
-)
 from socket_server_avatar import SocketAvatarCommandBuilder
 from socket_server_facade import SocketServerFacadeMixin
-from socket_server_desktop_actions import (
-    desktop_action_status,
-    disable_desktop_actions,
-    discover_desktop_actions,
-    emergency_stop_desktop_actions,
-    enable_desktop_actions,
-    grant_desktop_app,
-    heartbeat_desktop_actions,
-    rearm_desktop_actions,
-)
 from socket_server_desktop_control import SocketDesktopControlMixin
 from socket_server_errors import SocketTaskErrorReportingMixin
 from socket_server_handlers import (
     SocketHandlerRegistrationMixin,
-    chat_composition,
-    memory_composition,
-    system_composition,
-    tool_composition,
-    voice_composition,
 )
-from socket_server_payloads import (
-    _agent_result_payload,
-    _as_int,
-    _as_text,
-    _optional_int,
-    _proactive_session_id,
-)
-from socket_server_persistence import ChatPersistenceError
 from socket_server_plugin_runtime import SocketPluginRuntimeMixin
 from socket_server_runtime_context import (
     SocketRuntimeContext,
@@ -88,7 +52,6 @@ from socket_server_transport import JsonDict, SocketIOAsyncServer, socketio
 from socket_server_turns import SocketTurnLifecycleMixin, build_turn_commit_fields
 from socket_server_visual import VisualContextMixin
 from socket_server_voice import (
-    _translate_tts_text_to_japanese,
     schedule_voice_turn_preparation,
 )
 from starlette.types import ASGIApp
@@ -214,9 +177,6 @@ class DesktopPetSocketServer(
         result: AgentPipelineResult | None = None,
     ) -> JsonDict:
         return build_turn_commit_fields(commit, result)
-
-    def _next_avatar_sequence(self) -> int:
-        return self._avatar_command_builder.next_sequence()
 
     def _build_avatar_command(
         self,

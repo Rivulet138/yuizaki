@@ -60,7 +60,7 @@ def register_memory_review_routes(
       updater = getattr(state.store, 'update_metadata', None)
       if not callable(updater):
         raise HTTPException(status_code=501, detail='memory backend does not support metadata feedback')
-      await _run_store_call(updater, doc_id, metadata)
+      await run_store_call(updater, doc_id, metadata)
       updated = Document(id=existing.id, text=existing.text, metadata=metadata)
       await record_operation(
         operation='feedback',

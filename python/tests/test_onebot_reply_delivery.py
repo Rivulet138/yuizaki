@@ -44,7 +44,7 @@ async def test_bridge_application_result_overrides_http_200(tmp_path, protocol, 
 @pytest.mark.parametrize("via_retry", [False, True])
 @pytest.mark.asyncio
 async def test_uncertain_send_is_never_resent(tmp_path, monkeypatch, failure, via_retry) -> None:
-    import modules.system.message_connectors as connectors
+    import modules.system.connector_transport as transport
 
     calls = []
 
@@ -69,9 +69,9 @@ async def test_uncertain_send_is_never_resent(tmp_path, monkeypatch, failure, vi
         calls.append(1)
         return Response()
 
-    monkeypatch.setattr(connectors, "urlopen", post)
+    monkeypatch.setattr(transport, "urlopen", post)
     registry = _registry()
-    registry._http_post = connectors._default_http_post
+    registry._http_post = transport.default_http_post
     clock = [1000.0]
     store = TurnCommitStore(tmp_path / "turns.sqlite3", wall_clock=lambda: clock[0])
     service = TurnService()

@@ -596,6 +596,28 @@ describe('chat panel asynchronous composer ownership', () => {
     expect(stopMic).toHaveBeenCalledTimes(1)
     release()
     await starting
+    expect(stopMic).toHaveBeenCalledTimes(2)
+  })
+
+  it('leaves browser voice actions to the global bridge', () => {
+    window.dispatchEvent(new CustomEvent('yuizaki:input-action', { detail: { action: 'startVoice' } }))
+    window.dispatchEvent(new CustomEvent('yuizaki:input-action', { detail: { action: 'stopVoice' } }))
+    expect(mocks.domain.startMic).not.toHaveBeenCalled()
+    expect(mocks.domain.stopMic).not.toHaveBeenCalled()
+  })
+
+  it('releases a pending hold when the panel unmounts', async () => {
+    let release!: () => void
+    const startMic = vi.mocked(mocks.domain.startMic as () => Promise<void>)
+    const stopMic = vi.mocked(mocks.domain.stopMic as () => void)
+    startMic.mockReturnValueOnce(new Promise<void>(resolve => { release = resolve }))
+    state.voiceMode.value = 'hold'
+    const starting = state.beginHoldToTalk()
+    app.unmount()
+    expect(stopMic).toHaveBeenCalledTimes(1)
+    release()
+    await starting
+    expect(stopMic).toHaveBeenCalledTimes(2)
   })
 
 })

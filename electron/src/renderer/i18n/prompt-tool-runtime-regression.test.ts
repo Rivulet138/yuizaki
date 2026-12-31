@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { computed, ref } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { localeTables, syncLocaleFromSettings, t, type Locale } from './index'
+import { localeTables, syncLocaleFromSettings, t, type Locale } from './fullCatalog'
 import { panelDeclarations } from '../domains/tools/tests/panel-script.mjs'
 import { useStreamExecution } from '../domains/tools/composables/useStreamExecution'
 import { useToolPanelRequests } from '../domains/tools/composables/useToolPanelRequests'

@@ -13,6 +13,8 @@
           active-class="active"
           :aria-label="menu.title"
           :title="menu.title"
+          @pointerenter="preloadNavigationModule(menu.id as NavigationModuleId)"
+          @focus="preloadNavigationModule(menu.id as NavigationModuleId)"
         >
           <el-icon class="menu-icon" aria-hidden="true"><component :is="menu.icon" /></el-icon>
           <span class="menu-label">{{ menu.title }}</span>
@@ -36,6 +38,8 @@
             active-class="active"
             :aria-label="panel.title"
             :title="panel.title"
+            @pointerenter="preloadNavigationModule(panel.id as NavigationModuleId)"
+            @focus="preloadNavigationModule(panel.id as NavigationModuleId)"
           >
             <el-icon class="menu-icon" aria-hidden="true"><component :is="panel.icon" /></el-icon>
             <span class="menu-label">{{ panel.title }}</span>
@@ -67,7 +71,7 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 import { yuizakiConfig } from '@/config/yuizaki'
 import { t } from '@/i18n'
-import { enabledNavigationModules } from '@/navigation/modules'
+import { enabledNavigationModules, preloadNavigationModule, type NavigationModuleId } from '@/navigation/modules'
 import { buildSidebarRoute, panelSidebarGroups, primarySidebarMenus } from '@/navigation/sidebarNavigation'
 import { useDialogStore } from '@/stores/dialogStore'
 

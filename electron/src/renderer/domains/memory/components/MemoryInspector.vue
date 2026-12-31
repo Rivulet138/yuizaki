@@ -54,7 +54,7 @@ const stateTone = computed<'success' | 'warning' | 'danger' | 'info' | 'primary'
   const state = props.doc?.state
   if (state === 'active') return 'success'
   if (state === 'forgotten' || state === 'expired' || state === 'scheduled') return 'warning'
-  if (state === 'invalid' || state === 'rejected') return 'danger'
+  if (state === 'rejected') return 'danger'
   return 'info'
 })
 

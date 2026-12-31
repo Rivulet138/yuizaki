@@ -57,7 +57,6 @@ from modules.system.heartbeat import (
 )
 from modules.system.heartbeat_goal_store import HeartbeatGoalStore
 from modules.system.logging_config import configure_application_logging
-from modules.system.memory_query import build_memory_query_request
 from modules.system.message_connectors import MessageConnectorRegistry
 from modules.system.onboarding_readiness import OnboardingReadiness
 from modules.system.qq_bridge import QqBridgeSupervisor, load_bridge_resource
@@ -635,7 +634,6 @@ from modules.agent.host_control import (
 )
 from modules.memory.routes import (
     MemoryState,
-    create_memory_pipeline_router,
     create_memory_router,
 )
 from modules.system.relationship_policy import (
@@ -805,11 +803,8 @@ runtime_handlers = build_runtime_handlers(
     db_repo_provider=lambda: db_repo,
     heartbeat_scheduler_provider=lambda: _heartbeat_scheduler,
     companion_runtime_status=_companion_runtime_status,
-    retrieval_pipeline_provider=lambda: _retrieval_pipeline,
     relationship_summary_provider=_relationship_evolution_summary,
-    companion_runtime_provider=_companion_runtime_snapshot,
     voice_diagnostics_provider=voice_diagnostics,
-    build_memory_query_request=build_memory_query_request,
     llm_health_provider=runtime_health_providers.llm,
     tts_health_provider=runtime_health_providers.tts,
     database_health_provider=runtime_health_providers.database,
@@ -828,7 +823,6 @@ runtime_handlers = build_runtime_handlers(
     message_connector_registry=_message_connector_registry,
     stream_runtime_provider=lambda: _stream_runtime,
 )
-router_registry.include(create_memory_pipeline_router(runtime_handlers.memory_pipeline_query, get_active_workspace_id=_get_active_workspace_id), name="memory_pipeline")
 router_registry.include(create_computer_use_host_router(
     stop=sio_server.emergency_stop_computer_use,
     status=sio_server.computer_use_status,

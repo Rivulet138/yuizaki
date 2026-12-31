@@ -5,11 +5,14 @@ import { createSectionRefreshCoordinator } from './sectionRefreshCoordinator'
 import type { useSettingsDomain } from './useSettingsDomain'
 import type { useSettingsSave } from './useSettingsSave'
 
-export const commonSettingSectionIds = ['system', 'llm', 'voice'] as const
-export const advancedSettingSectionIds = ['access', 'asr', 'memory', 'summary', 'svc', 'resources', 'admin'] as const
-const settingSectionIds = [...commonSettingSectionIds, ...advancedSettingSectionIds] as const
-const isAdvancedSection = (section: SettingSectionId) => advancedSettingSectionIds.some((id) => id === section)
-export type SettingSectionId = typeof settingSectionIds[number]
+export const settingSectionGroups = [
+  { id: 'connection', sections: ['access', 'llm'] },
+  { id: 'voice', sections: ['voice', 'asr', 'svc'] },
+  { id: 'memory', sections: ['memory', 'summary'] },
+  { id: 'application', sections: ['resources', 'system', 'admin'] },
+] as const
+export type SettingSectionId = typeof settingSectionGroups[number]['sections'][number]
+const settingSectionIds = settingSectionGroups.flatMap(({ sections }): readonly SettingSectionId[] => sections)
 
 type SettingsPanelLifecycleDependencies = Pick<ReturnType<typeof useSettingsDomain>, 'settings' | 'settingsRequest' | 'loadSettings'>
   & Pick<ReturnType<typeof useSettingsSave>, 'captureFormDraft' | 'hydratePreservingDraft' | 'notifySaveIdle' | 'waitForSaveIdle' | 'saveInFlight'>
@@ -24,6 +27,8 @@ type SettingsPanelLifecycleDependencies = Pick<ReturnType<typeof useSettingsDoma
     invalidateLlmModelDiscovery: (options: { preserveLast: boolean }) => void
   }
 
+type SettingsSnapshot = Awaited<ReturnType<SettingsPanelLifecycleDependencies['loadSettings']>>
+
 export function useSettingsPanelLifecycle(deps: SettingsPanelLifecycleDependencies) {
   const {
     route, settings, settingsRequest, loadSettings, captureFormDraft, hydratePreservingDraft,
@@ -33,21 +38,13 @@ export function useSettingsPanelLifecycle(deps: SettingsPanelLifecycleDependenci
   } = deps
 
   const activeSection = ref<SettingSectionId>('system')
-  const advancedSettingsOpen = ref(false)
   const selectSection = (section: SettingSectionId) => {
-    if (isAdvancedSection(section)) advancedSettingsOpen.value = true
     activeSection.value = section
-  }
-  const toggleAdvancedSettings = () => {
-    if (advancedSettingsOpen.value && isAdvancedSection(activeSection.value)) selectSection('system')
-    advancedSettingsOpen.value = !advancedSettingsOpen.value
   }
   const syncSectionFromRoute = () => {
     if (route.name !== 'settings') return
     const requested = Array.isArray(route.query.section) ? route.query.section[0] : route.query.section
-    const section = settingSectionIds.find((id) => id === requested) ?? 'system'
-    advancedSettingsOpen.value = isAdvancedSection(section)
-    activeSection.value = section
+    selectSection(settingSectionIds.find((id) => id === requested) ?? 'system')
   }
 
   let unmounted = false
@@ -55,16 +52,25 @@ export function useSettingsPanelLifecycle(deps: SettingsPanelLifecycleDependenci
   let initialActivation = true
   const isSectionVisible = (section: SettingSectionId) => settingsActive && !unmounted && !document.hidden && activeSection.value === section
 
-  const loadPanelSettings = async () => {
-    const completionBefore = saveQueue.completion.value
-    const loaded = await loadSettings()
-    // A write from another panel may finish while this GET is still returning an older snapshot.
-    const completion = saveQueue.completion.value
-    if (completion && completion !== completionBefore) {
-      settings.value = completion.normalizedSettings
-      return completion.normalizedSettings
-    }
-    return loaded
+  let panelSettingsLoad: Promise<SettingsSnapshot> | null = null
+  const loadPanelSettings = (): Promise<SettingsSnapshot> => {
+    if (panelSettingsLoad) return panelSettingsLoad
+    const request = (async () => {
+      const completionBefore = saveQueue.completion.value
+      const loaded = await loadSettings()
+      // A write from another panel may finish while this GET is still returning an older snapshot.
+      const completion = saveQueue.completion.value
+      if (completion && completion !== completionBefore) {
+        settings.value = completion.normalizedSettings
+        return completion.normalizedSettings
+      }
+      return loaded
+    })()
+    const pending = request.finally(() => {
+      if (panelSettingsLoad === pending) panelSettingsLoad = null
+    })
+    panelSettingsLoad = pending
+    return pending
   }
   const refreshActivatedSettings = async () => {
     if (!settingsActive || unmounted || document.hidden) return
@@ -151,9 +157,7 @@ export function useSettingsPanelLifecycle(deps: SettingsPanelLifecycleDependenci
 
   return {
     activeSection,
-    advancedSettingsOpen,
     selectSection,
-    toggleAdvancedSettings,
     isActive: () => settingsActive,
     isUnmounted: () => unmounted,
     isSectionVisible,

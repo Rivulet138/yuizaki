@@ -304,7 +304,9 @@ const loadModel = async (model: PetModelDefinition | undefined): Promise<void> =
   try {
     const { ensureCubismCore } = await import('@/pet-renderer-core')
     if (!isCurrent()) return
-    if (nextType === 'live2d') await ensureCubismCore()
+    // PetRenderer imports easy-live2d even when the selected model is VRM.
+    // Load its runtime before that module, without blocking the rest of the UI.
+    await ensureCubismCore()
     if (!isCurrent()) return
     const { PetRenderer } = await import('@/pet-renderer')
     if (!isCurrent() || !mountEl.value) return

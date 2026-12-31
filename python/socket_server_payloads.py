@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Mapping
 from dataclasses import asdict, is_dataclass
-from typing import Any, cast
+from typing import cast
 
 from modules.agent.context import AutonomyMode, coerce_autonomy_mode
 from modules.agent.response_profile import ResponseMode, normalize_response_mode

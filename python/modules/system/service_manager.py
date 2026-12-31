@@ -1,9 +1,10 @@
 """Service manager - manages service lifecycle and dependencies."""
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
@@ -57,6 +58,7 @@ class ServiceManager:
         self.services: dict[str, ServiceInfo] = {}
         self.startup_order: list[str] = []
         self.shutdown_order: list[str] = []
+        self.dependencies: dict[str, set[str]] = {}
 
     def register(
         self,
@@ -79,8 +81,10 @@ class ServiceManager:
 
         service = ServiceInfo(name, init_func, cleanup_func)
         self.services[name] = service
+        self.dependencies[name] = set(depends_on or [])
 
-        # Add to startup order (simple topological sort)
+        # Keep registration order for stable logs and shutdown. Startup itself
+        # is dependency-aware and runs independent services in parallel waves.
         if depends_on:
             for dep in depends_on:
                 if dep not in self.startup_order:
@@ -94,45 +98,84 @@ class ServiceManager:
         logger.info(f"Registered service: {name}")
 
     async def start_all(self) -> bool:
-        """Start all registered services.
-
-        Returns:
-            True if all services started successfully, False otherwise.
-        """
+        """Start services in dependency waves, running independent services together."""
         logger.info("Starting all services...")
         started_services: list[ServiceInfo] = []
-        for service_name in self.startup_order:
-            if service_name not in self.services:
-                continue
+        pending = {name for name in self.startup_order if name in self.services}
+        started_names: set[str] = set()
+        critical_path_ms = 0.0
+        missing_dependencies = sorted({
+            dependency
+            for name in pending
+            for dependency in self.dependencies.get(name, set())
+            if dependency not in self.services
+        })
+        if missing_dependencies:
+            logger.error('Service dependency is not registered: %s', missing_dependencies)
+            return False
 
-            service = self.services[service_name]
-            try:
-                service.status = ServiceStatus.STARTING
-                started = time.perf_counter()
-                await service.init_func()
-                service.startup_ms = (time.perf_counter() - started) * 1000
-                service.status = ServiceStatus.RUNNING
-                service.started_at = datetime.now()
-                started_services.append(service)
-                logger.info("Service started: %s (%.1f ms)", service_name, service.startup_ms)
-                logger.info(f"✓ Service started: {service_name}")
-            except Exception as e:
-                service.status = ServiceStatus.ERROR
-                service.error = str(e)
-                logger.error("Failed to start service %s: %s", service_name, e)
-                for started_service in reversed(started_services):
-                    if not started_service.cleanup_func:
-                        continue
-                    try:
-                        await started_service.cleanup_func()
-                        started_service.status = ServiceStatus.STOPPED
-                    except Exception as cleanup_error:
-                        logger.warning("Startup rollback failed for %s: %s", started_service.name, cleanup_error)
+        while pending:
+            ready = [
+                name for name in self.startup_order
+                if name in pending
+                and {dep for dep in self.dependencies.get(name, set()) if dep in self.services} <= started_names
+            ]
+            if not ready:
+                logger.error("Service dependency cycle or unresolved dependency: %s", sorted(pending))
+                await self._rollback_started(started_services)
                 return False
 
+            tasks: list[asyncio.Task[tuple[ServiceInfo, Exception | None]]] = []
+            for service_name in ready:
+                service = self.services[service_name]
+                service.status = ServiceStatus.STARTING
+                service.error = None
+                tasks.append(asyncio.create_task(self._start_one(service)))
+
+            results = await asyncio.gather(*tasks)
+            wave_failed = False
+            for service, error in results:
+                pending.discard(service.name)
+                if error is not None:
+                    wave_failed = True
+                    service.status = ServiceStatus.ERROR
+                    service.error = str(error)
+                    logger.error("Failed to start service %s: %s", service.name, error)
+                    continue
+                started_names.add(service.name)
+                started_services.append(service)
+                logger.info("Service started: %s (%.1f ms)", service.name, service.startup_ms or 0.0)
+                logger.info("✓ Service started: %s", service.name)
+
+            if wave_failed:
+                await self._rollback_started(started_services)
+                return False
+            critical_path_ms += max((service.startup_ms or 0.0 for service, _ in results), default=0.0)
+
         total_ms = sum(service.startup_ms or 0.0 for service in started_services)
-        logger.info("All services started successfully (service_time_ms=%.1f)", total_ms)
+        logger.info("All services started successfully (service_time_ms=%.1f, critical_path_ms=%.1f)", total_ms, critical_path_ms)
         return True
+
+    async def _start_one(self, service: ServiceInfo) -> tuple[ServiceInfo, Exception | None]:
+        started = time.perf_counter()
+        try:
+            await service.init_func()
+        except Exception as error:  # noqa: BLE001
+            return service, error
+        service.startup_ms = (time.perf_counter() - started) * 1000
+        service.status = ServiceStatus.RUNNING
+        service.started_at = datetime.now(UTC)
+        return service, None
+
+    async def _rollback_started(self, started_services: list[ServiceInfo]) -> None:
+        for started_service in reversed(started_services):
+            if not started_service.cleanup_func:
+                continue
+            try:
+                await started_service.cleanup_func()
+                started_service.status = ServiceStatus.STOPPED
+            except Exception as cleanup_error:  # noqa: BLE001
+                logger.warning("Startup rollback failed for %s: %s", started_service.name, cleanup_error)
 
     async def stop_all(self) -> None:
         """Stop all running services."""
@@ -151,7 +194,7 @@ class ServiceManager:
                     await service.cleanup_func()
                 service.status = ServiceStatus.STOPPED
                 logger.info(f"✓ Service stopped: {service_name}")
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 service.status = ServiceStatus.ERROR
                 service.error = str(e)
                 logger.error(f"✗ Failed to stop service {service_name}: {e}")

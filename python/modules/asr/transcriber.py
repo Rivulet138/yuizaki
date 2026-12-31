@@ -9,7 +9,8 @@ from typing import Any
 
 import numpy as np
 
-from ..core.state import ASRPipeline, Generation, GenerationManager
+from ..core.asr_pipeline_state import ASRPipeline
+from ..core.state import Generation, GenerationManager
 from ..system.voice_diagnostics import VoiceDiagnostics
 
 logger = logging.getLogger("yuizaki.asr")

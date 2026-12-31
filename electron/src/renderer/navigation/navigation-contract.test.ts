@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { staticNavigationModuleRecords } from '../../shared/navigation'
-import { localeTables } from '@/i18n'
+import { localeTables } from '@/i18n/fullCatalog'
 import { enabledNavigationModules, isPanelKey } from './modules'
 import { advancedFeatureDestinations, advancedSettingsDestinations, buildSidebarRoute, companionSettingsDestinations, panelSidebarGroups, primarySidebarMenus, resolveSidebarView } from './sidebarNavigation'
 

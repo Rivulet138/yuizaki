@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { settingsClient } from '@/api/client'
 import type { RuntimeReloadSection, RuntimeReloadStatusResponse } from '@/api/clients/settings-client'
 import { useSettingsDomain } from './useSettingsDomain'
+import { t } from '@/i18n'
 
-vi.mock('@/api/client', () => ({ settingsClient: { runtimeStatus: vi.fn(), retryRuntime: vi.fn(), load: vi.fn(), save: vi.fn(), ttsStatus: vi.fn(), warmupTts: vi.fn() } }))
+vi.mock('@/api/client', () => ({ settingsClient: { runtimeStatus: vi.fn(), retryRuntime: vi.fn(), load: vi.fn(), save: vi.fn(), ttsStatus: vi.fn(), testTts: vi.fn() } }))
+const genericFailure = () => t('error.format.titleAction', { title: t('error.unknown.title'), action: t('error.unknown.action') })
+
 const deferred = <T>() => {
   let resolve!: (value: T) => void
   let reject!: (reason: Error) => void
@@ -14,15 +17,15 @@ const deferred = <T>() => {
 beforeEach(() => vi.resetAllMocks())
 
 describe('settings persistence readback', () => {
-  it('does not let an earlier warmup runtime overwrite a newer status read', async () => {
-    const warmup = deferred<Awaited<ReturnType<typeof settingsClient.warmupTts>>>()
-    vi.mocked(settingsClient.warmupTts).mockReturnValueOnce(warmup.promise)
+  it('does not let an earlier test runtime overwrite a newer status read', async () => {
+    const test = deferred<Awaited<ReturnType<typeof settingsClient.testTts>>>()
+    vi.mocked(settingsClient.testTts).mockReturnValueOnce(test.promise)
     vi.mocked(settingsClient.ttsStatus).mockResolvedValue({ available: false, provider: 'openai-compatible' })
     const domain = useSettingsDomain()
-    const warming = domain.warmupTts()
+    const testing = domain.testTts()
     await domain.loadTtsStatus()
-    warmup.resolve({ ok: true, queued: false, runtime: { available: true, provider: 'genie-tts' } })
-    expect(await warming).toEqual({ ok: true, queued: false, runtime: { available: true, provider: 'genie-tts' } })
+    test.resolve({ ok: true, runtime: { available: true, provider: 'genie-tts' } })
+    expect(await testing).toEqual({ ok: true, runtime: { available: true, provider: 'genie-tts' } })
     expect(domain.ttsStatus.value).toEqual({ available: false, provider: 'openai-compatible' })
   })
 
@@ -135,7 +138,7 @@ describe('runtime retry error recovery', () => {
   const failRetry = async (domain: ReturnType<typeof useSettingsDomain>, targets: Record<string, number> = { svc: 7 }, message = 'synthetic retry failure') => {
     vi.mocked(settingsClient.retryRuntime).mockRejectedValueOnce(new Error(message))
     expect(await domain.retryRuntime(targets)).toBeNull()
-    expect(domain.runtimeRetryRequest.error).toContain(message)
+    expect(domain.runtimeRetryRequest.error).toBe(genericFailure())
   }
 
   beforeEach(() => { vi.spyOn(console, 'error').mockImplementation(() => undefined) })
@@ -186,10 +189,10 @@ describe('runtime retry error recovery', () => {
     await failRetry(domain)
     vi.mocked(settingsClient.retryRuntime).mockResolvedValueOnce({ sections: { llm: section('applied', 3, 3) } })
     await domain.retryRuntime({ llm: 3 })
-    expect(domain.runtimeRetryRequest.error).toContain('synthetic retry failure')
+    expect(domain.runtimeRetryRequest.error).toBe(genericFailure())
     await failRetry(domain, { llm: 4 }, 'LLM retry failure')
     domain.acceptRuntimeStatus(appliedStatus)
-    expect(domain.runtimeRetryRequest.error).toBe('LLM retry failure')
+    expect(domain.runtimeRetryRequest.error).toBe(genericFailure())
     domain.acceptRuntimeStatus({ sections: { llm: section('applied', 4, 4) } })
     expect(domain.runtimeRetryRequest.error).toBeNull()
   })
@@ -199,7 +202,7 @@ describe('runtime retry error recovery', () => {
     await failRetry(domain)
     vi.mocked(settingsClient.retryRuntime).mockResolvedValueOnce({ sections: { svc: section('pending') } })
     await domain.retryRuntime({ svc: 7 })
-    expect(domain.runtimeRetryRequest.error).toContain('synthetic retry failure')
+    expect(domain.runtimeRetryRequest.error).toBe(genericFailure())
     vi.mocked(settingsClient.retryRuntime).mockResolvedValueOnce(appliedStatus)
     await domain.retryRuntime({ svc: 7 })
     expect(domain.runtimeRetryRequest.error).toBeNull()
@@ -221,7 +224,7 @@ describe('runtime retry error recovery', () => {
     const normalized = {} as Awaited<ReturnType<typeof settingsClient.load>>
     vi.mocked(settingsClient.save).mockResolvedValueOnce({ status: 'ok', normalized_settings: normalized, runtime_reload: { sections: { llm: section('pending', 9) } } })
     await domain.patchSettings({ llm: { model: 'new' } })
-    expect(domain.runtimeRetryRequest.error).toContain('synthetic retry failure')
+    expect(domain.runtimeRetryRequest.error).toBe(genericFailure())
     vi.mocked(settingsClient.save).mockResolvedValueOnce({ status: 'ok', normalized_settings: normalized, runtime_reload: { sections: { svc: section('pending', 8) } } })
     await domain.patchSettings({ svc: { enabled: false } })
     expect(domain.runtimeRetryRequest.error).toBeNull()
@@ -249,7 +252,7 @@ describe('runtime retry error recovery', () => {
     await failRetry(domain)
     status.resolve(appliedStatus)
     expect(await loading).toBeNull()
-    expect(domain.runtimeRetryRequest.error).toContain('synthetic retry failure')
+    expect(domain.runtimeRetryRequest.error).toBe(genericFailure())
   })
 
   it('does not let a late retry rejection restore an error after an applied GET', async () => {
@@ -277,7 +280,7 @@ describe('runtime retry error recovery', () => {
     else retry.reject(new Error('late LLM failure'))
     expect(await retrying).toBeNull()
     expect(domain.runtimeReload.value).toEqual(newer)
-    expect(domain.runtimeRetryRequest.error).toBe('synthetic retry failure')
+    expect(domain.runtimeRetryRequest.error).toBe(genericFailure())
     expect(domain.runtimeRetryRequest.loading).toBe(false)
   })
 })
@@ -326,61 +329,61 @@ describe('TTS operation acknowledgements and runtime ownership', () => {
   const ready = { available: true, provider: 'genie-tts' }
   const older = { available: false, provider: 'openai-compatible' }
 
-  it.each(['resolve', 'reject'] as const)('invalidates older GET data/error/loading when warmup starts, including a late %s', async outcome => {
+  it.each(['resolve', 'reject'] as const)('invalidates older GET data/error/loading when test starts, including a late %s', async outcome => {
     const logging = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const status = deferred<typeof older>()
-    const warmup = deferred<Awaited<ReturnType<typeof settingsClient.warmupTts>>>()
+    const test = deferred<Awaited<ReturnType<typeof settingsClient.testTts>>>()
     vi.mocked(settingsClient.ttsStatus).mockResolvedValueOnce(older).mockReturnValueOnce(status.promise)
-    vi.mocked(settingsClient.warmupTts).mockReturnValueOnce(warmup.promise)
+    vi.mocked(settingsClient.testTts).mockReturnValueOnce(test.promise)
     const domain = useSettingsDomain()
     try {
       await domain.loadTtsStatus()
       const loading = domain.loadTtsStatus()
       expect(domain.ttsStatusRequest.data).toEqual(older)
       expect(domain.ttsStatusRequest.loading).toBe(true)
-      const warming = domain.warmupTts()
+      const testing = domain.testTts()
       expect(domain.ttsStatusRequest.data).toBeNull()
       expect(domain.ttsStatusRequest.error).toBeNull()
       expect(domain.ttsStatusRequest.loading).toBe(false)
       if (outcome === 'resolve') status.resolve(older)
-      else status.reject(new Error('stale GET failed before warmup ACK'))
+      else status.reject(new Error('stale GET failed before test ACK'))
       expect(await loading).toBeNull()
       expect(domain.ttsStatusRequest.data).toBeNull()
       expect(domain.ttsStatusRequest.error).toBeNull()
       expect(domain.ttsStatusRequest.loading).toBe(false)
-      const ack = { ok: true, queued: true, runtime: ready }
-      warmup.resolve(ack)
-      expect(await warming).toEqual(ack)
+      const ack = { ok: true, runtime: ready }
+      test.resolve(ack)
+      expect(await testing).toEqual(ack)
       expect(domain.ttsStatus.value).toEqual(ready)
       expect(domain.ttsStatusRequest.error).toBeNull()
     } finally { logging.mockRestore() }
   })
 
-  it('clears a completed GET failure when warmup takes over', async () => {
+  it('clears a completed GET failure when test takes over', async () => {
     const logging = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     vi.mocked(settingsClient.ttsStatus).mockRejectedValueOnce(new Error('old GET failure'))
-    vi.mocked(settingsClient.warmupTts).mockResolvedValueOnce({ ok: true, runtime: ready })
+    vi.mocked(settingsClient.testTts).mockResolvedValueOnce({ ok: true, runtime: ready })
     const domain = useSettingsDomain()
     try {
       await domain.loadTtsStatus()
       expect(domain.ttsStatusRequest.error).toBeTruthy()
-      expect(await domain.warmupTts()).toEqual({ ok: true, runtime: ready })
+      expect(await domain.testTts()).toEqual({ ok: true, runtime: ready })
       expect(domain.ttsStatusRequest.error).toBeNull()
       expect(domain.ttsStatus.value).toEqual(ready)
     } finally { logging.mockRestore() }
   })
 
-  it('retains a newer GET loading state and runtime when an older warmup acknowledges', async () => {
+  it('retains a newer GET loading state and runtime when an older test acknowledges', async () => {
     const status = deferred<typeof older>()
-    const warmup = deferred<Awaited<ReturnType<typeof settingsClient.warmupTts>>>()
+    const test = deferred<Awaited<ReturnType<typeof settingsClient.testTts>>>()
     vi.mocked(settingsClient.ttsStatus).mockReturnValueOnce(status.promise)
-    vi.mocked(settingsClient.warmupTts).mockReturnValueOnce(warmup.promise)
+    vi.mocked(settingsClient.testTts).mockReturnValueOnce(test.promise)
     const domain = useSettingsDomain()
-    const warming = domain.warmupTts()
+    const testing = domain.testTts()
     const loading = domain.loadTtsStatus()
-    const ack = { ok: true, queued: true, runtime: ready }
-    warmup.resolve(ack)
-    expect(await warming).toEqual(ack)
+    const ack = { ok: true, runtime: ready }
+    test.resolve(ack)
+    expect(await testing).toEqual(ack)
     expect(domain.ttsStatus.value).toBeNull()
     expect(domain.ttsStatusRequest.loading).toBe(true)
     status.resolve(older)
@@ -390,18 +393,18 @@ describe('TTS operation acknowledgements and runtime ownership', () => {
     expect(domain.ttsStatusRequest.loading).toBe(false)
   })
 
-  it.each(['load', 'save'] as const)('invalidates old GET state on settings %s while preserving the warmup ACK', async operation => {
+  it.each(['load', 'save'] as const)('invalidates old GET state on settings %s while preserving the test ACK', async operation => {
     const logging = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const status = deferred<typeof older>()
-    const warmup = deferred<Awaited<ReturnType<typeof settingsClient.warmupTts>>>()
+    const test = deferred<Awaited<ReturnType<typeof settingsClient.testTts>>>()
     const normalized = { tts: { provider: 'openai-compatible' } } as Awaited<ReturnType<typeof settingsClient.load>>
     vi.mocked(settingsClient.ttsStatus).mockReturnValueOnce(status.promise)
-    vi.mocked(settingsClient.warmupTts).mockReturnValueOnce(warmup.promise)
+    vi.mocked(settingsClient.testTts).mockReturnValueOnce(test.promise)
     vi.mocked(settingsClient.load).mockResolvedValueOnce(normalized)
     vi.mocked(settingsClient.save).mockResolvedValueOnce({ status: 'ok', normalized_settings: normalized })
     const domain = useSettingsDomain()
     try {
-      const warming = domain.warmupTts()
+      const testing = domain.testTts()
       const loading = domain.loadTtsStatus()
       const updating = operation === 'load' ? domain.loadSettings() : domain.patchSettings({ tts: normalized.tts })
       expect(domain.ttsStatusRequest.loading).toBe(false)
@@ -409,8 +412,8 @@ describe('TTS operation acknowledgements and runtime ownership', () => {
       status.reject(new Error('GET belongs to older settings'))
       expect(await loading).toBeNull()
       const ack = { ok: true, runtime: ready }
-      warmup.resolve(ack)
-      expect(await warming).toEqual(ack)
+      test.resolve(ack)
+      expect(await testing).toEqual(ack)
       expect(domain.ttsStatus.value).toBeNull()
       expect(domain.ttsStatusRequest.data).toBeNull()
       expect(domain.ttsStatusRequest.error).toBeNull()

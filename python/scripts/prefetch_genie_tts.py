@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -88,13 +90,24 @@ def prefetch_genie_assets(
     workspace_root.mkdir(parents=True, exist_ok=True)
 
     if not genie_shared_assets_ready(genie_data_dir):
-        snapshot_download_fn(
-            repo_id=GENIE_REPO_ID,
-            revision=revision,
-            allow_patterns="GenieData/*",
-            local_dir=str(shared_root),
-            max_workers=max_workers,
-        )
+        if genie_data_dir.name == "GenieData":
+            snapshot_download_fn(
+                repo_id=GENIE_REPO_ID,
+                revision=revision,
+                allow_patterns="GenieData/*",
+                local_dir=str(shared_root),
+                max_workers=max_workers,
+            )
+        else:
+            with tempfile.TemporaryDirectory(prefix="genie-download-", dir=shared_root) as staging:
+                snapshot_download_fn(
+                    repo_id=GENIE_REPO_ID,
+                    revision=revision,
+                    allow_patterns="GenieData/*",
+                    local_dir=staging,
+                    max_workers=max_workers,
+                )
+                shutil.copytree(Path(staging) / "GenieData", genie_data_dir, dirs_exist_ok=True)
 
     resolved_character_dir: Path | None = None
     if include_predefined_character:

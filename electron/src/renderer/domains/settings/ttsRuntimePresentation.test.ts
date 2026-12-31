@@ -1,53 +1,39 @@
-import { describe, expect, it } from 'vitest'
-import { buildTtsRuntimeMetricItems, formatTtsDuration, formatTtsLatencySummary } from './ttsRuntimePresentation'
+import { expect, it } from 'vitest'
+import { buildGenieRuntimeMetrics, presentTtsFailure } from './ttsRuntimePresentation'
 
-const translate = (key: string) => ({
-  'settings.tts.metric.empty': '—',
-  'settings.tts.transport.pcm': 'PCM',
-  'settings.tts.transport.wav': 'WAV',
-  'settings.tts.provider.genie': 'Genie',
-  'settings.tts.input.incremental': '增量',
-  'settings.tts.input.segment': '分段',
-  'settings.tts.metric.provider': 'Provider',
-  'settings.tts.metric.input': 'Input',
-  'settings.tts.metric.transport': 'Transport',
-  'settings.tts.metric.alignment': 'Alignment',
-  'settings.tts.metric.cancellation': 'Cancel',
-  'settings.tts.metric.load': 'Load',
-  'settings.tts.metric.loadQueue': 'Load queue',
-  'settings.tts.metric.loadModel': 'Load model',
-  'settings.tts.metric.warmup': 'Warmup',
-  'settings.tts.metric.warmupQueue': 'Warmup queue',
-  'settings.tts.metric.warmupInference': 'Warmup inference',
-  'settings.tts.metric.wait': 'Wait',
-  'settings.tts.metric.generation': 'Generation',
-  'settings.tts.metric.cancel': 'Cancel',
-}[key] || key)
+it('shows measured Genie timings and transport without turning null measurements into 0 ms', () => {
+  const snapshot = {
+    provider: 'genie-tts', available: true, last_load_ms: 1530, last_generation_ms: 0,
+    last_warmup_ms: null, streaming_transport: 'pcm_s16le' as const, streaming_sample_rate: 32000,
+    load_latency_summary: { total: { samples: 2, p50_ms: 1530, p95_ms: 1900 } },
+  }
+  const metrics = buildGenieRuntimeMetrics(snapshot, key => key)
+  expect(metrics).toHaveLength(14)
+  expect(metrics).toEqual(expect.arrayContaining([
+    { label: 'settings.tts.metric.transport', value: 'PCM · 32000 Hz' },
+    { label: 'settings.tts.metric.load', value: '1.53 s', detail: 'P50 1.53 s · P95 1.90 s · n=2' },
+    { label: 'settings.tts.metric.warmup', value: '—' },
+    { label: 'settings.tts.metric.generation', value: '0 ms' },
+  ]))
+  expect(buildGenieRuntimeMetrics({ ...snapshot, provider: 'openai-compatible' }, key => key)).toEqual([])
+})
 
-describe('tts runtime presentation', () => {
-  it('formats durations and latency summaries', () => {
-    expect(formatTtsDuration(1250, translate)).toBe('1.25s')
-    expect(formatTtsDuration(undefined, translate)).toBe('—')
-    expect(formatTtsLatencySummary({ samples: 2, p50_ms: 10, p95_ms: 20 }, translate)).toBe('P50 10ms · P95 20ms · n=2')
+it('keeps the invalid model directory and actual missing files, not the generic inventory', () => {
+  const error = [
+    "[Genie Error] Invalid ONNX model directory: 'shared-cache'",
+    '====================================',
+    'Missing base files: vits_fp16.bin',
+    'A valid model folder must contain at least the following files.',
+    '   - t2s_encoder_fp32.onnx',
+  ].join('\n')
+
+  expect(presentTtsFailure(error, true)).toEqual({
+    key: 'settings.tts.status.modelFiles',
+    detail: "[Genie Error] Invalid ONNX model directory: 'shared-cache'\n\nMissing base files: vits_fp16.bin",
   })
+})
 
-  it('projects runtime capabilities and metrics', () => {
-    const items = buildTtsRuntimeMetricItems({
-      provider: 'genie-tts',
-      streaming_transport: 'wav',
-      capabilities: {
-        provider: 'genie-tts',
-        locality: 'local',
-        output_transport: 'pcm_s16le',
-        input_text_streaming: true,
-        alignment: 'viseme',
-        cancellation: 'supported',
-      },
-      last_load_ms: 120,
-    } as never, translate)
-    expect(items[0]).toEqual({ label: 'Provider', value: 'Genie · settings.tts.locality.local', detail: '' })
-    expect(items[1].value).toBe('增量')
-    expect(items[2].value).toBe('PCM')
-    expect(items[5].value).toBe('120ms')
-  })
+it('gives different next steps for missing Genie reference material and a remote failure', () => {
+  expect(presentTtsFailure('TTS reference audio not found: sample.wav', true).key).toBe('settings.tts.status.referenceMissing')
+  expect(presentTtsFailure('Service returned no audio', false).key).toBe('settings.tts.status.remoteFailed')
 })

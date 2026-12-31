@@ -16,8 +16,10 @@ import (
 )
 
 type dependencyStamp struct {
-	Source    string `json:"source"`
-	Installed string `json:"installed"`
+	Source        string `json:"source"`
+	Installed     string `json:"installed"`
+	SourceStat    string `json:"sourceStat,omitempty"`
+	InstalledStat string `json:"installedStat,omitempty"`
 }
 
 func dependencyFingerprint(paths ...string) (string, error) {
@@ -58,8 +60,70 @@ func matchingDependencyStamp(path, source, installed string) bool {
 	return json.Unmarshal(data, &stamp) == nil && stamp.Source == source && stamp.Installed == installed
 }
 
-func saveDependencyStamp(path, source, installed string) error {
-	data, err := json.Marshal(dependencyStamp{Source: source, Installed: installed})
+func dependencyStatStamp(paths ...string) (string, error) {
+	hash := sha256.New()
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+		writeDependencyStat(hash, path, info)
+		if !info.IsDir() {
+			continue
+		}
+		err = filepath.WalkDir(path, func(current string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if current == path || entry.IsDir() || !isDependencyMetadataFile(current) {
+				return nil
+			}
+			metadataInfo, statErr := entry.Info()
+			if statErr != nil {
+				return statErr
+			}
+			writeDependencyStat(hash, current, metadataInfo)
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func writeDependencyStat(hash interface{ Write([]byte) (int, error) }, path string, info os.FileInfo) {
+	_, _ = fmt.Fprintf(hash, "%s\x00%d\x00%d\x00%d\x00", filepath.ToSlash(path), info.Size(), info.ModTime().UnixNano(), info.Mode())
+}
+
+func isDependencyMetadataFile(path string) bool {
+	for _, part := range strings.Split(filepath.ToSlash(path), "/") {
+		if strings.HasSuffix(part, ".dist-info") || strings.HasSuffix(part, ".egg-info") {
+			return true
+		}
+	}
+	return false
+}
+
+func matchingDependencyStatStamp(path, sourceStat, installedStat string) bool {
+	if sourceStat == "" || installedStat == "" {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var stamp dependencyStamp
+	return json.Unmarshal(data, &stamp) == nil &&
+		stamp.SourceStat == sourceStat && stamp.InstalledStat == installedStat
+}
+
+func saveDependencyStamp(path, source, installed string, statStamps ...string) error {
+	stamp := dependencyStamp{Source: source, Installed: installed}
+	if len(statStamps) >= 2 {
+		stamp.SourceStat, stamp.InstalledStat = statStamps[0], statStamps[1]
+	}
+	data, err := json.Marshal(stamp)
 	if err != nil {
 		return err
 	}
@@ -102,16 +166,23 @@ func (r *commandRunner) syncRuntimeDependencies(ctx context.Context, profile str
 }
 
 func (r *commandRunner) syncNodeDependencies(ctx context.Context, name, directory string) error {
+	sourcePaths := []string{filepath.Join(directory, "package.json"), filepath.Join(directory, "package-lock.json")}
+	modules := filepath.Join(directory, "node_modules")
+	installedPath := filepath.Join(modules, ".package-lock.json")
+	stampPath := filepath.Join(r.cfg.rootDir, ".runtime", "dependency-state", filepath.Base(directory)+".json")
+	sourceStat, _ := dependencyStatStamp(sourcePaths...)
+	installedStat, _ := dependencyStatStamp(installedPath)
+	if matchingDependencyStatStamp(stampPath, sourceStat, installedStat) {
+		return nil
+	}
 	if !nodeManifestMatchesLock(directory) {
 		return fmt.Errorf("%s的 package.json 与 package-lock.json 不一致，请先同步依赖锁文件", name)
 	}
-	source, err := dependencyFingerprint(filepath.Join(directory, "package.json"), filepath.Join(directory, "package-lock.json"))
+	source, err := dependencyFingerprint(sourcePaths...)
 	if err != nil {
 		return fmt.Errorf("读取%s依赖锁文件失败: %w", name, err)
 	}
-	modules := filepath.Join(directory, "node_modules")
-	stampPath := filepath.Join(r.cfg.rootDir, ".runtime", "dependency-state", filepath.Base(directory)+".json")
-	installed, _ := dependencyFingerprint(filepath.Join(modules, ".package-lock.json"))
+	installed, _ := dependencyFingerprint(installedPath)
 	matches := nodeDependenciesMatch(directory)
 	if !matches {
 		if !r.cfg.autoInstall || r.cfg.checkOnly {
@@ -147,11 +218,13 @@ func (r *commandRunner) syncNodeDependencies(ctx context.Context, name, director
 		return nil
 	}
 	if !r.cfg.checkOnly && r.cfg.autoInstall {
-		installed, err = dependencyFingerprint(filepath.Join(modules, ".package-lock.json"))
+		installed, err = dependencyFingerprint(installedPath)
 		if err != nil {
 			return err
 		}
-		return saveDependencyStamp(stampPath, source, installed)
+		sourceStat, _ = dependencyStatStamp(sourcePaths...)
+		installedStat, _ = dependencyStatStamp(installedPath)
+		return saveDependencyStamp(stampPath, source, installed, sourceStat, installedStat)
 	}
 	return nil
 }
@@ -250,12 +323,7 @@ func (r *commandRunner) syncPythonDependencies(ctx context.Context, profile stri
 		lockName = strings.Replace(lockName, "core-", "", 1)
 	}
 	lockPath := filepath.Join(r.cfg.pythonDir, lockName)
-	source, err := dependencyFingerprint(lockPath,
-		filepath.Join(r.cfg.pythonDir, "scripts", "check_installed_lock.py"),
-		filepath.Join(r.cfg.pythonDir, "scripts", "check_requirements_lock.py"))
-	if err != nil {
-		return err
-	}
+	sourcePaths := []string{lockPath, filepath.Join(r.cfg.pythonDir, "scripts", "check_installed_lock.py"), filepath.Join(r.cfg.pythonDir, "scripts", "check_requirements_lock.py")}
 	venv := filepath.Join(r.cfg.pythonDir, ".venv")
 	stampPath := filepath.Join(r.cfg.rootDir, ".runtime", "dependency-state", "python.json")
 	sites, _ := filepath.Glob(filepath.Join(venv, "lib", "python*", "site-packages"))
@@ -263,6 +331,15 @@ func (r *commandRunner) syncPythonDependencies(ctx context.Context, profile stri
 		sites = []string{filepath.Join(venv, "Lib", "site-packages")}
 	}
 	installedPaths := append([]string{filepath.Join(venv, "pyvenv.cfg")}, sites...)
+	sourceStat, _ := dependencyStatStamp(sourcePaths...)
+	installedStat, _ := dependencyStatStamp(installedPaths...)
+	if matchingDependencyStatStamp(stampPath, sourceStat, installedStat) {
+		return nil
+	}
+	source, err := dependencyFingerprint(sourcePaths...)
+	if err != nil {
+		return err
+	}
 	installed, _ := dependencyFingerprint(installedPaths...)
 	if matchingDependencyStamp(stampPath, source, installed) {
 		return nil
@@ -315,7 +392,9 @@ func (r *commandRunner) syncPythonDependencies(ctx context.Context, profile stri
 		if err != nil {
 			return err
 		}
-		return saveDependencyStamp(stampPath, source, installed)
+		sourceStat, _ = dependencyStatStamp(sourcePaths...)
+		installedStat, _ = dependencyStatStamp(installedPaths...)
+		return saveDependencyStamp(stampPath, source, installed, sourceStat, installedStat)
 	}
 	return nil
 }

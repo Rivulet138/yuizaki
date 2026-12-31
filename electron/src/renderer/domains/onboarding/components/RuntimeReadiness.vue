@@ -24,22 +24,28 @@
       </details>
     </AsyncState>
     <p v-if="actionError || (snapshot && loadError)" role="alert">{{ actionError || loadError }}</p>
+    <details ref="deviceChecks">
+      <summary>{{ t('onboarding.voiceCheck.title') }}</summary>
+      <VoiceSelfCheck @device-reported="refresh(false)" />
+    </details>
   </section>
 </template>
 
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import 'element-plus/es/components/button/style/css'
-import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ONBOARDING_DEVICE_PROBE_IDS, type OnboardingProbeId, type OnboardingRepairActionId } from '@/../shared/onboarding-readiness'
 import { t } from '@/i18n'
 import AsyncState from '@/shared/components/feedback/AsyncState.vue'
 import OnboardingReadinessRail from './OnboardingReadinessRail.vue'
+import VoiceSelfCheck from './VoiceSelfCheck.vue'
 import { useReadinessCheck } from '../useReadinessCheck'
 
 const route = useRoute()
 const router = useRouter()
+const deviceChecks = ref<HTMLDetailsElement | null>(null)
 const { api, snapshot, loading, loadError, actionError, action, busy, starting, cancellable, start, stop, refresh, run, cancel } = useReadinessCheck()
 const issues = computed(() => (snapshot.value?.probes ?? []).filter(probe => probe.status !== 'ready').map(probe =>
   probe.repairActionId === 'backend.retry' ? { ...probe, repairActionId: null } : probe,
@@ -57,10 +63,15 @@ const retry = () => {
 }
 const repair = (actionId: OnboardingRepairActionId, probeId: OnboardingProbeId) => {
   if (actionId.startsWith('navigate:')) {
+    if (ONBOARDING_DEVICE_PROBE_IDS.some(id => id === probeId) && deviceChecks.value) {
+      deviceChecks.value.open = true
+      deviceChecks.value.scrollIntoView({ block: 'nearest' })
+      return
+    }
     const name = actionId.slice('navigate:'.length)
     const section = probeId.startsWith('llm.') ? 'llm'
       : probeId === 'asr.runtime' ? 'asr'
-        : probeId === 'tts.status' || ONBOARDING_DEVICE_PROBE_IDS.some(id => id === probeId) ? 'voice'
+        : probeId === 'tts.status' ? 'voice'
           : probeId === 'memory.status' ? 'memory' : undefined
     return router.push({ name, params: { workspaceId: route.params.workspaceId || 'default' }, query: name === 'settings' ? { section } : {} })
   }

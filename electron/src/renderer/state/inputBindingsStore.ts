@@ -84,6 +84,7 @@ const saveBrowserSettings = (settings: InputBindingSettings): void => {
     window.localStorage.setItem(BROWSER_STORAGE_KEY, JSON.stringify(settings))
   } catch {
     state.error = t('misc.browserCannotSaveShortcuts')
+    throw new Error(state.error)
   }
 }
 
@@ -92,6 +93,7 @@ const saveBrowserShortcutsEnabled = (enabled: boolean): void => {
     window.localStorage.setItem(BROWSER_SCOPE_STORAGE_KEY, enabled ? 'enabled' : 'disabled')
   } catch {
     state.error = t('misc.browserCannotSaveInputScope')
+    throw new Error(state.error)
   }
 }
 
@@ -174,6 +176,7 @@ const reset = async (): Promise<InputBindingSnapshot | null> => {
 const setBrowserShortcutsEnabled = (enabled: boolean): void => {
   state.browserShortcutsEnabled = Boolean(enabled)
   saveBrowserShortcutsEnabled(state.browserShortcutsEnabled)
+  state.error = ''
 }
 
 const markBrowserAction = (action: BrowserInputAction): void => {
