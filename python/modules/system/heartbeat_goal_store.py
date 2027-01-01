@@ -52,6 +52,4 @@ class HeartbeatGoalStore:
         if not all(_is_finite_number(value.get(key)) for key in numeric if key in value):
             return False
         expires_at = value.get("expires_at")
-        if expires_at is not None and not _is_finite_number(expires_at):
-            return False
-        return True
+        return not (expires_at is not None and not _is_finite_number(expires_at))

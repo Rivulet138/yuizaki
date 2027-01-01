@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -31,7 +31,7 @@ def register_memory_lifecycle_routes(
       raise HTTPException(status_code=404, detail="memory document not found")
     ensure_doc_scope_access(existing, session_id=payload.session_id)
     metadata = dict(existing.metadata or {})
-    now = datetime.now().isoformat()
+    now = datetime.now(UTC).isoformat()
     metadata['soft_forgotten'] = True
     metadata['soft_forgotten_at'] = now
     if payload.turn_id:

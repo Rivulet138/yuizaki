@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import threading
 from collections import deque
-from modules.system.experience_metrics import percentile
 
+from modules.system.experience_metrics import percentile
 
 _LATENCY_LOCK = threading.Lock()
 _LOAD_LATENCY_SAMPLES: dict[str, deque[float]] = {

@@ -231,7 +231,7 @@ class SettingsAPIRuntime(SettingsAPIReads):
                                 status.state = "failed"
                                 status.error = "runtime_reload_cancelled"
                         raise
-                    except Exception:  # noqa: BLE001 - isolate asynchronous provider failures
+                    except Exception:  # noqa: BLE001
                         failed = reload_sections if config_applied else changed
                         for section in failed:
                             status = self._reload_status[section]

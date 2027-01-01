@@ -86,7 +86,7 @@ def build_svc_convert_handler(
                 pitch=_optional_int(data.get("transpose")),
             )
             await sio.emit(SVCEvents.DONE, result, to=sid)
-        except Exception as exc:  # noqa: BLE001 - keep provider details out of the protocol
+        except Exception as exc:  # noqa: BLE001
             log.error("[SIO] SVC convert failed: %s", exc)
             await sio.emit(SVCEvents.DONE, {
                 "status": "failed",

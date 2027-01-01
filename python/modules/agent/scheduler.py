@@ -18,7 +18,7 @@ from .models import SchedulerRunRecord
 from .pipeline import AgentPipeline
 from .route_policy import resolve_schedule_route
 from .schedule_store import ScheduledTask, ScheduleStore
-from .scheduler_run_state import SchedulerRunStateMixin, _TERMINAL_RUN_STATUSES
+from .scheduler_run_state import _TERMINAL_RUN_STATUSES, SchedulerRunStateMixin
 
 logger = logging.getLogger(__name__)
 
@@ -429,7 +429,7 @@ class AgentScheduler(SchedulerRunStateMixin):
                 try:
                     from .context import get_runtime_bindings
                     bindings = get_runtime_bindings(ctx)
-                except Exception:  # noqa: BLE001 - optional relationship bindings must not fail a run
+                except Exception:  # noqa: BLE001
                     bindings = None
                 relationship_writer = bindings.relationship_event_writer if bindings is not None else None
                 if relationship_writer:
@@ -488,7 +488,7 @@ class AgentScheduler(SchedulerRunStateMixin):
             else:
                 self._emit_event(run, task, "cancelled", reason="cancelled")
             raise
-        except Exception:  # noqa: BLE001 - scheduler must persist a safe terminal projection
+        except Exception:  # noqa: BLE001
             task.last_status = "error:scheduled_task_exception"
             task.last_request_id = str(getattr(ctx, "request_id", None) or run.request_id) if ctx is not None else run.request_id
             task.last_run_summary = "scheduled task failed; inspect the local log"

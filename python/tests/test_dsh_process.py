@@ -7,6 +7,7 @@ import signal
 import sys
 import time
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 from modules.agent import dsh_process
@@ -398,7 +399,7 @@ async def test_close_guard_alone_kills_owned_process() -> None:
 @pytest.mark.skipif(os.name != "nt", reason="Windows Job Objects")
 def test_windows_assignment_failure_closes_both_handles(monkeypatch) -> None:
     class Api:
-        closed = []
+        closed: ClassVar[list[int]] = []
         def CreateJobObjectW(self, *args):
             return 111
         def SetInformationJobObject(self, *args):

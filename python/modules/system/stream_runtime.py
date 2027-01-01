@@ -19,8 +19,8 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .obs_websocket import ObsWebSocketAdapter
-from .stream_execution_runtime import StreamExecutionMixin
 from .stream_event_queue import StreamEventQueueMixin
+from .stream_execution_runtime import StreamExecutionMixin
 from .stream_platforms import (
     TwitchChatAdapter,
     TwitchEventIngress,

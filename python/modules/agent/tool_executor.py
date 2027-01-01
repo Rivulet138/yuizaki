@@ -44,7 +44,7 @@ class ToolExecutor(ToolExecutionFlowMixin):
             return False
         try:
             return bool(signal.is_set()) if hasattr(signal, "is_set") else bool(signal()) if callable(signal) else bool(signal)
-        except Exception:  # noqa: BLE001 - a broken cancellation signal fails closed
+        except Exception:  # noqa: BLE001
             # A broken cancellation signal must fail closed.
             return True
 
@@ -102,7 +102,7 @@ class ToolExecutor(ToolExecutionFlowMixin):
             return
         try:
             self.outcome_observer(success)
-        except Exception:  # noqa: BLE001 - metrics observers cannot affect execution
+        except Exception:  # noqa: BLE001
             return
 
     def _evaluate_policy(

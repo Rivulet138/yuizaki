@@ -102,7 +102,7 @@ class SVCClient:
 
         try:
             audio_bytes = base64.b64decode(audio_base64)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return {"status": "error", "error": f"Failed to decode audio: {exc}"}
 
         input_path = Path(tempfile.gettempdir()) / f"yuizaki_svc_in_{generation_id}.wav"
@@ -134,7 +134,7 @@ class SVCClient:
 
     def _service_convert_url(self) -> str:
         base = self._base_url.rstrip("/")
-        if base.endswith("/convert") or base.endswith("/svc/convert"):
+        if base.endswith(("/convert", "/svc/convert")):
             return base
         return f"{base}/convert"
 

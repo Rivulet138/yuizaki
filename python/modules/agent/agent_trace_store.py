@@ -238,7 +238,7 @@ class AgentTraceStore:
                 # Rewrite legacy records after coercion so raw secrets do not
                 # remain on disk once the trace store has been opened.
                 self.save()
-        except Exception as exc:  # noqa: BLE001 - corrupt trace files must fail open.
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to load agent trace store: %s", exc)
             self.data = {"planner": [], "steps": [], "scheduler": [], "runtime_loop": []}
             self._projection_keys = set()

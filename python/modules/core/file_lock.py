@@ -18,7 +18,7 @@ from pathlib import Path
 def exclusive_file_lock(lock_path: Path) -> Iterator[None]:
     """Serialize read-modify-write across processes on Windows and POSIX."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(lock_path, "a+b")  # noqa: SIM115 - closed in the finally block
+    handle = open(lock_path, "a+b")  # noqa: SIM115
     try:
         if os.name == "nt":
             import msvcrt

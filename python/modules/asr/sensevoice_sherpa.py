@@ -87,7 +87,7 @@ class SherpaOnnxOnlineClient:
             )
         except ImportError:
             logger.warning("sherpa-onnx is not installed; online ASR disabled")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._recognizer = None
             logger.error(
                 "sherpa-onnx online ASR init failed; use a Zipformer2 CTC streaming model, not SenseVoice: %s",
@@ -136,7 +136,7 @@ class SherpaOnnxOnlineClient:
                 )
                 logger.info("sherpa-onnx online ASR model loaded on demand")
                 return True
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._available = False
                 logger.error("sherpa-onnx online ASR init failed: %s", exc)
                 return False
@@ -236,7 +236,7 @@ class SherpaOnnxSenseVoiceClient:
         except ImportError:
             self._available = False
             logger.warning("sherpa-onnx is not installed; ASR disabled")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._available = False
             logger.error("sherpa-onnx SenseVoice init failed: %s", exc)
 
@@ -284,7 +284,7 @@ class SherpaOnnxSenseVoiceClient:
                 )
                 logger.info("sherpa-onnx SenseVoice model loaded on demand")
                 return True
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._available = False
                 logger.error("sherpa-onnx SenseVoice init failed: %s", exc)
                 return False
@@ -326,7 +326,7 @@ class SherpaOnnxSenseVoiceClient:
     async def transcribe(self, audio: np.ndarray) -> dict[str, object]:
         try:
             result = await asyncio.to_thread(self.generate, input=audio, language=self._language)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("sherpa-onnx SenseVoice transcription error: %s", exc)
             return {"status": "error", "error": str(exc)}
         if not result:

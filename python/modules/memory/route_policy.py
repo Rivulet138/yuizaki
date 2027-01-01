@@ -18,7 +18,7 @@ from .vector_store import Document, MemoryType
 
 
 def build_memory_metadata(payload: dict[str, Any], *, layer: str, scope: str, memory_type: str, importance: float) -> dict[str, Any]:
-  now = datetime.now().isoformat()
+  now = datetime.now(UTC).isoformat()
   session_id = _normalize_optional_session_id(payload.get('session_id'))
   workspace_id = _normalize_optional_workspace_id(payload.get('workspace_id'))
   metadata = {
@@ -128,7 +128,7 @@ def _append_audit(metadata: dict[str, Any], *, action: str, reason: str | None =
   history = metadata.get('audit')
   audit = list(history) if isinstance(history, list) else []
   event: dict[str, Any] = {
-    'at': datetime.now().isoformat(),
+    'at': datetime.now(UTC).isoformat(),
     'action': action,
     'actor': 'memory-api',
   }

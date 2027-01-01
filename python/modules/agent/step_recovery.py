@@ -140,8 +140,7 @@ class StepRecoveryMixin:
         now = time.time()
         failed_step = next((step for step in steps if getattr(step, "id", None) == failure.step_id), None)
         durable_read = isinstance(failed_step, ToolStep) and self._is_durable_read_step(ctx, failed_step)
-        if self._recovery_store is not None:
-            if isinstance(failed_step, ToolStep):
+        if self._recovery_store is not None and isinstance(failed_step, ToolStep):
                 try:
                     try:
                         recovery_plan_hash = plan_hash(steps)
@@ -330,7 +329,7 @@ class StepRecoveryMixin:
             context = factory(rebuilt)
             if inspect.isawaitable(context):
                 context = await context
-        except Exception:  # noqa: BLE001 - runtime availability is reported without details.
+        except Exception:  # noqa: BLE001
             return {"ok": False, "error": "recovery_context_unavailable", "retryable": True}
         if not isinstance(context, AgentRequestContext):
             store.finish(
@@ -375,7 +374,7 @@ class StepRecoveryMixin:
         typed_execute_recovery: ExecuteRecovery = cast(ExecuteRecovery, execute_recovery)
         try:
             commit = await typed_execute_recovery(context, runner)
-        except Exception:  # noqa: BLE001 - TurnService persists unknown effect when runner began.
+        except Exception:  # noqa: BLE001
             return {"ok": False, "error": "recovery_resume_failed", "retryable": True}
         result = commit.result
         safe_result = {

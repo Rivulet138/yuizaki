@@ -100,5 +100,5 @@ async def project_tool_success_to_relationship(
                     },
                 ).to_dict(),
             )
-    except Exception:  # noqa: BLE001 - relationship projection is best-effort
+    except Exception:  # noqa: BLE001
         return

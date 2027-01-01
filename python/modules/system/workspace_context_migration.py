@@ -50,7 +50,7 @@ def _write_json(path: Path, payload: dict[str, Any]) -> str | None:
 def _existing_workspace_ids(repo: Any) -> set[str] | None:
     try:
         workspaces = repo.list_workspaces()
-    except Exception as exc:  # noqa: BLE001 - caller degrades to no-op
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Could not list workspaces for legacy context import: %s", exc)
         return None
     return {
@@ -99,7 +99,7 @@ def import_legacy_workspace_contexts(repo: Any, store: Any) -> dict[str, int]:
                 context,
                 int(entry.get("revision") or 0),
             )
-        except Exception as exc:  # noqa: BLE001 - reported, retried next start
+        except Exception as exc:  # noqa: BLE001
             summary["failed"] += 1
             logger.warning("Failed to import context for workspace %s: %s", workspace_id, exc)
             continue

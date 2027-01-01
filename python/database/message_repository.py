@@ -198,10 +198,7 @@ class MessageRepositoryMixin:
         except IntegrityError as exc:
             session.rollback()
             if normalized_turn_key is not None:
-                try:
-                    existing_pair = load_existing_pair()
-                except DatabaseError:
-                    raise
+                existing_pair = load_existing_pair()
                 if existing_pair is not None:
                     logger.info("Message pair already committed for turn key: %s", normalized_turn_key)
                     return existing_pair

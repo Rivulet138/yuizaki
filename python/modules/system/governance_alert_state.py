@@ -32,7 +32,7 @@ class GovernanceAlertStateStore:
                 if isinstance(key, str) and _is_json_object(value):
                     next_state[key] = {str(item_key): item_value for item_key, item_value in value.items()}
             self.state = next_state
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.logger.warning("Failed to load governance alert state: %s", exc)
             self.state = {}
 
@@ -43,5 +43,5 @@ class GovernanceAlertStateStore:
                 json.dumps(self.state, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.logger.warning("Failed to save governance alert state: %s", exc)

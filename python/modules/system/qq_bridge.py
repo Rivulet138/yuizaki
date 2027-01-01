@@ -48,7 +48,7 @@ PENDING = "awaiting_scan"
 
 try:  # optional: enables inline QR and readable login failures
     from winpty import PtyProcess as _PtyProcess  # type: ignore[import-not-found]
-except Exception:  # pragma: no cover - absence is the common case
+except Exception:  # pragma: no cover - absence is the common case  # noqa: BLE001
     _PtyProcess = None
 CONNECTED = "connected"
 _STATE_ORDER = ("not_installed", "installed", "starting", PENDING, CONNECTED, "failed", "stopped")
@@ -512,7 +512,7 @@ class QqBridgeSupervisor:
             return False
         try:
             pty = factory.spawn(command[0], cwd=cwd)
-        except Exception as exc:  # pragma: no cover - depends on the backend
+        except Exception as exc:  # pragma: no cover - depends on the backend  # noqa: BLE001
             self._last_error = f"qq_bridge_capture_unavailable: {exc}"
             return False
         self._pty = pty
@@ -524,7 +524,7 @@ class QqBridgeSupervisor:
             while True:
                 try:
                     chunk = pty.read(4096)
-                except Exception:
+                except Exception:  # noqa: BLE001
                     break
                 if not chunk:
                     # Empty means "nothing yet" for a live pty and EOF for a dead
@@ -570,7 +570,7 @@ class QqBridgeSupervisor:
         if self._pty is not None:
             try:
                 return bool(self._pty.isalive())
-            except Exception:
+            except Exception:  # noqa: BLE001
                 # An unavailable liveness probe does not confirm process exit.
                 return True
         if self._process is None:
@@ -614,7 +614,7 @@ class QqBridgeSupervisor:
         return self._login_info() is not None
 
 
-_ANSI = re.compile(r"\[[0-9;?]*[a-zA-Z]")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[a-zA-Z]")
 _BLOCK_CHARS = "█▀▄▌▐░▒▓"
 
 
@@ -664,7 +664,7 @@ def detect_login_failure(text: str) -> str | None:
 def _pty_is_alive(pty: _BridgePty) -> bool:
     try:
         return bool(pty.isalive())
-    except Exception:
+    except Exception:  # noqa: BLE001
         return False
 
 

@@ -17,8 +17,8 @@ from modules.ocr.recognizer import OCRClient
 from modules.svc.converter import SVCClient
 from modules.tts.synthesizer import TTSClient
 from socket_events import SystemEvents
-from socket_server_proactive import dispatch_plugin_proactive_message
 from socket_server_payloads import _event_payload
+from socket_server_proactive import dispatch_plugin_proactive_message
 from socket_server_schedule import build_schedule_context
 from socket_server_transport import JsonDict
 from socket_server_tts import forward_tts_message, schedule_tts_for_generation

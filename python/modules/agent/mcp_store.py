@@ -68,7 +68,7 @@ class MCPStoreMixin:
             return result
         except MCPToolError:
             raise
-        except Exception:  # noqa: BLE001 - retain the existing sanitized error boundary
+        except Exception:  # noqa: BLE001
             raise MCPToolError("mcp_error:vault_unavailable") from None
 
     def _vault_read(self, reference: str) -> dict[str, Any]:
@@ -173,7 +173,7 @@ class MCPStoreMixin:
             for name in list(self.servers):
                 try:
                     self._sync_server_tools(name)
-                except Exception:  # noqa: BLE001 - retain the existing sanitized error boundary
+                except Exception:  # noqa: BLE001
                     _manager_compat("logger").warning("MCP tool re-sync failed for %s after store recovery", name, exc_info=True)
 
     def _quarantine_store_pointer(self, exc: BaseException) -> bool:
@@ -268,7 +268,7 @@ class MCPStoreMixin:
             if self._vault_configured() and self._vault_reference is None or store_changed:
                 self._save_store_locked()
             self._store_pending = False
-        except Exception as exc:  # noqa: BLE001 - retain the existing fail-closed load boundary
+        except Exception as exc:  # noqa: BLE001
             self._vault_error = _manager_compat("_safe_exception_code")(exc)
             _manager_compat("logger").warning("MCP server store load failed (%s)", self._vault_error)
             if self._vault_configured():

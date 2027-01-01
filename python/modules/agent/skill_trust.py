@@ -232,7 +232,7 @@ class SkillTrustStore:
                 return False
             try:
                 return bool(verifier(canonical, signature, key_id))
-            except Exception:  # noqa: BLE001 - verifier failures must fail closed
+            except Exception:  # noqa: BLE001
                 return False
 
         return _verify

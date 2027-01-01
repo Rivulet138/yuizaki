@@ -117,7 +117,7 @@ class ObsWebSocketAdapter:
                 "obsWebSocketVersion": data.get("obsWebSocketVersion"),
                 "obsVersion": data.get("obsVersion"),
             }
-        except Exception as exc:  # noqa: BLE001 - provider libraries expose varied socket errors
+        except Exception as exc:  # noqa: BLE001
             return {
                 "status": "unreachable",
                 "code": "obs_probe_failed",

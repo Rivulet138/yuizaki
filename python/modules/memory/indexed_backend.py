@@ -74,7 +74,7 @@ class IndexedMemoryBackend(IndexedMemoryQueryMixin, IndexedMemoryRebuildMixin):
                     generation_reader = cast(Callable[[str], set[str]], read_generation_ids)
                     indexed_ids = set(generation_reader(generation))
                 self._index_dirty = indexed_ids != authority_ids
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 self._index_dirty = True
                 logger.warning("Memory index generation validation failed; using SQLite authority: %s", exc)
 
@@ -97,7 +97,7 @@ class IndexedMemoryBackend(IndexedMemoryQueryMixin, IndexedMemoryRebuildMixin):
     def _best_effort_index(self, operation: str, callback: Callable[[], Any]) -> Any | None:
         try:
             return callback()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Memory index %s failed; SQLite authority remains valid: %s", operation, exc)
             return None
 
@@ -150,7 +150,7 @@ class IndexedMemoryBackend(IndexedMemoryQueryMixin, IndexedMemoryRebuildMixin):
                 else "live"
             )
             activate_generation(generation, applied_revision, self._embedding_config_revision())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._index_dirty = True
             logger.warning("Memory index %s failed; SQLite authority remains valid: %s", operation, exc)
 

@@ -201,7 +201,7 @@ def open_url(url: str) -> str:
     try:
         webbrowser.open(normalized_url)
         return f"Opened URL: {normalized_url}"
-    except Exception as exc:  # pragma: no cover - system dependent
+    except Exception as exc:  # pragma: no cover - system dependent  # noqa: BLE001
         raise LocalToolError(str(exc))
 
 

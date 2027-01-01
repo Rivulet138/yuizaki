@@ -372,7 +372,7 @@ class ActivityFrameService:
             raise ValueError("feedback requires feedbackId, jobId, requestId, sourceKind, and kind")
         latest_delivered = payload.get("latestDelivered", False)
         if not isinstance(latest_delivered, bool):
-            raise ValueError("latestDelivered must be a boolean")
+            raise ValueError("latestDelivered must be a boolean")  # noqa: TRY004 - preserve existing error contract
         if payload["sourceKind"] != SOURCE_KIND:
             raise ValueError("unknown proactive sourceKind")
         created, source_kind, cancelled = self.store.record_feedback(

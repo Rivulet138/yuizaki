@@ -10,7 +10,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger("yuizaki.state")
@@ -238,7 +238,7 @@ class GenerationManager:
             },
             "scorer": scorer,
             "basis": basis,
-            "updated_at": datetime.now().isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
         with self._lock_for(session_id):
             self._summary_quality_profile[session_id] = profile
@@ -274,7 +274,7 @@ class GenerationManager:
         detail: str = "",
     ) -> None:
         entry = {
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "session_id": session_id,
             "source": source,
             "outcome": outcome,
@@ -344,7 +344,7 @@ class GenerationManager:
             "scores": self._score_summary_quality(summary),
             "scorer": scorer,
             "basis": "rule-keywords",
-            "updated_at": datetime.now().isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         }
 
     def list_summary_session_ids(self) -> list[str]:
@@ -407,7 +407,7 @@ class GenerationManager:
             self._summary[session_id] = summary_text
             meta["rewrite_count"] = int(meta.get("rewrite_count", 0)) + 1
             meta["messages_since_rewrite"] = 0
-            meta["updated_at"] = datetime.now().isoformat()
+            meta["updated_at"] = datetime.now(UTC).isoformat()
             meta["source_revision"] = current_revision + 1
             self._summary_quality_profile[session_id] = self._score_summary_quality_profile(summary_text, scorer="rule")
         return True
@@ -466,7 +466,7 @@ class GenerationManager:
                 )
             self._summary[session_id] = combined
             meta["compression_count"] = int(meta.get("compression_count", 0)) + 1
-            meta["updated_at"] = datetime.now().isoformat()
+            meta["updated_at"] = datetime.now(UTC).isoformat()
             self._summary_quality_profile[session_id] = self._score_summary_quality_profile(
                 self._summary[session_id],
                 scorer="rule",

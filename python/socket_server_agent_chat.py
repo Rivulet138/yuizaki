@@ -308,7 +308,7 @@ def register_agent_chat_handler(server) -> None:
                             consent=consent,
                         )
                         captured_frame_id = _as_text(evidence.evidence_id) or None
-                    except Exception as exc:
+                    except Exception as exc:  # noqa: BLE001
                         logger.warning("Authorized visual perception failed closed: %s", exc)
                 else:
                     logger.warning("Authorized visual perception unavailable: TurnService is not active")

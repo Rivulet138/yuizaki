@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
-
 from modules.agent import mcp_manager
 from modules.agent.mcp_manager import MCPManager, MCPServerConfig
 from modules.tools.mcp_bridge import MCPToolError

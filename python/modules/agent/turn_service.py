@@ -15,46 +15,38 @@ from collections.abc import Awaitable, Callable, Mapping
 from copy import deepcopy
 from typing import Any, Literal
 
-from .context import (  # noqa: F401 - preserve the turn_service import surface
+from .context import (
     AgentPipelineResult,
     AgentRequestContext,
-    TerminalTurnOutcome,
 )
 from .perception import (
     PerceptionEvidence,
     PerceptionProviderRegistry,
     PerceptionRequest,
 )
-from .turn_context import (  # noqa: F401 - preserve the turn_service import surface
+from .turn_context import (
     TurnContextMixin,
-    _strict_json_value,
 )
 from .turn_contracts import (
-    VALID_TURN_TRIGGERS,  # noqa: F401 - preserve the turn_service import surface
     SemanticTurnRequest,
     TurnClaimer,
-    TurnClaimLostError,  # noqa: F401 - preserve the turn_service import surface
     TurnClaimReleaser,
     TurnClaimRenewer,
     TurnCommit,
     TurnContextBinder,
     TurnDispatcher,
-    TurnFinalizer,  # noqa: F401 - preserve the turn_service import surface
     TurnIdentityConflictError,
     TurnLoader,
     TurnPersister,
     TurnPorts,
     TurnReplayDeliverer,
     TurnRunner,
-    TurnStreamingRunner,  # noqa: F401 - preserve the turn_service import surface
     TurnTrigger,
     _optional_text,
 )
 from .turn_persistence import (
     TurnPersistenceMixin,
-    _await_durable,  # noqa: F401 - preserve the turn_service import surface
     _await_if_needed,
-    logger,  # noqa: F401 - preserve the turn_service import surface
 )
 
 _TURN_SERVICE_PERCEPTION_GRANT = object()

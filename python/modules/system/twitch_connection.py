@@ -163,7 +163,7 @@ class TwitchConnectionSupervisor:
             return
         try:
             connected = bool(self._connect())
-        except Exception as exc:  # noqa: BLE001 - transport failures become retry state.
+        except Exception as exc:  # noqa: BLE001
             self._schedule_retry(type(exc).__name__, now)
             return
         with self._state_lock:
@@ -200,7 +200,7 @@ class TwitchConnectionSupervisor:
             return
         try:
             self._close()
-        except Exception:  # noqa: BLE001 - transport close is best effort.
+        except Exception:  # noqa: BLE001
             return
 
     def _ensure_retry_worker(self) -> None:
@@ -302,11 +302,11 @@ class TwitchIrcTransport:
                 setter(1.0)
             for command in self._auth_commands():
                 socket.send(command)
-        except Exception:  # noqa: BLE001 - connection failure is surfaced through supervisor state.
+        except Exception:  # noqa: BLE001
             try:
                 if socket is not None:
                     socket.close()
-            except Exception as cleanup_error:  # noqa: BLE001 - best effort cleanup.
+            except Exception as cleanup_error:  # noqa: BLE001
                 _ = cleanup_error
             return False
         with self._lock:
@@ -325,7 +325,7 @@ class TwitchIrcTransport:
         if socket is not None:
             try:
                 socket.close()
-            except Exception as cleanup_error:  # noqa: BLE001 - best effort cleanup.
+            except Exception as cleanup_error:  # noqa: BLE001
                 _ = cleanup_error
         if reader is not None and reader is not current_thread():
             reader.join(timeout=2.0)
@@ -347,7 +347,7 @@ class TwitchIrcTransport:
                 break
             try:
                 raw = socket.recv()
-            except Exception as exc:  # noqa: BLE001 - websocket errors become reconnect state.
+            except Exception as exc:  # noqa: BLE001
                 error = type(exc).__name__
                 if "timeout" in error.lower():
                     continue
@@ -368,12 +368,12 @@ class TwitchIrcTransport:
                 if upper_line.startswith("PING"):
                     try:
                         socket.send("PONG :tmi.twitch.tv\r\n")
-                    except Exception as pong_error:  # noqa: BLE001 - reader will report disconnect on next recv.
+                    except Exception as pong_error:  # noqa: BLE001
                         error = type(pong_error).__name__
                     continue
                 try:
                     self.on_line(line)
-                except Exception as line_error:  # noqa: BLE001 - malformed lines do not stop the transport.
+                except Exception as line_error:  # noqa: BLE001
                     # A malformed provider line must not kill the transport.
                     error = f"line_handler:{type(line_error).__name__}"
             if disconnect_requested:

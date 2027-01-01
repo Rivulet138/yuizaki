@@ -5,17 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter
-from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
-
 from database.repository import (
     ContextRevisionConflict,
     DatabaseError,
     NotFoundError,
     validate_persona_overrides,
 )
+from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from modules.system.workspace_context_store import validate_context_payload
+from starlette.concurrency import run_in_threadpool
 
 
 def create_workspace_router(
@@ -125,8 +124,7 @@ def create_workspace_router(
         context_supplied = "context" in updates
         context = updates.pop("context", None)
         expected_revision = updates.pop("contextRevision", None)
-        if expected_revision is not None:
-            if isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 0:
+        if expected_revision is not None and (isinstance(expected_revision, bool) or not isinstance(expected_revision, int) or expected_revision < 0):
                 return JSONResponse({"error": "contextRevision_must_be_a_non_negative_integer"}, status_code=400)
         if context is not None and not isinstance(context, dict):
             return JSONResponse({"error": "context_must_be_a_json_object"}, status_code=400)

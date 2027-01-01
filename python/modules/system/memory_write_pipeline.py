@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from ..memory.expiry import normalize_memory_expiry
@@ -542,7 +542,7 @@ def normalize_relationship_memory_payload(
         "scope": scope,
         "importance": importance,
         "source": source_name,
-        "timestamp": datetime.now().isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
         "workspace_id": authoritative_workspace_id,
         "companion_id": companion_id,
         "event_type": event_type,
@@ -584,7 +584,7 @@ def normalize_relationship_memory_payload(
     metadata["candidate_id"] = stable_id
     audit = list(metadata.get("audit") or []) if isinstance(metadata.get("audit"), list) else []
     audit.append({
-        "at": datetime.now().isoformat(),
+        "at": datetime.now(UTC).isoformat(),
         "action": "create_candidate",
         "actor": "memory-write-pipeline",
     })

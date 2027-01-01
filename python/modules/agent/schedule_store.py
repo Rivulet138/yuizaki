@@ -54,7 +54,7 @@ class ScheduleStore:
                 for item in data
                 if isinstance(item, dict) and item.get("id")
             }
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to load schedule store: %s", exc)
             self.tasks = {}
 

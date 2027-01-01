@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from typing import Any
 
@@ -15,6 +16,8 @@ import httpx
 
 from ..tools.mcp_bridge import MCPToolError
 from .mcp_config import MCPServerConfig
+
+logger = logging.getLogger("yuizaki.mcp.sse")
 
 SSE_READY_TIMEOUT_SECONDS = 10.0
 
@@ -56,7 +59,7 @@ class SSEMixin:
                             json={"name": tool_name, "args": args, "requestId": request_id},
                         )
                 resp.raise_for_status()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 session["pending"].pop(request_id, None)
                 self._append_history(
                     server.name,
@@ -127,8 +130,7 @@ class SSEMixin:
         try:
             while not session["stop"].is_set():
                 try:
-                    async with httpx.AsyncClient(timeout=None) as client:
-                        async with client.stream("GET", url, headers=self._request_headers(server, {"Accept": "text/event-stream"})) as response:
+                    async with httpx.AsyncClient(timeout=None) as client, client.stream("GET", url, headers=self._request_headers(server, {"Accept": "text/event-stream"})) as response:
                             response.raise_for_status()
                             session["backoff_seconds"] = 1.0
                             event_name = "message"
@@ -162,7 +164,7 @@ class SSEMixin:
                                                 future = pending.get("future") if pending else None
                                                 if future and not future.done():
                                                     future.set_result(parsed)
-                                            except Exception as exc:
+                                            except Exception as exc:  # noqa: BLE001
                                                 self._append_history(server_name, "sse_event_parse_failed", "invalid tool-result payload", status="error", transport="sse", error=self._safe_exception_code(exc))
                                     event_name = "message"
                                     data_lines = []
@@ -171,7 +173,7 @@ class SSEMixin:
                                     event_name = line.split(":", 1)[1].strip() or "message"
                                 elif line.startswith("data:"):
                                     data_lines.append(line.split(":", 1)[1].lstrip())
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     code = self._safe_exception_code(exc)
                     telemetry["last_error"] = code
                     telemetry["reconnect_count"] += 1
@@ -226,5 +228,5 @@ class SSEMixin:
                 closing_task = asyncio.current_task()
                 if closing_task is not None and closing_task.cancelling():
                     raise
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("MCP SSE listener shutdown failed: %s", exc)

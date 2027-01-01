@@ -290,7 +290,10 @@ async def initialize_asr(service_config: ServiceConfig, logger: logging.Logger) 
     try:
         from ..asr.sensevoice import SenseVoiceClient
         from ..asr.sensevoice_service import SenseVoiceServiceClient
-        from ..asr.sensevoice_sherpa import SherpaOnnxOnlineClient, SherpaOnnxSenseVoiceClient
+        from ..asr.sensevoice_sherpa import (
+            SherpaOnnxOnlineClient,
+            SherpaOnnxSenseVoiceClient,
+        )
 
         provider = service_config.asr.provider.strip().lower()
         if provider in {"disabled", "none", "off"}:

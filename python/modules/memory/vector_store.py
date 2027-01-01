@@ -695,7 +695,7 @@ class VectorStore:
     if learned_enabled and self._reranker is not None:
       try:
         learned_scores = normalize_scores(self._reranker.score(query, [doc.text for doc in candidate_docs]))
-      except Exception as exc:
+      except Exception as exc:  # noqa: BLE001
         learned_enabled = False
         logger.warning("Learned memory reranker unavailable; using hybrid scores: %s", exc)
 

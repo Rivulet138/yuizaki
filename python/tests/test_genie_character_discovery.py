@@ -1,7 +1,10 @@
 import json
 from pathlib import Path
 
-from modules.system.service_discovery import _discover_tts, discover_genie_tts_characters
+from modules.system.service_discovery import (
+    _discover_tts,
+    discover_genie_tts_characters,
+)
 
 MODEL_FILES = (
     "t2s_encoder_fp32.bin",

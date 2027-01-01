@@ -44,7 +44,7 @@ def run_native_driver(
                 value = callback()
                 fence.raise_if_stopped()
             results.put((True, value), block=False)
-        except Exception as exc:  # noqa: BLE001 - adapter boundary normalizes all failures
+        except Exception as exc:  # noqa: BLE001
             try:
                 results.put((False, exc), block=False)
             except queue.Full:

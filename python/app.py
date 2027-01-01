@@ -213,7 +213,7 @@ def _apply_persisted_memory_config_before_backend_init() -> None:
         runtime_updates = validate_runtime_patch({"memory": memory_payload}).model_dump(exclude_none=True, exclude_unset=True)
         apply_runtime_config(cast(RuntimeConfig, config), runtime_updates)
         logger.info("Applied persisted memory settings before memory backend initialization")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to apply persisted memory settings before backend init: %s", exc)
 
 
@@ -368,7 +368,7 @@ async def _attempt_shutdown(label: str, cleanup: Callable[[], Awaitable[None]]) 
 
 @asynccontextmanager
 async def app_lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
-    global _llm_client, _vision_llm_client, _tts_client, _asr_manager, _svc_client, _ocr_client, _generation_mgr, _janitor_task, db_repo, settings_api, settings_manager, _retrieval_pipeline, _heartbeat_scheduler, _connector_recovery_controller
+    global _janitor_task, settings_api, settings_manager, _heartbeat_scheduler
     logger.info("Starting Yuizaki backend...")
     enforce_schema_policy()
 

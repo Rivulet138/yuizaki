@@ -77,7 +77,7 @@ def build_ocr_request_handler(
         try:
             result = await ocr_client.recognize_bytes(image_bytes)
             await sio.emit(ScreenshotEvents.RESULT, result, to=sid)
-        except Exception as exc:  # noqa: BLE001 - provider boundary
+        except Exception as exc:  # noqa: BLE001
             log.error("[SIO] OCR error: %s", exc)
             await sio.emit(ScreenshotEvents.RESULT, {
                 **correlation,

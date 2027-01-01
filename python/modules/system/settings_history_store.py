@@ -122,7 +122,7 @@ class SettingsHistoryStore:
 
     def append(self, snapshot: SettingsSnapshot) -> None:
         if not isinstance(snapshot, dict):
-            raise ValueError("settings snapshot must be a JSON object")
+            raise ValueError("settings snapshot must be a JSON object")  # noqa: TRY004 - preserve existing error contract
         sanitized = deepcopy(scrub_sensitive_settings(snapshot))
         with self._lock, exclusive_file_lock(self.lock_path):
             current = self._read()

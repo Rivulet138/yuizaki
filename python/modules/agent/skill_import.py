@@ -145,7 +145,7 @@ def _first_paragraph(body: str) -> str:
             if block:
                 break
             continue
-        if stripped.startswith("#") or stripped.startswith("```") or stripped.startswith("|"):
+        if stripped.startswith(("#", "```", "|")):
             if block:
                 break
             continue

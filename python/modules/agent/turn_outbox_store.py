@@ -5,7 +5,6 @@ import json
 from typing import Any
 
 
-
 class TurnOutboxStoreMixin:
     def pending_outbox(self, limit: int = 100) -> list[dict[str, Any]]:
         with self._lock, self._connect() as conn:

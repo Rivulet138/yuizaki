@@ -337,7 +337,7 @@ def create_realtime_router(
             session_id = str(payload.session_id or "").strip()
             try:
                 session_workspace_id = await run_in_threadpool(db_repo.get_session_workspace_id, session_id)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 return JSONResponse({"error": str(exc)}, status_code=400)
             if session_workspace_id != workspace_id:
                 return JSONResponse(

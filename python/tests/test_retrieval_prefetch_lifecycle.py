@@ -4,7 +4,6 @@ import asyncio
 from unittest.mock import Mock
 
 import pytest
-
 from modules.agent.context import AgentRequestContext
 from modules.agent.context_prefetch import ContextPrefetchCoordinator
 from modules.agent.context_stage import ContextStage

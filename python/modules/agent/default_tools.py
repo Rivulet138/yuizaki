@@ -15,7 +15,7 @@ def _web_search_envelope(args: dict) -> ToolResultEnvelope:
             source="builtin",
             tool_name="web_search",
         )
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return ToolResultEnvelope(
             success=False,
             content="",

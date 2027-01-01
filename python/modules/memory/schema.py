@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 MemoryLayer = str  # profile | working | episodic | relationship | reflective | semantic | session(legacy)
@@ -18,7 +18,7 @@ class MemoryRecord:
     session_id: str | None = None
     workspace_id: str | None = None
     metadata: dict[str, Any] = field(default_factory=dict)
-    created_at: str = field(default_factory=lambda: datetime.now().isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
     # Provenance is immutable origin context. Legacy records may leave these unset.
     source_kind: str | None = None
     source_id: str | None = None

@@ -21,7 +21,7 @@ def app_hooks(**bindings):
     names = {"_reload_memory_runtime", "_init_llm", "_init_llm_for_settings"}
     definitions = [node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name in names]
     namespace = {"asyncio": asyncio, "logger": logging.getLogger(__name__), **bindings}
-    exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), "exec"), namespace)  # noqa: S102 - execute only selected trusted local hook definitions, never app startup
+    exec(compile(ast.Module(body=definitions, type_ignores=[]), str(source), "exec"), namespace)  # noqa: S102
     return namespace
 
 

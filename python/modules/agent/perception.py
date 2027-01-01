@@ -172,9 +172,7 @@ class PerceptionConsentAuthority:
         )
         if scope[:8] != expected or time.time() >= scope[8]:
             return False
-        if spec.collection_mode == "user_selected" and request.selection_authority is not consent:
-            return False
-        return True
+        return not (spec.collection_mode == "user_selected" and request.selection_authority is not consent)
 
 
 def _payload_size(payload: Any) -> int:

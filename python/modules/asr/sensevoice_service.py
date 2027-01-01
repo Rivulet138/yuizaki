@@ -142,7 +142,7 @@ class SenseVoiceServiceClient:
             self._available = False
             logger.info("SenseVoice service unavailable at %s: %s", self._base_url, exc)
             return
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._model = None
             self._available = False
             logger.warning("SenseVoice service unavailable at %s: %s", self._base_url, exc)
@@ -222,7 +222,7 @@ class SenseVoiceServiceClient:
     async def transcribe(self, audio: np.ndarray) -> dict[str, object]:
         try:
             result = await asyncio.to_thread(self.generate, input=audio, language="auto")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("SenseVoice service transcription error: %s", exc)
             return {"status": "error", "error": str(exc)}
         if not result:
@@ -246,7 +246,7 @@ class SenseVoiceServiceClient:
 
     def _transcription_url(self) -> str:
         base = self._base_url.rstrip("/")
-        if base.endswith("/v1/audio/transcriptions") or base.endswith("/audio/transcriptions"):
+        if base.endswith(("/v1/audio/transcriptions", "/audio/transcriptions")):
             return base
         if base.endswith("/v1"):
             return f"{base}/audio/transcriptions"

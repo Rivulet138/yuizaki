@@ -1,5 +1,6 @@
 """Core modules: configuration, state management."""
 
+from .asr_pipeline_state import ASRPipeline
 from .config import (
     AppConfig,
     ASRConfig,
@@ -11,7 +12,6 @@ from .config import (
     config,
     public_config_snapshot,
 )
-from .asr_pipeline_state import ASRPipeline
 from .state import (
     Generation,
     GenerationManager,

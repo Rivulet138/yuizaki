@@ -5,12 +5,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Literal
 
+from database.repository import DatabaseError, NotFoundError
 from fastapi import APIRouter
+from modules.system.api_response import error_response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
-
-from database.repository import DatabaseError, NotFoundError
-from modules.system.api_response import error_response
 
 
 class CompanionVoiceProfile(BaseModel):

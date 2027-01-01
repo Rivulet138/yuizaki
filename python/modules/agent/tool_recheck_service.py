@@ -139,7 +139,7 @@ class ToolRecheckService:
                 "recheckError": "status_probe_timeout",
                 **verification_contract.to_event_data(),
             }
-        except Exception as exc:  # noqa: BLE001 - probe failure is user-visible, not a transport crash
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Tool recheck failed for %s: %s", tool_name, exc)
             status = "error"
             evidence = []

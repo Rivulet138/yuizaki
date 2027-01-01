@@ -281,5 +281,5 @@ async def _safe_send(ws: Any, gen: Any, msg: dict[str, Any]) -> None:
         return
     try:
         await ws.send_json(msg)
-    except Exception as exc:  # noqa: BLE001 - socket implementations expose varied send errors
+    except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to send TTS WS message: %s", exc)

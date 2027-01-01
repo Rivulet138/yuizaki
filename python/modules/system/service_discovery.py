@@ -114,7 +114,7 @@ async def _probe_json(url: str, timeout: float) -> tuple[bool, int | None, Any, 
         except ValueError:
             payload = None
         return response.status_code < 500, response.status_code, payload, "ok"
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
         return False, None, None, str(exc)
 
 

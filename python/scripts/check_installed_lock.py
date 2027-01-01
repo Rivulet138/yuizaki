@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def validate(lock: Path) -> list[str]:
     errors: list[str] = []
-    for _normalized_name, (specifier, display_name) in _parse_requirements(lock).items():
+    for (specifier, display_name) in _parse_requirements(lock).values():
         expected = specifier.removeprefix("==").strip()
         if not expected or expected == specifier:
             errors.append(f"{display_name}: lock entry is not an exact pin ({specifier})")

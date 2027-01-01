@@ -1,5 +1,4 @@
 import pytest
-
 from modules.llm.generation_parameters import (
     filter_generation_parameters,
     resolve_generation_capabilities,

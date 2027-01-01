@@ -20,7 +20,7 @@ def _validate_predicate(
     known_step_ids: set[str] | None = None,
     allow_implicit_source: bool = False,
 ) -> None:
-    from .plan_schema import PredicateNode, PREDICATE_OPERATORS
+    from .plan_schema import PREDICATE_OPERATORS, PredicateNode
 
     if value is None:
         return
@@ -89,6 +89,7 @@ def validate_plan(
     the single gate used before execution; no expression is evaluated.
     """
     from .plan_schema import (
+        RETRY_OWNERS,
         AgentStep,
         AnalysisStep,
         JoinStep,
@@ -96,7 +97,6 @@ def validate_plan(
         ScheduleStep,
         ToolStep,
         _TypedStepBase,
-        RETRY_OWNERS,
     )
     if not isinstance(steps, list):
         raise PlanValidationError("plan.steps must be a list")

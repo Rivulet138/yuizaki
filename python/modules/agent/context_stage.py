@@ -118,7 +118,7 @@ class ContextStage:
             ctx.extra["workspace_presets_loaded"] = True
         except ValueError:
             raise
-        except Exception as exc:  # noqa: BLE001 - optional preset degrades locally
+        except Exception as exc:  # noqa: BLE001
             log.warning("[pipeline] workspace preset loading failed: %s", exc)
 
     @staticmethod
@@ -158,7 +158,7 @@ class ContextStage:
                         if unsupported is None:
                             raise
                         prefetch_kwargs.pop(unsupported)
-            except Exception as exc:  # noqa: BLE001 - optional cache miss retries authoritative recall
+            except Exception as exc:  # noqa: BLE001
                 logging.getLogger(__name__).debug("Retrieval prefetch unavailable: %s", exc)
                 data = None
             prefetch_hit = data is not None
@@ -196,7 +196,7 @@ class ContextStage:
                 append_runtime_loop,
                 retrieval_trace=data.get("trace"),
             )
-        except Exception as exc:  # noqa: BLE001 - recall failure preserves text path
+        except Exception as exc:  # noqa: BLE001
             ctx.extra["rag_error"] = str(exc)
             append_runtime_loop(
                 ctx,

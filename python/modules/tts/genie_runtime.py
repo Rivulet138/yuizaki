@@ -21,7 +21,9 @@ def resolve_genie_character(
     configured = requested_character.strip()
     if configured:
         if not model_dir:
-            from genie_tts.PredefinedCharacter import CHARA_ALIAS_MAP  # type: ignore[import-untyped]
+            from genie_tts.PredefinedCharacter import (
+                CHARA_ALIAS_MAP,  # type: ignore[import-untyped]
+            )
 
             return CHARA_ALIAS_MAP.get(configured.lower(), configured)
         return configured

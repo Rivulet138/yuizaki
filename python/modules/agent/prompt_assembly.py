@@ -11,10 +11,18 @@ from ..pet_control import build_pet_control_prompt
 from ..system.relationship_policy import summarize_relationship_events
 from .interpret import InterpretResult
 from .world_book_prompt import (
-    build_world_book_prompt,
     bounded_keys as _world_book_bounded_keys,
+)
+from .world_book_prompt import (
+    build_world_book_prompt,
+)
+from .world_book_prompt import (
     entry_key_matches as _world_book_entry_key_matches,
+)
+from .world_book_prompt import (
     entry_matches as _world_book_entry_matches,
+)
+from .world_book_prompt import (
     entry_probability_allows as _world_book_entry_probability_allows,
 )
 
@@ -35,7 +43,7 @@ def _regex_supports_timeout(module: Any) -> bool:
         return True
     except TypeError:  # pragma: no cover - depends on the installed version
         return False
-    except Exception:
+    except Exception:  # noqa: BLE001
         # Any other failure means the keyword was accepted and the pattern ran.
         return True
 

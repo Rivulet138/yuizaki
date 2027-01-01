@@ -131,7 +131,7 @@ class QdrantVectorStore(VectorStore):
             "doc_id": doc.id,
             "text": doc.text,
             "metadata": doc.metadata,
-            "timestamp": doc.metadata.get("timestamp") or datetime.now().isoformat(),
+            "timestamp": doc.metadata.get("timestamp") or datetime.now(UTC).isoformat(),
             "type": doc.metadata.get("type"),
             "layer": doc.metadata.get("layer"),
             "scope": doc.metadata.get("scope"),
@@ -244,7 +244,7 @@ class QdrantVectorStore(VectorStore):
             overwrite_payload = getattr(self.client, "overwrite_payload", None)
             retrieve = getattr(self.client, "retrieve", None)
             if not callable(overwrite_payload) or not callable(retrieve):
-                raise AttributeError("qdrant_client_payload_update_unavailable")
+                raise AttributeError("qdrant_client_payload_update_unavailable")  # noqa: TRY004
             points = retrieve(
                 collection_name=self.collection_name,
                 ids=[point_id],
@@ -485,7 +485,7 @@ class QdrantVectorStore(VectorStore):
         if learned_enabled and self._reranker is not None:
             try:
                 learned_scores = normalize_scores(self._reranker.score(query, [doc.text for doc in candidate_docs]))
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 learned_enabled = False
                 logger.warning("Learned Qdrant reranker unavailable; using hybrid scores: %s", exc)
 
@@ -571,7 +571,7 @@ class QdrantVectorStore(VectorStore):
                     "indexed_vectors_count": int(getattr(info, "indexed_vectors_count", 0) or 0),
                 },
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("Qdrant health check failed: %s", exc)
             return MemoryBackendStatus(
                 backend=self.backend_name,

@@ -3,8 +3,6 @@ from __future__ import annotations
 from copy import deepcopy
 
 import pytest
-from sqlalchemy import create_engine
-
 from database.models import Base
 from database.repository import DatabaseRepository
 from modules.agent.prompt_assembly import (
@@ -14,6 +12,7 @@ from modules.agent.prompt_assembly import (
     build_prompt_assembly,
     neutralize_prompt_markers,
 )
+from sqlalchemy import create_engine
 
 
 def test_prompt_block_neutralizes_untrusted_block_markers() -> None:

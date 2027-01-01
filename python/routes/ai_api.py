@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import uuid
+from builtins import BaseExceptionGroup
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager
 from typing import Any, cast
@@ -34,7 +35,7 @@ def _collapse_exception_groups():
     except BaseException as exc:
         while isinstance(exc, BaseExceptionGroup) and len(exc.exceptions) == 1:
             exc = exc.exceptions[0]
-        raise exc
+        raise
 
 
 class _ChatStreamingResponse(StreamingResponse):
@@ -353,8 +354,8 @@ def create_ai_router(
                 turn_id=req.turn_id,
                 failed_step_id=req.failed_step_id,
             )
-        except Exception as exc:
-            logger.error("Recovery resume failed: %s", exc, exc_info=True)
+        except Exception:
+            logger.exception("Recovery resume failed")
             return error_response(code="recovery_resume_failed", message="Recovery resume failed", status_code=500)
         if not isinstance(result, dict):
             return error_response(code="recovery_resume_invalid", message="Recovery resume returned an invalid result", status_code=500)
@@ -534,7 +535,7 @@ def create_ai_router(
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
-                    logger.error("Chat error: %s", e, exc_info=True)
+                    logger.exception("Chat error")
                     error_payload = _stream_error_contract(
                         e,
                         request_id=request_id,
@@ -643,7 +644,7 @@ def create_ai_router(
                 response_payload["turn_commit"] = _commit_metadata(commit)
             return JSONResponse(response_payload)
         except Exception as e:
-            logger.error("Chat error: %s", e, exc_info=True)
+            logger.exception("Chat error")
             return error_response(code="chat_error", message=_chat_error_message(e), status_code=500)
 
     @router.post("/api/chat/translate")
@@ -698,13 +699,13 @@ def create_ai_router(
                 reasoning_effort=_as_text(options.get("reasoning_effort")) or None,
             )
             return {"translated_text": str(result.get("reply") or "").strip()}
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error("Translate error: %s", e)
             return error_response(code="translate_error", message="Translation failed", status_code=500)
 
     @router.post("/svc/convert")
     async def svc_convert(
-        file: UploadFile = File(...),
+        file: UploadFile = File(...),  # noqa: B008
         speaker_id: int | None = Form(None),
         pitch: int | None = Form(None),
     ):
@@ -735,7 +736,7 @@ def create_ai_router(
                 details={"max_bytes": MAX_SVC_UPLOAD_BYTES},
                 legacy_fields={"max_bytes": MAX_SVC_UPLOAD_BYTES},
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001
             logger.error("SVC error: %s", e)
             return error_response(code="svc_error", message="SVC conversion failed", status_code=500)
 

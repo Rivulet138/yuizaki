@@ -10,19 +10,31 @@ from socket_compositions import system as system_composition
 from socket_compositions import tool as tool_composition
 from socket_compositions import voice as voice_composition
 from socket_events import (
-    AudioEvents, PetEvents,
+    AudioEvents,
+    PetEvents,
 )
 from socket_handlers.audio import build_audio_chunk_handler
 from socket_handlers.llm import LLMRequestSupport
-from socket_server_payloads import (
-    _agent_result_payload, _as_int, _as_json_dict, _as_messages, _as_text,
-    _event_payload, _generation_identity, _optional_bool,
-    _optional_float, _prompt_mode, _request_identity, _request_option,
-    _request_prompt_profile, _request_response_mode, _request_tts_enabled,
-)
-from socket_server_security import _socket_auth_allowed
 from socket_server_agent_chat import register_agent_chat_handler
+from socket_server_payloads import (
+    _agent_result_payload,
+    _as_int,
+    _as_json_dict,
+    _as_messages,
+    _as_text,
+    _event_payload,
+    _generation_identity,
+    _optional_bool,
+    _optional_float,
+    _prompt_mode,
+    _request_identity,
+    _request_option,
+    _request_prompt_profile,
+    _request_response_mode,
+    _request_tts_enabled,
+)
 from socket_server_screenshots import register_screenshot_handler
+from socket_server_security import _socket_auth_allowed
 
 logger = logging.getLogger("socket-server")
 JsonDict = dict[str, object]

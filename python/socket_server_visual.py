@@ -11,7 +11,13 @@ from typing import Any
 from modules.agent.context import AgentRequestContext
 from modules.llm.client import LLMClient
 from socket_events import ScreenshotEvents
-from socket_server_payloads import _as_float, _as_int, _as_json_dict, _as_text, _optional_float
+from socket_server_payloads import (
+    _as_float,
+    _as_int,
+    _as_json_dict,
+    _as_text,
+    _optional_float,
+)
 from socket_server_visual_capture import (
     SocketVisualCaptureMixin,
 )
@@ -253,7 +259,7 @@ class VisualContextMixin(SocketVisualCaptureMixin, VisualPromptContextMixin):
             frame["ocr_text"] = text
             frame["ocr_blocks"] = blocks
             frame["ocr_latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             frame["ocr_status"] = "error"
             frame["ocr_error"] = type(exc).__name__
             frame["ocr_latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
@@ -408,7 +414,7 @@ class VisualContextMixin(SocketVisualCaptureMixin, VisualPromptContextMixin):
         except asyncio.CancelledError:
             self._complete_visual_job(frame, status='cancelled', phase='discarded', reason='analysis_cancelled')
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             analysis_latency_ms = max(0.0, (time.perf_counter() - started_at) * 1000)
             outcome = "error"
             latest = self._latest_visual_frames.get(sid)
@@ -440,7 +446,7 @@ class VisualContextMixin(SocketVisualCaptureMixin, VisualPromptContextMixin):
                     completed_frame = dict(latest)
                 try:
                     await self.sio.emit(ScreenshotEvents.RESULT, self._visual_result_payload(sid, completed_frame), to=sid)
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     logger.debug("Visual analysis completion emit failed for %s/%s: %s", sid, frame_id, exc)
             current = self._visual_analysis_tasks.get(sid)
             if current is asyncio.current_task():

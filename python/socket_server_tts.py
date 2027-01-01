@@ -175,7 +175,7 @@ async def run_streaming_tts(
                 )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - provider translation boundary
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[%s/%s] TTS preparation failed: %s",
                 generation_session_id,
@@ -258,7 +258,7 @@ async def schedule_tts_for_generation(
             )
         except asyncio.CancelledError:
             raise
-        except Exception as exc:  # noqa: BLE001 - fail closed for provider translation errors
+        except Exception as exc:  # noqa: BLE001
             logger.warning(
                 "[%s/%s] TTS translation failed: %s",
                 gen.session_id,

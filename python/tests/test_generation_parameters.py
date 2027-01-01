@@ -5,7 +5,6 @@ from copy import deepcopy
 
 import httpx
 import pytest
-
 from modules.core.state import Generation, GenerationManager
 from modules.llm import client as llm_client
 from modules.llm.client import LLMClient, _apply_generation_options

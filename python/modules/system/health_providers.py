@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from time import monotonic
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
+from time import monotonic
 from typing import Protocol, cast, runtime_checkable
 
 logger = logging.getLogger(__name__)
@@ -106,7 +106,7 @@ def build_app_runtime_health_providers(
                 reached = await asyncio.wait_for(preconnect_call(force=True), timeout=2.5)
             except TimeoutError:
                 return False, "LLM provider health probe timed out"
-            except Exception as exc:  # noqa: BLE001 - provider-specific transport failures
+            except Exception as exc:  # noqa: BLE001
                 return False, f"LLM provider unavailable: {exc}"
             snapshot_provider = getattr(client, "status_snapshot", None)
             snapshot = await _status_snapshot("llm.status_snapshot", snapshot_provider) if callable(snapshot_provider) else {}
@@ -130,7 +130,7 @@ def build_app_runtime_health_providers(
         if callable(snapshot_provider):
             try:
                 snapshot = await _status_snapshot("tts.status_snapshot", snapshot_provider)
-            except Exception as exc:  # noqa: BLE001 - status adapters are provider-defined
+            except Exception as exc:  # noqa: BLE001
                 return False, f"TTS status error: {exc}"
             if not isinstance(snapshot, Mapping):
                 return True, "TTS service healthy"
@@ -172,7 +172,7 @@ def build_app_runtime_health_providers(
             return False, "Database not initialized"
         try:
             stats = await asyncio.to_thread(repository.get_database_stats)
-        except Exception as exc:  # noqa: BLE001 - repository adapter boundary
+        except Exception as exc:  # noqa: BLE001
             return False, f"Database error: {exc}"
         return True, f"Database healthy ({stats.get('total_messages', 0)} messages)"
 

@@ -112,12 +112,12 @@ class ASRManager:
                 await self._handle_streaming_chunk(ws, session_id, mgr, asr, pcm16_bytes, event, is_final)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception:
                 # A sherpa stream can become invalid after a model/runtime
                 # error (for example a missing ONNX input). Drop only this
                 # session's stream so the next utterance starts cleanly and
                 # the Socket.IO event task does not fail noisily.
-                logger.error("[%s] streaming ASR reset after failure: %s", session_id, exc, exc_info=True)
+                logger.exception("[%s] streaming ASR reset after failure", session_id)
                 self.cleanup(session_id)
             return
 

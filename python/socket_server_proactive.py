@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from modules.agent.context import AgentRequestContext
+from socket_events import AgentEvents, LLMEvents, LLMFinalData, PetEvents, SystemEvents
 from socket_server_payloads import (
     _agent_result_payload,
     _as_text,
@@ -12,7 +13,6 @@ from socket_server_payloads import (
     _generation_identity,
     _proactive_session_id,
 )
-from socket_events import AgentEvents, LLMEvents, LLMFinalData, PetEvents, SystemEvents
 
 
 async def dispatch_plugin_proactive_message(

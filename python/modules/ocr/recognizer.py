@@ -104,7 +104,7 @@ class OCRClient:
                         "blocks": [],
                     }
                 return await asyncio.to_thread(self._recognize_sync, image_bytes, engine)
-        except Exception as exc:  # noqa: BLE001 - report OCR engine failures to callers
+        except Exception as exc:  # noqa: BLE001
             error_text = str(exc)
             now = time.monotonic()
             previous = self._last_error

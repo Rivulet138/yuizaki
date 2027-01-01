@@ -98,7 +98,7 @@ def register_memory_index_routes(
         job.recoverable = True
         state.status = "error"
         raise
-      except Exception as exc:
+      except Exception as exc:  # noqa: BLE001
         cancelled = cancel_event.is_set() or exc.__class__.__name__ == "MemoryIndexRebuildCancelled"
         job.state = "cancelled" if cancelled else "failed"
         job.phase = job.state

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 PET_CONTROL_SYSTEM_PROMPT = """
 你是 Yuizaki 本地桌宠 AI 的“回复与桌宠动作控制”模块。
@@ -65,7 +65,7 @@ class IncrementalJsonReplyDecoder:
     """Incrementally decode the top-level JSON ``reply`` string from streamed text."""
 
     _REPLY_START = re.compile(r'"reply"\s*:\s*"')
-    _ESCAPES = {
+    _ESCAPES: ClassVar[dict[str, str]] = {
         '"': '"',
         "\\": "\\",
         "/": "/",
@@ -609,7 +609,7 @@ def legacy_pet_control_to_avatar_command(
 
 def build_pet_control_prompt(control_context: dict[str, Any] | None = None) -> str:
     if not control_context:
-        return "\n\n".join([PET_CONTROL_SYSTEM_PROMPT, PET_CONTROL_DIRECTIVE_PROMPT])
+        return f"{PET_CONTROL_SYSTEM_PROMPT}\n\n{PET_CONTROL_DIRECTIVE_PROMPT}"
 
     models = control_context.get("models") or []
     emotions = _allowed_emotion_values(control_context)
@@ -707,10 +707,7 @@ def filter_pet_control_payload(pet_control: dict[str, Any] | None, control_conte
 
     if not _action_enabled(control_context, "affect"):
         filtered.pop("emotion_id", None)
-    if not _action_enabled(control_context, "motion"):
-        filtered.pop("motion_group", None)
-        filtered.pop("motion_index", None)
-    elif filtered.get("motion_group") and (
+    if not _action_enabled(control_context, "motion") or filtered.get("motion_group") and (
         not isinstance(pet_control, dict) or pet_control.get("motion_index") is None
     ):
         filtered.pop("motion_group", None)
@@ -804,14 +801,9 @@ def filter_pet_control_payload(pet_control: dict[str, Any] | None, control_conte
                 continue
             filtered_cue = dict(cue)
 
-            if not _action_enabled(control_context, "affect"):
+            if not _action_enabled(control_context, "affect") or filtered_cue.get("emotion_id") and str(filtered_cue["emotion_id"]) not in allowed_emotions:
                 filtered_cue.pop("emotion_id", None)
-            elif filtered_cue.get("emotion_id") and str(filtered_cue["emotion_id"]) not in allowed_emotions:
-                filtered_cue.pop("emotion_id", None)
-            if not _action_enabled(control_context, "motion"):
-                filtered_cue.pop("motion_group", None)
-                filtered_cue.pop("motion_index", None)
-            elif filtered_cue.get("motion_group") and cue.get("motion_index") is None:
+            if not _action_enabled(control_context, "motion") or filtered_cue.get("motion_group") and cue.get("motion_index") is None:
                 filtered_cue.pop("motion_group", None)
                 filtered_cue.pop("motion_index", None)
             if filtered_cue.get("motion_group") and str(filtered_cue["motion_group"]) not in allowed_motion_groups:

@@ -6,7 +6,7 @@ import json
 import logging
 import pkgutil
 from copy import deepcopy
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -76,7 +76,7 @@ class PluginManager:
 
     def _append_trace(self, plugin_id: str, hook: str, status: str, detail: str = "", *, persist: bool = False) -> None:
         self._trace.append({
-            "timestamp": datetime.now().isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "plugin_id": plugin_id,
             "hook": hook,
             "status": status,
@@ -147,7 +147,7 @@ class PluginManager:
             if state.get("enabled", True):
                 await self._initialize(plugin_id)
             return plugin_id
-        except Exception as exc:  # noqa: BLE001 - isolate plugin import and initialization failures.
+        except Exception as exc:  # noqa: BLE001
             self._modules[plugin_id] = module_name
             self._states.setdefault(plugin_id, {"id": plugin_id, "enabled": True, "config": {}}).update(loaded=False, module=module_name)
             self._record_error(plugin_id, failure_hook, exc)
@@ -197,7 +197,7 @@ class PluginManager:
             state["loaded"] = False
             try:
                 await self._terminate(plugin_id)
-            except Exception as exc:  # noqa: BLE001 - cleanup must preserve the original initialization error.
+            except Exception as exc:  # noqa: BLE001
                 activity_logger.warning("插件 %s 初始化清理失败，%s", plugin_id, exc)
             raise
 
@@ -332,7 +332,7 @@ class PluginManager:
                 async with self._plugin_locks.setdefault(plugin_id, asyncio.Lock()):
                     try:
                         await self._terminate(plugin_id)
-                    except Exception as exc:  # noqa: BLE001 - continue shutting down the remaining plugins.
+                    except Exception as exc:  # noqa: BLE001
                         self._record_error(plugin_id, "退出清理", exc)
             self._loaded = False
             self._save_store()

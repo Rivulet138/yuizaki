@@ -237,7 +237,7 @@ class StdioMixin:
                     self._safe_exception_code(exc),
                 )
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             session["protocol"] = "legacy"
             session["initialization_error"] = self._safe_exception_code(exc)
         self._stdio_sessions[server.name] = session

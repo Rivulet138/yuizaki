@@ -38,7 +38,7 @@ class I18nManager:
                     with open(locale_file, 'r', encoding='utf-8') as f:
                         self.messages[locale] = json.load(f)
                     logger.info(f"Loaded locale: {locale}")
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001
                     logger.error(f"Failed to load locale {locale}: {e}")
                     self.messages[locale] = {}
             else:

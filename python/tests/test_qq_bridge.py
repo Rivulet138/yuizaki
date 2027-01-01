@@ -342,7 +342,7 @@ def test_sign_server_rejects_a_bare_host(tmp_path: Path) -> None:
 
 
 def test_stop_terminates_the_captured_process(tmp_path: Path, monkeypatch) -> None:
-    supervisor, factory = _capturing_supervisor(tmp_path, ["info: idle" + chr(10)])
+    supervisor, _factory = _capturing_supervisor(tmp_path, ["info: idle" + chr(10)])
     _install_without_network(supervisor, tmp_path, monkeypatch)
     supervisor.start()
     supervisor.stop()

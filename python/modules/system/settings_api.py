@@ -27,23 +27,15 @@ from .service_discovery import (
     discover_local_runtime_candidates,
 )
 from .settings_api_reads import (
-    DynamicConfigProtocol as DynamicConfigProtocol,  # noqa: PLC0414 - preserve the public import path
-)
-from .settings_api_reads import (
-    SettingsStoreProtocol as SettingsStoreProtocol,  # noqa: PLC0414 - preserve the public import path
+    DynamicConfigProtocol,
+    SettingsStoreProtocol,
 )
 from .settings_api_runtime import (
-    ReloadRuntimeServices as ReloadRuntimeServices,  # noqa: PLC0414 - preserve the public import path
-)
-from .settings_api_runtime import (
-    RuntimeApplyResult as RuntimeApplyResult,  # noqa: PLC0414 - preserve the public import path
-)
-from .settings_api_transactions import SettingsAPITransactions
-from .settings_api_transactions import (
-    SettingsCommitResult as SettingsCommitResult,  # noqa: PLC0414 - preserve the public import path
+    ReloadRuntimeServices,
 )
 from .settings_api_transactions import (
-    SettingsSaveResponse as SettingsSaveResponse,  # noqa: PLC0414 - preserve the public import path
+    SettingsAPITransactions,
+    SettingsSaveResponse,
 )
 from .settings_history_store import SettingsHistoryStore
 from .settings_models import (
@@ -171,7 +163,7 @@ class SettingsAPI(SettingsAPITransactions):
         if callable(snapshot_provider):
             try:
                 snapshot = snapshot_provider()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 return {
                     "available": False,
                     "preconnect_running": False,
@@ -355,7 +347,7 @@ class SettingsAPI(SettingsAPITransactions):
         try:
             warmup_async = cast(Callable[..., Awaitable[bool]], warmup)
             queued = await warmup_async(background=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False,
                 "queued": False,
@@ -389,7 +381,7 @@ class SettingsAPI(SettingsAPITransactions):
         if callable(snapshot_provider):
             try:
                 snapshot = snapshot_provider()
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 return {
                     "provider": "genie-tts",
                     "available": False,

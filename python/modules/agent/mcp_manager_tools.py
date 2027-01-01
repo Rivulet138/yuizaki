@@ -58,7 +58,7 @@ async def call_tool(self: MCPManager, server_name: str, tool_name: str, args: di
                 output_chars=len(output),
             )
             return output
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             telemetry["total_failures"] += 1
             telemetry["last_error"] = self._safe_exception_code(exc)
             self._append_history(
@@ -88,7 +88,7 @@ async def call_tool(self: MCPManager, server_name: str, tool_name: str, args: di
                 output_chars=len(output),
             )
             return output
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             telemetry["total_failures"] += 1
             telemetry["last_error"] = self._safe_exception_code(exc)
             self._append_history(
@@ -118,7 +118,7 @@ async def call_tool(self: MCPManager, server_name: str, tool_name: str, args: di
                 output_chars=len(output),
             )
             return output
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             telemetry["total_failures"] += 1
             telemetry["last_error"] = self._safe_exception_code(exc)
             self._append_history(
@@ -149,7 +149,7 @@ async def call_tool(self: MCPManager, server_name: str, tool_name: str, args: di
                 output_chars=len(output),
             )
             return output
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             telemetry["total_failures"] += 1
             telemetry["last_error"] = self._safe_exception_code(exc)
             self._append_history(

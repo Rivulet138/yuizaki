@@ -418,7 +418,7 @@ class LLMClient:
                 done.result()
             except asyncio.CancelledError:
                 pass
-            except Exception as exc:  # pragma: no cover - defensive task boundary
+            except Exception as exc:  # pragma: no cover - defensive task boundary  # noqa: BLE001
                 logger.warning(
                     "Unexpected LLM preconnect failure: %s",
                     redact_error_text(str(exc), secrets=[self.api_key]),
@@ -698,7 +698,7 @@ class LLMClient:
                         quality_detail = "quality=llm"
                     else:
                         quality_detail = "quality=rule_fallback(empty_llm_score)"
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001
                     error_detail = redact_error_text(str(exc), secrets=[self.api_key])
                     quality_detail = f"quality=rule_fallback({error_detail})"
 

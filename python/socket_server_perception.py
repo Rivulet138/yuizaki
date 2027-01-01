@@ -13,7 +13,10 @@ from modules.agent import (
     authorized_host_spec,
 )
 from modules.agent.electron_perception import ElectronPerceptionCollector
-from socket_server_visual_capture import MAX_VISUAL_FRAME_BYTES, VISUAL_CONTEXT_TTL_SECONDS
+from socket_server_visual_capture import (
+    MAX_VISUAL_FRAME_BYTES,
+    VISUAL_CONTEXT_TTL_SECONDS,
+)
 
 PermissionChecker = Callable[[PerceptionRequest, PerceptionProviderSpec], bool | Awaitable[bool]]
 PerceptionCollector = Callable[[PerceptionRequest], dict[str, Any] | Awaitable[dict[str, Any]]]

@@ -17,12 +17,8 @@ from .message_repository import MessageRepositoryMixin
 from .models import UserSettings, Workspace
 from .reporting_repository import ReportingRepositoryMixin
 from .repository_common import logger
-from .repository_errors import DatabaseError
-from .repository_errors import NotFoundError as NotFoundError
-from .repository_errors import RepositoryError as RepositoryError
+from .repository_errors import DatabaseError, NotFoundError
 from .session_repository import SessionRepositoryMixin
-from .session_repository import validate_persona_overrides as validate_persona_overrides
-from .workspace_repository import ContextRevisionConflict as ContextRevisionConflict
 from .workspace_repository import WorkspaceRepositoryMixin
 
 DEFAULT_DB_PATH = data_dir_from_env() / "chat.db"
@@ -79,7 +75,7 @@ class DatabaseRepository(
         """Dispose database engine and release pooled connections."""
         try:
             self.engine.dispose()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to dispose database engine: %s", exc)
 
     def _normalize_workspace_id(self, workspace_id: str | None) -> str:

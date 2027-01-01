@@ -1,14 +1,13 @@
 from __future__ import annotations
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-
 from database.models import Base
 from database.repository import DatabaseRepository
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from modules.agent.prompt_assembly import build_prompt_assembly
 from routes.companion_api import create_companion_router
+from sqlalchemy import create_engine
 
 
 @pytest.fixture

@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from modules.core.config import normalize_genie_model_dir
-from modules.core.paths import DEFAULT_AUDIO_CACHE_DIR, DEFAULT_GENIE_DATA_DIR, resolve_optional_backend_path
+from modules.core.paths import (
+    DEFAULT_AUDIO_CACHE_DIR,
+    DEFAULT_GENIE_DATA_DIR,
+    resolve_optional_backend_path,
+)
 from modules.system.voice_diagnostics import VoiceDiagnostics
 from modules.tts.capabilities import (
     TTSAlignmentMode,
@@ -25,8 +29,14 @@ from modules.tts.capabilities import (
 from modules.tts.companion_voice import CompanionVoiceOverride
 from modules.tts.genie_runtime import (
     generate_wav as _generate_wav,
+)
+from modules.tts.genie_runtime import (
     predefined_reference,
+)
+from modules.tts.genie_runtime import (
     resolve_genie_character as _resolve_genie_character,
+)
+from modules.tts.genie_runtime import (
     test_text_for_language as _test_text_for_language,
 )
 from modules.tts.inference import (
@@ -34,8 +44,6 @@ from modules.tts.inference import (
     TTSInferenceMixin,
     _safe_send,
 )
-from modules.tts.preview_audio import MAX_PREVIEW_WAV_BYTES, encode_preview_wav
-from modules.tts.streaming import TTSStreamingMixin
 from modules.tts.latency_metrics import (
     _CANCEL_LATENCY_SAMPLES,
     _GENERATION_LATENCY_SAMPLES,
@@ -46,21 +54,12 @@ from modules.tts.latency_metrics import (
     _record_latency,
     _round_ms,
 )
-from modules.tts.text_processing import (
-    StreamingSentenceBuffer as StreamingSentenceBuffer,
-)
-from modules.tts.text_processing import (
-    _detect_text_language as _detect_text_language,
-)
+from modules.tts.preview_audio import MAX_PREVIEW_WAV_BYTES, encode_preview_wav
+from modules.tts.streaming import TTSStreamingMixin
 from modules.tts.text_processing import (
     _normalize_genie_language,
+    _resolve_utterance_language,
     _split_sentence_enabled,
-)
-from modules.tts.text_processing import (
-    _resolve_utterance_language as _resolve_utterance_language,
-)
-from modules.tts.text_processing import (
-    _split_tts_segments as _split_tts_segments,
 )
 
 logger = logging.getLogger("yuizaki.tts")
@@ -267,7 +266,7 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
                 "genie-tts not installed; TTS disabled. "
                 "Install with: pip install genie-tts"
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self._available = False
             self._last_error = str(exc)
             logger.error("Genie-TTS init failed: %s", exc)
@@ -514,7 +513,7 @@ class TTSClient(TTSStreamingMixin, TTSInferenceMixin):
             if hasattr(gen, "latency_snapshot"):
                 payload["latency"] = gen.latency_snapshot()
             await _safe_send(ws, gen, payload)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.diagnostics.record_elapsed("tts", generation_started, ok=False, error_kind="generation_failed")
             self._last_generation_ms = (time.perf_counter() - generation_started) * 1000
             self._last_error = f"TTS generation failed: {exc}"

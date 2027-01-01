@@ -56,7 +56,7 @@ async def _probe_health(probe: ProviderHealth | None, available: bool) -> tuple[
         return False, "Health probe timed out"
     except ConnectionError:
         return False, "Provider connection unavailable"
-    except Exception as exc:  # noqa: BLE001 - injected probes may raise provider-specific exceptions.
+    except Exception as exc:  # noqa: BLE001
         return False, _safe_message(f"Health probe failed: {exc}", "Health probe failed")
 
 
@@ -71,7 +71,7 @@ async def build_provider_registry_snapshot(
     config_diagnostic_error: str | None = None
     try:
         config = config_snapshot_provider()
-    except Exception as exc:  # noqa: BLE001 - the diagnostic endpoint must survive config callback failures.
+    except Exception as exc:  # noqa: BLE001
         config_diagnostic_error = _diagnostic_error("CONFIG_SNAPSHOT_FAILED", exc)
         logger.error("Provider registry configuration snapshot failed: %s", config_diagnostic_error)
         config = {}
@@ -132,7 +132,7 @@ async def build_provider_registry_snapshot(
         if client_provider is not None:
             try:
                 client = client_provider()
-            except Exception as exc:  # noqa: BLE001 - client factories are provider-defined boundaries.
+            except Exception as exc:  # noqa: BLE001
                 client_diagnostic_error = _diagnostic_error("CLIENT_PROVIDER_FAILED", exc)
                 logger.error(
                     "Provider registry client lookup failed for %s: %s",

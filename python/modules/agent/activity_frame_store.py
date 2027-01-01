@@ -12,6 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from .activity_feedback import ActivityFeedbackMixin
 from .activity_frame_models import (
     _FEEDBACK_SCORE_WEIGHTS,
     FEEDBACK_HALF_LIFE_SECONDS,
@@ -26,7 +27,6 @@ from .activity_frame_models import (
     _local_clock,
     deterministic_frame_id,
 )
-from .activity_feedback import ActivityFeedbackMixin
 from .activity_opportunity_store import ActivityOpportunityStoreMixin
 
 

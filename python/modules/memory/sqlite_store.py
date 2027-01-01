@@ -298,7 +298,7 @@ class SQLiteMemoryStore(SQLiteMemoryOperationMixin, VectorStore):
             super().add_metadata_document(doc)
             try:
                 super().add_document(doc)
-            except Exception as exc:  # noqa: BLE001 - storage is committed; preserve it and expose recoverable index failure
+            except Exception as exc:  # noqa: BLE001
                 self._last_index_error = str(exc)
                 self._index_errors[doc.id] = str(exc)
                 self._index_ready = False

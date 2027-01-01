@@ -129,7 +129,7 @@ def test_merge_is_idempotent_and_keeps_trust_fields() -> None:
     assert item["executionReady"] is False
     assert item["enabled_codex"] is True, "unmanaged fields survive the merge"
 
-    merged_again, report_again = merge_catalog(merged, incoming)
+    _merged_again, report_again = merge_catalog(merged, incoming)
     assert report_again.added == []
     assert report_again.updated == []
     assert report_again.unchanged == ["Alpha"]

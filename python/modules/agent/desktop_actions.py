@@ -24,9 +24,6 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from .desktop_action_adapters import (
-    MAX_LABEL_LENGTH as MAX_LABEL_LENGTH,  # noqa: PLC0414 - preserve the public adapter export
-)
-from .desktop_action_adapters import (
     MAX_WINDOWS,
     DesktopActionAdapter,
     DesktopActionError,

@@ -137,7 +137,7 @@ class TurnPersistenceMixin:
                 )
             except TurnClaimLostError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - an effect may already have escaped the runner.
+            except Exception as exc:  # noqa: BLE001
                 result = AgentPipelineResult(
                     reply="",
                     outcome="unknown_effect",
@@ -194,7 +194,7 @@ class TurnPersistenceMixin:
                     )
                 except TurnClaimLostError:
                     raise
-                except Exception as exc:  # noqa: BLE001 - finalization may observe an unknown external effect.
+                except Exception as exc:  # noqa: BLE001
                     result = AgentPipelineResult(
                         reply="",
                         outcome="unknown_effect",
@@ -265,7 +265,7 @@ class TurnPersistenceMixin:
         except asyncio.CancelledError:
             commit.projection_pending = True
             commit.projection_error = "cancelled"
-        except Exception as exc:  # noqa: BLE001 - durable commit already exists.
+        except Exception as exc:  # noqa: BLE001
             commit.projection_pending = True
             commit.projection_error = type(exc).__name__[:120]
             logger.warning(

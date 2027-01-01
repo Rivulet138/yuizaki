@@ -87,7 +87,7 @@ def build_toggle_agent_plugin_endpoint(plugin_manager: Any) -> Callable[[str, bo
         try:
             state = await plugin_manager.set_enabled(plugin_id, enabled)
             return {"ok": state is not None, "plugin": state}
-        except Exception as exc:  # noqa: BLE001 - return plugin failures to the management UI.
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "plugin": None, "error": str(exc) or type(exc).__name__}
 
     return _endpoint
@@ -100,7 +100,7 @@ def build_agent_plugin_lifecycle_endpoint(plugin_manager: Any) -> Callable[[str,
         try:
             state = await getattr(plugin_manager, action)(plugin_id)
             return {"ok": state is not None, "plugin": state}
-        except Exception as exc:  # noqa: BLE001 - return plugin failures to the management UI.
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "plugin": None, "error": str(exc) or type(exc).__name__}
 
     return _endpoint
@@ -111,7 +111,7 @@ def build_update_agent_plugin_config_endpoint(plugin_manager: Any) -> Callable[[
         try:
             state = await plugin_manager.update_config(plugin_id, payload)
             return {"ok": state is not None, "plugin": state}
-        except Exception as exc:  # noqa: BLE001 - return plugin failures to the management UI.
+        except Exception as exc:  # noqa: BLE001
             return {"ok": False, "plugin": None, "error": str(exc) or type(exc).__name__}
 
     return _endpoint

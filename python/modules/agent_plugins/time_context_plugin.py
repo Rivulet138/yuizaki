@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from modules.agent.tool_registry import ToolDefinition
 from modules.agent.tool_result import ToolResultEnvelope
@@ -44,7 +44,7 @@ class TimeContextPlugin(AgentPlugin):
                 parameters={"type": "object", "properties": {}},
                 handler=lambda args: ToolResultEnvelope(
                     success=True,
-                    content=datetime.now().isoformat(),
+                    content=datetime.now(UTC).isoformat(),
                     source="builtin",
                     tool_name="time.now",
                 ),
@@ -55,7 +55,7 @@ class TimeContextPlugin(AgentPlugin):
 
     async def before_pipeline(self, ctx):
         if self.config.get("inject_system_time", True):
-            ctx.extra["now"] = datetime.now().isoformat()
+            ctx.extra["now"] = datetime.now(UTC).isoformat()
         return ctx
 
     async def before_llm(self, ctx):

@@ -339,7 +339,7 @@ def create_agent_runtime(
                 if callable(writer_factory):
                     writer = writer_factory(workspace_id)
         if not callable(writer):
-            raise RuntimeError(  # noqa: TRY004 - missing runtime dependency, not invalid input.
+            raise RuntimeError(  # noqa: TRY004
                 "relationship projection writer is not available"
             )
         outcome = await asyncio.to_thread(writer, relationship_event)
@@ -375,7 +375,7 @@ def create_agent_runtime(
             db_repo = registered.db_repo if registered is not None else None
         save_pair = getattr(db_repo, "save_message_pair", None)
         if not callable(save_pair):
-            raise RuntimeError(  # noqa: TRY004 - missing runtime dependency, not invalid input.
+            raise RuntimeError(  # noqa: TRY004
                 "chat projection repository is not available"
             )
         tool_trace, memory_trace = normalize_visible_message_metadata(payload.get("action_envelope"))

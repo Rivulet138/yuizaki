@@ -10,7 +10,15 @@ from typing import Any, cast
 from .context import AgentRequestContext
 from .models import StepConditionRecord, StepResultRecord
 from .permission_receipt import PermissionReceipt
-from .planner import AnyPlanStep, PlanStep, PlanStepUnion, PlanValidationError, canonical_json_bytes, strict_json_loads, validate_plan
+from .planner import (
+    AnyPlanStep,
+    PlanStep,
+    PlanStepUnion,
+    PlanValidationError,
+    canonical_json_bytes,
+    strict_json_loads,
+    validate_plan,
+)
 from .step_execution import _LedgerAttestation, _PlanExecutionLease
 from .step_recovery import _PlanCapability
 

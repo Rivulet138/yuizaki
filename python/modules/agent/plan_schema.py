@@ -388,7 +388,6 @@ class PlanResult:
 
 from .plan_validation import validate_plan
 
-
 __all__ = [
     "PREDICATE_OPERATORS",
     "RETRY_OWNERS",

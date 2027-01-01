@@ -161,7 +161,7 @@ class HealthChecker:
             is_healthy, message = await check_func()
             component.status = HealthStatus.HEALTHY if is_healthy else HealthStatus.DEGRADED
             component.message = message
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             component.status = HealthStatus.UNHEALTHY
             component.message = f"{type(exc).__name__}: {exc}"
             logger.error("Health check failed for %s: %s", name, exc)

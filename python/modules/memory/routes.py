@@ -17,7 +17,13 @@ from fastapi import APIRouter, HTTPException
 from starlette.concurrency import run_in_threadpool
 
 from .backend import MemorySearchIncompleteError
+from .create_routes import register_memory_create_routes
+from .delete_routes import register_memory_delete_routes
 from .expiry import normalize_memory_expiry
+from .import_routes import register_memory_import_route
+from .index_routes import register_memory_index_routes
+from .lifecycle_routes import register_memory_lifecycle_routes
+from .maintenance_routes import register_memory_maintenance_routes
 from .metadata import (
   append_memory_version,
   candidate_tombstone_metadata,
@@ -26,8 +32,8 @@ from .metadata import (
   normalize_memory_metadata,
   normalize_memory_validity,
 )
+from .operation_routes import register_memory_operations_route
 from .operations import new_operation
-from .route_state import MemoryIndexRebuildJob, MemoryState
 from .payloads import (
   _normalize_optional_session_id,
   _normalize_optional_workspace_id,
@@ -38,16 +44,10 @@ from .payloads import (
   _validate_scope,
   _validate_write_scope,
 )
-from .index_routes import register_memory_index_routes
-from .import_routes import register_memory_import_route
-from .maintenance_routes import register_memory_maintenance_routes
 from .query_routes import register_memory_query_routes
-from .delete_routes import register_memory_delete_routes
-from .operation_routes import register_memory_operations_route
 from .read_routes import register_memory_read_routes
 from .review_routes import register_memory_review_routes
-from .lifecycle_routes import register_memory_lifecycle_routes
-from .create_routes import register_memory_create_routes
+from .route_state import MemoryIndexRebuildJob, MemoryState
 from .update_routes import register_memory_update_route
 from .vector_store import Document, MemoryType
 
@@ -68,6 +68,7 @@ from .route_policy import (
   route_memory_write,
 )
 
+
 def create_memory_router(
   state: MemoryState,
   get_active_workspace_id: Callable[[], str] | None = None,
@@ -82,7 +83,7 @@ def create_memory_router(
       return
     try:
       persist(job.snapshot())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
       logger.warning("Failed to persist memory index rebuild job %s: %s", job.job_id, exc)
 
   if state.rebuild_job is None:
@@ -110,7 +111,7 @@ def create_memory_router(
             if callable(mark_dirty):
               mark_dirty()
           state.rebuild_job = restored_job
-      except Exception as exc:
+      except Exception as exc:  # noqa: BLE001
         logger.warning("Failed to restore memory index rebuild state: %s", exc)
 
   def _active_workspace_id() -> str | None:
@@ -248,7 +249,7 @@ def create_memory_router(
         await _run_store_call(recorder, event)
       else:
         state.operation_log.append(event)
-    except Exception as exc:  # noqa: BLE001 - ledger is explanatory, not write authority
+    except Exception as exc:  # noqa: BLE001
       logger.warning("Failed to record memory operation %s: %s", event.operation_id, exc)
 
   def _serialized_mutation(handler: Callable[..., Any]) -> Callable[..., Any]:
@@ -394,7 +395,7 @@ def create_memory_router(
       return None
     try:
       return await _run_store_call(compact_storage)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001
       return {
         'backend': getattr(state.store, 'backend_name', 'unknown'),
         'status': 'failed',

@@ -42,7 +42,7 @@ class SocketPluginRuntimeMixin:
                 await self.mcp_manager.refresh_status()
                 snapshot = await fetch_plugin_snapshot()
                 register_plugin_tools(self.tool_registry, snapshot)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("[SIO] plugin tool bridge refresh failed: %s", exc)
 
             if not self._plugins_initialized:

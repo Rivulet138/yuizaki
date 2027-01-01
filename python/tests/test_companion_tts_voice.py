@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, call
 
 import pytest
-
 from modules.core.state import GenerationManager
 from modules.tts.companion_voice import CompanionVoiceOverride
 from modules.tts.synthesizer import TTSClient

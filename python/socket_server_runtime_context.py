@@ -12,7 +12,11 @@ from modules.agent.message_metadata import normalize_visible_message_metadata
 from modules.agent.runtime_context import RuntimeContext
 from modules.agent.turn_service import is_turn_service_perception_request
 from socket_server_payloads import _as_text
-from socket_server_persistence import persist_chat_exchange, persist_message_metadata, resolve_turn_message_ids
+from socket_server_persistence import (
+    persist_chat_exchange,
+    persist_message_metadata,
+    resolve_turn_message_ids,
+)
 
 logger = logging.getLogger("socket-server")
 JsonDict = dict[str, object]

@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from .payloads import SERVER_OWNED_METADATA_FIELDS, MemoryDocUpdatePayload, _validate_write_scope
+from .payloads import (
+  SERVER_OWNED_METADATA_FIELDS,
+  MemoryDocUpdatePayload,
+  _validate_write_scope,
+)
 from .route_policy import (
   _coerce_importance,
   _memory_type_value,
@@ -91,7 +95,7 @@ def register_memory_update_route(
       _validate_write_scope(scope, routing_payload.get("session_id"))
     except ValueError as exc:
       raise HTTPException(status_code=400, detail=str(exc)) from exc
-    now = datetime.now().isoformat()
+    now = datetime.now(UTC).isoformat()
     before = {
       "text": existing.text,
       "layer": existing_metadata.get("layer"),

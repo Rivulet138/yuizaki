@@ -5,7 +5,7 @@ import json
 import threading
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..core.paths import data_dir_from_env
@@ -57,7 +57,7 @@ class PolicyEngine:
                 self._remembered = {str(k): bool(v) for k, v in remembered.items()}
             if isinstance(audit, list):
                 self._audit = [item for item in audit if isinstance(item, dict)][-self._audit_max_entries:]
-        except Exception:
+        except Exception:  # noqa: BLE001
             self._remembered = {}
             self._audit = []
 
@@ -117,7 +117,7 @@ class PolicyEngine:
             return False
         self._remembered.pop(key, None)
         self._append_audit(PermissionAuditRecord(
-            timestamp=datetime.now().isoformat(),
+            timestamp=datetime.now(UTC).isoformat(),
             tool_name=audit_tool_name,
             remember_scope=remembered_scope,
             decision="revoked",
@@ -128,7 +128,7 @@ class PolicyEngine:
         count = len(self._remembered)
         self._remembered.clear()
         self._append_audit(PermissionAuditRecord(
-            timestamp=datetime.now().isoformat(),
+            timestamp=datetime.now(UTC).isoformat(),
             decision="cleared",
         ).to_dict())
         return count
@@ -214,7 +214,7 @@ class PolicyEngine:
         )
         if preview.reason == "remembered":
             self._append_audit(PermissionAuditRecord(
-                timestamp=datetime.now().isoformat(),
+                timestamp=datetime.now(UTC).isoformat(),
                 tool_name=tool.name,
                 capability_id=tool.name,
                 capability_type="tool",
@@ -254,7 +254,7 @@ class PolicyEngine:
                     ),
                 }
             self._append_audit(PermissionAuditRecord(
-                timestamp=datetime.now().isoformat(),
+                timestamp=datetime.now(UTC).isoformat(),
                 tool_name=tool.name,
                 capability_id=tool.name,
                 capability_type="tool",
@@ -281,7 +281,7 @@ class PolicyEngine:
             )
 
         self._append_audit(PermissionAuditRecord(
-            timestamp=datetime.now().isoformat(),
+            timestamp=datetime.now(UTC).isoformat(),
             tool_name=tool.name,
             capability_id=tool.name,
             capability_type="tool",
@@ -350,7 +350,7 @@ class PolicyEngine:
                 if remember and tool_name:
                     self._remembered[self._build_scope_key(tool_name, permission_scope)] = allowed
                 self._audit.append(PermissionAuditRecord(
-                    timestamp=datetime.now().isoformat(),
+                    timestamp=datetime.now(UTC).isoformat(),
                     request_id=request_id,
                     tool_name=tool_name,
                     capability_id=tool_name,

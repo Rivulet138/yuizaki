@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import time
 from collections.abc import Callable
 from datetime import datetime
@@ -15,6 +16,8 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse, StreamingResponse
 from modules.system.api_response import error_response
 from starlette.concurrency import run_in_threadpool
+
+logger = logging.getLogger("yuizaki.summary")
 
 
 def create_summary_router(
@@ -200,7 +203,8 @@ def create_summary_router(
                 dt = datetime.fromisoformat(ts)
                 if dt.timestamp() >= since:
                     filtered_audit.append(item)
-            except Exception:
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Skipping invalid summary record: %s", exc)
                 continue
 
         total = len(filtered_audit)

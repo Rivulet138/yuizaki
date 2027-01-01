@@ -6,7 +6,6 @@ import secrets
 from collections.abc import Mapping
 from typing import Any
 
-
 _PROCESS_RECOVERY_EPOCH = secrets.token_hex(16)
 
 

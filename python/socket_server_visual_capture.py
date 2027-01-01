@@ -103,7 +103,7 @@ class SocketVisualCaptureMixin:
                 reason='capture_request_cancelled',
             )
             raise
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Failed to request visual capture from %s: %s", sid, exc)
             self._complete_visual_job(
                 request,
@@ -166,7 +166,7 @@ class SocketVisualCaptureMixin:
     async def _collect_authorized_ocr(self, request: PerceptionRequest) -> JsonDict:
         source = request.metadata.get("source_evidence")
         if not isinstance(source, PerceptionEvidence):
-            raise RuntimeError("OCR requires authorized screenshot evidence")
+            raise RuntimeError("OCR requires authorized screenshot evidence")  # noqa: TRY004 - preserve existing error contract
         if not all((
             source.capability == "screenshot",
             source.workspace_id == request.workspace_id,

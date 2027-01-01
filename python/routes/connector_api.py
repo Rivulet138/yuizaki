@@ -11,16 +11,19 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from modules.system.message_connectors import MessageConnectorError, MessageConnectorRegistry
+from modules.system.message_connectors import (
+    MessageConnectorError,
+    MessageConnectorRegistry,
+)
 from modules.system.qq_bridge import QqBridgeError
 
 from routes.connector_delivery_routes import (
-    MAX_CONNECTOR_BODY_BYTES as MAX_CONNECTOR_BODY_BYTES,
-    _message_from_snapshot as _message_from_snapshot,
-    _message_snapshot as _message_snapshot,
+    MAX_CONNECTOR_BODY_BYTES,
     register_connector_delivery_routes,
 )
-from routes.connector_recovery import ConnectorRecoveryController as ConnectorRecoveryController
+from routes.connector_recovery import (
+    ConnectorRecoveryController,
+)
 
 LOGGER = logging.getLogger(__name__)
 ACTIVITY_LOGGER = logging.getLogger("yuizaki.activity")

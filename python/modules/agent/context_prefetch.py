@@ -48,7 +48,7 @@ class ContextPrefetchCoordinator:
             if not isinstance(ranked, list):
                 return []
             return [str(tool.name) for tool in ranked if getattr(tool, "name", None)]
-        except Exception as exc:  # noqa: BLE001 - candidate prefetch is best-effort
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Tool candidate prefetch failed: %s", exc)
             return []
 
@@ -258,7 +258,7 @@ class ContextPrefetchCoordinator:
             except TimeoutError:
                 self.cancel_retrieval_prefetch(cache_key)
                 return None
-            except Exception as exc:  # noqa: BLE001 - warming must preserve foreground recall
+            except Exception as exc:  # noqa: BLE001
                 logger.debug("Retrieval prefetch unavailable for %s: %s", cache_key, exc)
                 return None
         cached = self.retrieval_prefetch_cache.pop(cache_key, None)
@@ -282,7 +282,7 @@ class ContextPrefetchCoordinator:
             if callable(revision_reader) and isinstance(cached_revision, int):
                 try:
                     current_revision = revision_reader()
-                except Exception:  # noqa: BLE001 - cache validation is best effort
+                except Exception:  # noqa: BLE001
                     current_revision = None
                 if isinstance(current_revision, int) and current_revision != cached_revision:
                     return None

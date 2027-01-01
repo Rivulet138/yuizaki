@@ -95,7 +95,7 @@ def schedule_voice_turn_preparation(
         if callable(schedule_preconnect):
             try:
                 schedule_preconnect()
-            except Exception as exc:  # pragma: no cover - defensive provider boundary
+            except Exception as exc:  # pragma: no cover - defensive provider boundary  # noqa: BLE001
                 logger.debug("[SIO] LLM voice preconnect could not be queued: %s", exc)
 
     warmup = getattr(tts_client, "warmup", None) if tts_client is not None else None
@@ -106,7 +106,7 @@ def schedule_voice_turn_preparation(
     async def _warm_tts() -> None:
         try:
             await warmup_async(background=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.debug("[SIO] TTS voice warmup failed: %s", exc)
 
     task = asyncio.create_task(_warm_tts(), name="voice-turn-tts-warmup")

@@ -108,7 +108,7 @@ async def verify_tool_result(
                 default_status="cancelled", retryability=False,
                 unknown_effect=result.outcome == "unknown_effect",
             ).to_event_data())
-        except Exception as exc:  # noqa: BLE001 - verification must not break a completed action
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Tool postcondition verification failed for %s: %s", tool.name, exc)
             verification_data = {"verificationStatus": "error"}
             verification_data.update(build_result_verification(

@@ -23,9 +23,7 @@ def safe_world_book_regex(pattern: str, *, safe_regex_engine: Any) -> bool:
         return False
     if _UNSAFE_NESTED_QUANTIFIER.search(pattern) is not None:
         return False
-    if safe_regex_engine is None:
-        return False
-    return True
+    return safe_regex_engine is not None
 
 
 def entry_key_matches(

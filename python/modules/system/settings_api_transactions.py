@@ -151,7 +151,7 @@ class SettingsAPITransactions(SettingsAPIRuntime):
         """Drop the snapshot appended for a commit that did not take effect."""
         try:
             await asyncio.to_thread(self._settings_history.pop, 1)
-        except Exception as exc:  # noqa: BLE001 - must not mask the original failure
+        except Exception as exc:  # noqa: BLE001
             logger.warning("Could not discard pending settings snapshot: %s", exc)
 
     async def set_setting(self, key: str, value: object) -> SettingsSaveResponse:

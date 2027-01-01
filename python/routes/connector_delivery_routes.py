@@ -18,7 +18,6 @@ from modules.system.message_connectors import ConnectorMessage, MessageConnector
 
 from routes.connector_delivery_payloads import (
     LOGGER,
-    MAX_CONNECTOR_BODY_BYTES,  # noqa: F401 - compatibility export
     _delivery_definitely_failed,
     _delivery_succeeded,
     _message_from_snapshot,
@@ -304,7 +303,7 @@ def register_connector_delivery_routes(
             else:
                 store.mark_connector_delivery_failed(delivery_key, owner, "connector_retry_cancelled")
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001
             LOGGER.exception(
                 "connector manual retry failed connector=%s event_id=%s delivery_key=%s",
                 connector_id,
@@ -474,4 +473,4 @@ def register_connector_delivery_routes(
         metrics_path=recovery_metrics_path,
     ) if recovery_interval_seconds is not None and recovery_interval_seconds > 0 else None
     # APIRouter has no typed extension slot; lifespan discovers this controller dynamically.
-    setattr(router, "connector_recovery_controller", recovery_controller)
+    router.connector_recovery_controller = recovery_controller

@@ -2,24 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json as json  # noqa: PLC0414
 import logging
 import os
 import re
 import threading
-import uuid as uuid  # noqa: PLC0414
-from datetime import datetime as datetime  # noqa: PLC0414
 from pathlib import Path
-from time import monotonic as monotonic  # noqa: PLC0414
-from time import perf_counter as perf_counter  # noqa: PLC0414
 from typing import Any
 
-import httpx as httpx  # noqa: PLC0414
-
-from ..core.file_lock import exclusive_file_lock as exclusive_file_lock  # noqa: PLC0414
 from ..core.paths import data_dir_from_env
-from ..tools.mcp_bridge import MCPToolError as MCPToolError  # noqa: PLC0414
-from ..tools.mcp_bridge import call_http_mcp_tool as call_http_mcp_tool  # noqa: PLC0414
 from . import (
     mcp_config,
     mcp_manager_configuration,
@@ -27,8 +17,7 @@ from . import (
     mcp_manager_projection,
     mcp_manager_tools,
 )
-from .mcp_config import MCPServerConfig as MCPServerConfig  # noqa: PLC0414
-from .mcp_config import MCPServerPreset as MCPServerPreset  # noqa: PLC0414
+from .mcp_config import MCPServerConfig, MCPServerPreset
 from .mcp_inventory import (
     coerce_inventory_items,
     empty_inventory,
@@ -36,12 +25,12 @@ from .mcp_inventory import (
 )
 from .mcp_presets import preset_definitions
 from .mcp_sse import (
-    SSE_READY_TIMEOUT_SECONDS as SSE_READY_TIMEOUT_SECONDS,  # noqa: PLC0414
+    SSEMixin,
 )
-from .mcp_sse import SSEMixin
 from .mcp_stdio import StdioMixin
-from .mcp_store import MCPStoreMixin
-from .mcp_store import _coerce_pointer_generation as _coerce_pointer_generation  # noqa: PLC0414
+from .mcp_store import (
+    MCPStoreMixin,
+)
 from .mcp_streamable_http import StreamableHTTPMixin
 from .models import MCPInventoryItem
 from .tool_registry import ToolRegistry

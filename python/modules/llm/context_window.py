@@ -5,12 +5,15 @@ Week 2 Task: context governance.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any
 
 MessageContent = str | list[dict[str, Any]]
+logger = logging.getLogger("yuizaki.context_window")
+
 ChatMessage = dict[str, Any]
 
 
@@ -98,7 +101,7 @@ class TokenEstimator:
         try:
             tiktoken = import_module("tiktoken")
             self._encoder = tiktoken.get_encoding("cl100k_base")
-        except Exception:
+        except Exception:  # noqa: BLE001
             self._encoder = None
 
     def count_text(self, text: str) -> int:
@@ -107,8 +110,8 @@ class TokenEstimator:
         if self._encoder is not None:
             try:
                 return len(self._encoder.encode(text))
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Token encoder failed, using heuristic estimate: %s", exc)
         # Heuristic fallback: ~4 chars per token.
         return max(1, (len(text) + 3) // 4)
 

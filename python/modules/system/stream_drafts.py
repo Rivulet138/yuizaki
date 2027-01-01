@@ -402,7 +402,7 @@ class StreamDraftService:
             }
         except StreamDraftError:
             raise
-        except Exception:  # noqa: BLE001 - provider failures are returned as draft failures.
+        except Exception:  # noqa: BLE001
             now = datetime.now(UTC).isoformat()
             draft = {
                 "draftId": f"stream-draft-{uuid4().hex}",
@@ -555,7 +555,7 @@ class StreamDraftConsumer:
                     except Exception:
                         LOGGER.debug("failed to release interrupted stream draft claim", exc_info=True)
                 raise
-            except Exception:  # noqa: BLE001 - consumer failures must not stop the host
+            except Exception:  # noqa: BLE001
                 failures += 1
                 self._last_error = _SAFE_PROVIDER_ERROR
                 self._runtime.complete_draft_event(event_id, "failed", self._last_error)
@@ -567,7 +567,7 @@ class StreamDraftConsumer:
                 await self.consume_once()
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - keep the opt-in loop alive
+            except Exception:  # noqa: BLE001
                 with self._lock:
                     self._last_error = _SAFE_PROVIDER_ERROR
                     self._persist_locked()

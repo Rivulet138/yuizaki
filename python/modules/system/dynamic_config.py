@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ class ConfigChangeEvent:
         self.key = key
         self.old_value = old_value
         self.new_value = new_value
-        self.timestamp = datetime.now()
+        self.timestamp = datetime.now(UTC)
 
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary."""
@@ -130,7 +130,7 @@ class DynamicConfigManager:
         for listener in self.listeners:
             try:
                 await listener.on_change(key, old_value, value)
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001
                 logger.error(f"Error notifying listener: {e}")
 
         return True

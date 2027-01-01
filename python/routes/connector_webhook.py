@@ -205,7 +205,7 @@ def register_connector_webhook(
                 return JSONResponse({"ok": False, "error": "turn_service_unavailable"}, status_code=503)
             workspace_id = str(active_workspace_id_provider() or "default").strip() or "default"
             turn_request = _turn_request(message, workspace_id)
-        except Exception:
+        except Exception:  # noqa: BLE001
             LOGGER.exception(
                 "connector turn setup failed connector=%s event_id=%s request_id=%s",
                 connector_id,
@@ -243,7 +243,7 @@ def register_connector_webhook(
                     queued_owner,
                     message=_message_snapshot(message, workspace_id=workspace_id),
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001
                 qq_inflight.discard(task_key)
                 if qq_rate_reserved:
                     qq_recent_events.pop(task_key, None)
@@ -442,7 +442,7 @@ def register_connector_webhook(
                 registry.record_failure(connector_id, "事件已取消")
                 await _converge_discord("cancelled")
                 raise
-            except Exception:
+            except Exception:  # noqa: BLE001
                 LOGGER.exception(
                     "connector turn failed connector=%s event_id=%s request_id=%s",
                     connector_id,

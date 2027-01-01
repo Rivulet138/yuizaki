@@ -79,7 +79,7 @@ def test_concurrent_store_instances_do_not_lose_entries(tmp_path) -> None:
             store = WorkspaceContextStore(path)
             for index in range(count):
                 store.put(f"{name}-{index}", {"roleCard": {"name": f"{name}{index}"}})
-        except BaseException as exc:  # pragma: no cover - surfaced by the assertion
+        except BaseException as exc:  # pragma: no cover - surfaced by the assertion  # noqa: BLE001
             errors.append(exc)
 
     threads = [threading.Thread(target=worker, args=(f"t{index}", 8)) for index in range(4)]

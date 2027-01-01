@@ -7,9 +7,9 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from .expiry import is_memory_expired
 from .payloads import MemoryMaintenancePayload
 from .route_policy import _coerce_unit, _normalized_memory_text, _timestamp_value
-from .expiry import is_memory_expired
 from .vector_store import Document
 
 

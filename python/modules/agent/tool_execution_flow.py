@@ -164,7 +164,7 @@ class ToolExecutionFlowMixin:
             )
             self._observe(False)
             raise
-        except Exception as exc:  # noqa: BLE001 - policy providers fail before dispatch
+        except Exception as exc:  # noqa: BLE001
             append_tool_job_event(self.job_event_log,
                 ctx=ctx, status="failed", job_id=job_id, run_id=run_id,
                 request_id=request_id, source=event_source, tool_name=tool_name,

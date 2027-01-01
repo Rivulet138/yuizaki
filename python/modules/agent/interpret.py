@@ -98,7 +98,7 @@ class IntentEnvelope:
             normalized_ids.append(evidence_id)
         object.__setattr__(self, "evidence_ids", normalized_ids)
         if not isinstance(self.requires_confirmation, bool):
-            raise ValueError("requires_confirmation must be boolean")
+            raise ValueError("requires_confirmation must be boolean")  # noqa: TRY004 - preserve existing error contract
         if self.sensitivity not in _ALLOWED_SENSITIVITY:
             raise ValueError("sensitivity must be normal or high")
         if (

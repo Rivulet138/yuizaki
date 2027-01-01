@@ -109,7 +109,7 @@ def test_concurrent_writers_keep_every_server(tmp_path) -> None:
     def add(name: str) -> None:
         try:
             manager.add_server(name, f"http://127.0.0.1:{8000 + int(name.split('-')[1])}/mcp")
-        except BaseException as exc:  # noqa: BLE001 - surfaced by the assertion
+        except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
 
     threads = [threading.Thread(target=add, args=(name,)) for name in names]

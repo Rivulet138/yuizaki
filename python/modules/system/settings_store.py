@@ -161,7 +161,7 @@ class SettingsStore:
                 with open(self.storage_path, "r", encoding="utf-8") as f:
                     loaded = json.load(f)
                 if not isinstance(loaded, dict):
-                    raise ValueError("settings payload must be a JSON object")
+                    raise ValueError("settings payload must be a JSON object")  # noqa: TRY004 - preserve existing error contract
                 settings = loaded
                 logger.info(f"Loaded settings from {self.storage_path}")
             except OSError as e:
@@ -210,13 +210,13 @@ class SettingsStore:
         are cleared from this process as well.
         """
         if not isinstance(credentials, dict):
-            raise ValueError("credentials must be an object")
+            raise ValueError("credentials must be an object")  # noqa: TRY004 - preserve existing error contract
         normalized: dict[str, str] = {}
         for field_path, value in credentials.items():
             if not isinstance(field_path, str) or not _is_provider_credential_path(field_path):
                 raise ValueError("unsupported provider credential field")
             if not isinstance(value, str):
-                raise ValueError("provider credential values must be strings")
+                raise ValueError("provider credential values must be strings")  # noqa: TRY004 - preserve existing error contract
             clean = value.strip()
             if clean:
                 normalized[field_path] = clean
@@ -349,7 +349,7 @@ class SettingsStore:
             return {
                 "path": str(self.storage_path),
                 "size_bytes": stat.st_size,
-                "last_modified": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+                "last_modified": datetime.fromtimestamp(stat.st_mtime, UTC).isoformat(),
                 "settings_count": len(self.settings),
             }
         return {

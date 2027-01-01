@@ -36,7 +36,7 @@ class RetrievalPipeline:
                 candidate = raw_revision()
                 if isinstance(candidate, int) and not isinstance(candidate, bool):
                     revision = candidate
-            except Exception:
+            except Exception:  # noqa: BLE001
                 # A diagnostic-only revision must never break recall.
                 revision = None
         if (
@@ -70,7 +70,7 @@ class RetrievalPipeline:
             return None
         try:
             value = getter()
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None
         return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
@@ -80,7 +80,7 @@ class RetrievalPipeline:
             return None
         try:
             active = getter()
-        except Exception:
+        except Exception:  # noqa: BLE001
             return None
         if not isinstance(active, dict):
             return None

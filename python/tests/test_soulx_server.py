@@ -65,8 +65,7 @@ def test_lifecycle_propagates_runtime_initialization_failure(monkeypatch, tmp_pa
     monkeypatch.setattr(soulx_server, "SoulXSvcRuntime", runtime_factory)
     monkeypatch.setattr(soulx_server, "runtime", None)
 
-    with pytest.raises(RuntimeError, match="runtime initialization failed"):
-        with TestClient(soulx_server.app):
+    with pytest.raises(RuntimeError, match="runtime initialization failed"), TestClient(soulx_server.app):
             pytest.fail("startup must fail before serving requests")
 
     runtime_factory.assert_called_once_with()

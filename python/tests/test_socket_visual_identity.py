@@ -2,7 +2,6 @@ from types import SimpleNamespace
 
 import socket_server_visual
 import socket_server_visual_capture
-
 from socket_server_visual import VisualContextMixin
 
 

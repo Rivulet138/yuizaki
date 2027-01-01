@@ -107,7 +107,7 @@ class SenseVoiceClient:
                 model = await asyncio.shield(load_task)
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 async with self._connect_lock:
                     if request_generation == self._lifecycle_generation:
                         if self._load_task is load_task:
@@ -212,6 +212,6 @@ class SenseVoiceClient:
                 "segments": segments,
             }
 
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             logger.error("SenseVoice transcription error: %s", exc)
             return {"status": "error", "error": str(exc)}

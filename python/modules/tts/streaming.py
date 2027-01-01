@@ -94,7 +94,7 @@ class TTSStreamingMixin:
                 total=self._last_generation_ms,
             )
             return True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             self.diagnostics.record_elapsed("tts", started, ok=False, error_kind="generation_failed")
             self._last_generation_ms = (time.perf_counter() - started) * 1000
             self._last_error = f"TTS generation failed: {exc}"

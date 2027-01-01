@@ -233,7 +233,7 @@ def build_tool_call_handler(
                 terminal_payload,
                 to=sid,
             )
-        except Exception as exc:  # noqa: BLE001 - preserve existing transport error contract
+        except Exception as exc:  # noqa: BLE001
             failure = type("Failure", (), {"success": False, "error": str(exc), "outcome": "known_failure", "retryable": True})()
             await sio.emit(ToolEvents.ERROR, _terminal_payload(call, failure), to=sid)
         finally:
@@ -311,7 +311,7 @@ def build_tool_recheck_handler(
                 "version": version,
                 **outcome,
             }, to=sid)
-        except Exception as exc:  # noqa: BLE001 - preserve transport contract
+        except Exception as exc:  # noqa: BLE001
             log.debug("tool recheck failed: %s", exc)
             await sio.emit(ToolEvents.RECHECK_RESULT, {
                 "id": _as_text(data.get("id")) or request_id,

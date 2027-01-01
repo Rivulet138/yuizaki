@@ -41,7 +41,7 @@ async def fetch_http_inventory(self: MCPManager, server: MCPServerConfig, client
             resp = await client.get(f"{server.base_url.rstrip('/')}/manifest")
         resp.raise_for_status()
         return self._inventory_from_manifest(resp.json())
-    except Exception as exc:  # noqa: BLE001 - redact transport failures
+    except Exception as exc:  # noqa: BLE001
         return self._empty_inventory(self._safe_exception_code(exc))
 
 
@@ -59,7 +59,7 @@ async def check_server_status(self: MCPManager, server: MCPServerConfig) -> dict
                     resp = await client.get(f"{server.base_url}/health")
                 inventory = await self._fetch_http_inventory(server, client) if resp.is_success else self._empty_inventory()
             return {"enabled": True, "ok": resp.is_success, "status_code": resp.status_code, "transport": server.transport, "connected": resp.is_success, **inventory, **telemetry}
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             code = self._safe_exception_code(exc)
             telemetry["last_error"] = code
             return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
@@ -81,7 +81,7 @@ async def check_server_status(self: MCPManager, server: MCPServerConfig) -> dict
                 **inventory,
                 **telemetry,
             }
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             code = self._safe_exception_code(exc)
             telemetry["last_error"] = code
             return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(code), **telemetry}
@@ -99,7 +99,7 @@ async def check_server_status(self: MCPManager, server: MCPServerConfig) -> dict
             connected = bool(existing and existing.get("task") and not existing["task"].done())
             pending_requests = len(existing.get("pending", {})) if existing else 0
             return {"enabled": True, "ok": resp.is_success, "status_code": resp.status_code, "transport": server.transport, "message": "sse connected" if connected else None, "connected": connected, "pending_requests": pending_requests, **inventory, **telemetry}
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             code = self._safe_exception_code(exc)
             telemetry["last_error"] = code
             return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(), **telemetry}
@@ -119,7 +119,7 @@ async def check_server_status(self: MCPManager, server: MCPServerConfig) -> dict
                 **inventory,
                 **telemetry,
             }
-        except Exception as exc:  # noqa: BLE001 - redact transport failures
+        except Exception as exc:  # noqa: BLE001
             code = self._safe_exception_code(exc)
             telemetry["last_error"] = code
             return {"enabled": True, "ok": False, "message": code, "transport": server.transport, "connected": False, **self._empty_inventory(code), **telemetry}

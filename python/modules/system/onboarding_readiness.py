@@ -284,7 +284,7 @@ class OnboardingReadiness:
         except TimeoutError:
             status = "unavailable" if definition.required_for_text else "degraded"
             message, evidence = "Probe timed out", {"category": "timeout"}
-        except Exception as exc:  # noqa: BLE001 - providers can raise transport-specific exceptions
+        except Exception as exc:  # noqa: BLE001
             status = "unavailable" if definition.required_for_text else "degraded"
             message, evidence = "Probe failed", {"category": type(exc).__name__, "detail": str(exc)}
         duration_ms = max(0, round((asyncio.get_running_loop().time() - started_at) * 1000))

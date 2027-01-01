@@ -197,7 +197,7 @@ async def stream_chat_reply(
                     detail="background timeout",
                 )
                 logger.warning("[%s/%s] summary rewrite timeout", sid, gid)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001
                 mgr.record_summary_audit(
                     sid,
                     source="auto",

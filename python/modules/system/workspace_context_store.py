@@ -54,7 +54,7 @@ def validate_context_payload(context: Any) -> None:
     both enforce the same shape and size limits.
     """
     if not isinstance(context, dict):
-        raise ValueError("workspace context must be a JSON object")
+        raise ValueError("workspace context must be a JSON object")  # noqa: TRY004 - preserve existing error contract
     serialized = json.dumps(context, ensure_ascii=False, separators=(",", ":"))
     if len(serialized.encode("utf-8")) > MAX_CONTEXT_BYTES:
         raise ValueError("workspace context is too large")

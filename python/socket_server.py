@@ -35,9 +35,10 @@ from modules.ocr.recognizer import OCRClient
 from modules.svc.converter import SVCClient
 from modules.tts.synthesizer import TTSClient
 from socket_server_avatar import SocketAvatarCommandBuilder
-from socket_server_facade import SocketServerFacadeMixin
+from socket_server_bootstrap import BootstrapDependencies, bootstrap_socket_runtime
 from socket_server_desktop_control import SocketDesktopControlMixin
 from socket_server_errors import SocketTaskErrorReportingMixin
+from socket_server_facade import SocketServerFacadeMixin
 from socket_server_handlers import (
     SocketHandlerRegistrationMixin,
 )
@@ -46,7 +47,6 @@ from socket_server_runtime_context import (
     SocketRuntimeContext,
     SocketRuntimeContextMixin,
 )
-from socket_server_bootstrap import BootstrapDependencies, bootstrap_socket_runtime
 from socket_server_security import _parse_socket_allowed_origins
 from socket_server_transport import JsonDict, SocketIOAsyncServer, socketio
 from socket_server_turns import SocketTurnLifecycleMixin, build_turn_commit_fields

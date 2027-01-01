@@ -220,7 +220,7 @@ class TTSSettingsModel(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    def model_post_init(self, __context: Any) -> None:
+    def model_post_init(self, __context: Any, /) -> None:
         self.save_mode = TTS_SAVE_MODE
         self.genie_model_dir = normalize_genie_model_dir(self.genie_model_dir, character=self.genie_character)
 
@@ -420,7 +420,7 @@ class TTSSettingsPatchModel(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    def model_post_init(self, __context: Any) -> None:
+    def model_post_init(self, __context: Any, /) -> None:
         if self.save_mode is not None:
             self.save_mode = TTS_SAVE_MODE
 
